@@ -306,10 +306,29 @@ describe("runQuery - canUseTool callback registration", () => {
     const callArg = (query as any).mock.calls[0][0];
     expect(typeof callArg.options.canUseTool).toBe("function");
   });
+
+  // canUseTool is never consulted by the SDK when permissionMode is "bypassPermissions"
+  // (it auto-approves every tool first) — passing it anyway triggers the SDK's
+  // CLAUDE_SDK_CAN_USE_TOOL_SHADOWED warning, so it must be omitted in that mode (issue #1248).
+  it("omits canUseTool when permissionMode is bypassPermissions", async () => {
+    testSettings._setPermissionMode("bypassPermissions");
+    mockQueryMessages([
+      { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    const cap = captureConsole();
+    try {
+      await testController.runQuery("test", undefined);
+    } finally {
+      cap.restore();
+    }
+    const callArg = (query as any).mock.calls[0][0];
+    expect(callArg.options.canUseTool).toBeUndefined();
+    expect(callArg.options.allowDangerouslySkipPermissions).toBe(true);
+  });
 });
 
 describe("runQuery - AskUserQuestion handling", () => {
-  const FAKE_OPTIONS = { signal: new AbortController().signal, toolUseID: "tu_1" };
+  const FAKE_HOOK_OPTIONS = { signal: new AbortController().signal };
 
   const singleQuestion = {
     questions: [{
@@ -323,41 +342,53 @@ describe("runQuery - AskUserQuestion handling", () => {
     }],
   };
 
-  it("returns behavior:allow with answer injected for single-select", async () => {
+  // AskUserQuestion is gated via a PreToolUse hook (not canUseTool) so it still works
+  // in bypassPermissions mode, where the SDK never consults canUseTool. See runQuery().
+  function getAskUserQuestionHook(callArg: any): Function {
+    const matchers = callArg.options.hooks.PreToolUse;
+    const matcher = matchers.find((m: any) => m.matcher === "AskUserQuestion");
+    return matcher.hooks[0];
+  }
+
+  function hookInput(toolInput: unknown) {
+    return { tool_name: "AskUserQuestion", tool_input: toolInput, tool_use_id: "tu_1" };
+  }
+
+  it("returns permissionDecision:allow with answer injected for single-select", async () => {
     mockPicker.pickQuestion.mockResolvedValueOnce({ type: "answer", value: "Safe" });
     mockQueryMessages([
       { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const cap = captureConsole();
-    let canUseTool: Function;
+    let hook: Function;
     try {
       await testController.runQuery("test", undefined);
-      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
     } finally {
       cap.restore();
     }
 
-    const result = await canUseTool("AskUserQuestion", singleQuestion, FAKE_OPTIONS);
-    expect(result.behavior).toBe("allow");
-    expect(result.updatedInput.answers).toEqual({ "Which approach?": "Safe" });
+    const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(result.hookSpecificOutput.updatedInput.answers).toEqual({ "Which approach?": "Safe" });
   });
 
-  it("returns behavior:deny when user picks Let's discuss", async () => {
+  it("returns permissionDecision:deny when user picks Let's discuss", async () => {
     mockPicker.pickQuestion.mockResolvedValueOnce({ type: "discuss" });
     mockQueryMessages([
       { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const cap = captureConsole();
-    let canUseTool: Function;
+    let hook: Function;
     try {
       await testController.runQuery("test", undefined);
-      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
     } finally {
       cap.restore();
     }
 
-    const result = await canUseTool("AskUserQuestion", singleQuestion, FAKE_OPTIONS);
-    expect(result.behavior).toBe("deny");
+    const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   it("uses free text as answer when user picks Other:", async () => {
@@ -366,17 +397,17 @@ describe("runQuery - AskUserQuestion handling", () => {
       { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const cap = captureConsole();
-    let canUseTool: Function;
+    let hook: Function;
     try {
       await testController.runQuery("test", undefined);
-      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
     } finally {
       cap.restore();
     }
 
-    const result = await canUseTool("AskUserQuestion", singleQuestion, FAKE_OPTIONS);
-    expect(result.behavior).toBe("allow");
-    expect(result.updatedInput.answers).toEqual({ "Which approach?": "Something custom" });
+    const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(result.hookSpecificOutput.updatedInput.answers).toEqual({ "Which approach?": "Something custom" });
   });
 
   it("handles multi-select: joins selected labels with comma", async () => {
@@ -385,10 +416,10 @@ describe("runQuery - AskUserQuestion handling", () => {
       { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const cap = captureConsole();
-    let canUseTool: Function;
+    let hook: Function;
     try {
       await testController.runQuery("test", undefined);
-      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
     } finally {
       cap.restore();
     }
@@ -405,9 +436,9 @@ describe("runQuery - AskUserQuestion handling", () => {
       }],
     };
 
-    const result = await canUseTool("AskUserQuestion", multiInput, FAKE_OPTIONS);
-    expect(result.behavior).toBe("allow");
-    expect(result.updatedInput.answers).toEqual({ "Which features?": "Auth, Logs" });
+    const result = await hook(hookInput(multiInput), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(result.hookSpecificOutput.updatedInput.answers).toEqual({ "Which features?": "Auth, Logs" });
   });
 
   it("preserves other input fields in updatedInput", async () => {
@@ -416,16 +447,36 @@ describe("runQuery - AskUserQuestion handling", () => {
       { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
     ]);
     const cap = captureConsole();
-    let canUseTool: Function;
+    let hook: Function;
     try {
       await testController.runQuery("test", undefined);
-      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
     } finally {
       cap.restore();
     }
 
-    const result = await canUseTool("AskUserQuestion", singleQuestion, FAKE_OPTIONS);
-    expect(result.updatedInput.questions).toEqual(singleQuestion.questions);
+    const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.updatedInput.questions).toEqual(singleQuestion.questions);
+  });
+
+  it("the hook is registered even when permissionMode is bypassPermissions", async () => {
+    testSettings._setPermissionMode("bypassPermissions");
+    mockPicker.pickQuestion.mockResolvedValueOnce({ type: "answer", value: "Safe" });
+    mockQueryMessages([
+      { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    const cap = captureConsole();
+    let hook: Function;
+    try {
+      await testController.runQuery("test", undefined);
+      hook = getAskUserQuestionHook((query as any).mock.calls[0][0]);
+    } finally {
+      cap.restore();
+    }
+
+    const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
+    expect(result.hookSpecificOutput.permissionDecision).toBe("allow");
+    expect(result.hookSpecificOutput.updatedInput.answers).toEqual({ "Which approach?": "Safe" });
   });
 });
 

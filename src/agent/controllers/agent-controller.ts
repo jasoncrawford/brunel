@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { CanUseTool, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, HookCallback, PermissionResult, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { c } from "../views/style.js";
 import type { Display } from "../views/display.js";
 import { Picker, PickerCancelledError } from "../views/picker.js";
@@ -105,13 +105,20 @@ export class AgentController {
 
     const allowDangerouslySkipPerms = this.settings.permissionMode === "bypassPermissions";
 
-    const canUseTool: CanUseTool = async (toolName, input) => {
-      if (toolName === "AskUserQuestion") {
-        return this.handleAskUserQuestion(input, getStatusText);
+    // AskUserQuestion is handled via a PreToolUse hook rather than canUseTool because
+    // hooks still fire when permissionMode is "bypassPermissions" — canUseTool does not
+    // (the SDK auto-approves every tool before consulting it, which is also why canUseTool
+    // is omitted entirely below in that mode, to avoid its CLAUDE_SDK_CAN_USE_TOOL_SHADOWED warning).
+    const askUserQuestionHook: HookCallback = async (input) => {
+      const { tool_input } = input as PreToolUseHookInput;
+      const result = await this.handleAskUserQuestion(tool_input as Record<string, unknown>, getStatusText);
+      if (result.behavior === "allow") {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: result.updatedInput } };
       }
-      if (allowDangerouslySkipPerms) return { behavior: "allow", updatedInput: input };
-      return this.handleToolPermission(toolName, input, getStatusText);
+      return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: result.message } };
     };
+
+    const canUseTool: CanUseTool = async (toolName, input) => this.handleToolPermission(toolName, input, getStatusText);
 
     // Use caller-provided AbortController (worker mode) or create our own (REPL mode).
     const ac = abortController ?? new AbortController();
@@ -125,10 +132,10 @@ export class AgentController {
         settingSources: ["user", "project"],
         permissionMode: this.settings.permissionMode,
         includePartialMessages: true,
-        canUseTool,
+        hooks: { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook] }] },
         abortController: ac,
         plugins: [{ type: "local", path: PLUGIN_PATH }],
-        ...(allowDangerouslySkipPerms ? { allowDangerouslySkipPermissions: true } : {}),
+        ...(allowDangerouslySkipPerms ? { allowDangerouslySkipPermissions: true } : { canUseTool }),
         ...(sessionId ? { resume: sessionId } : {}),
         ...(this.settings.model ? { model: this.settings.model } : {}),
         ...(this.settings.effort ? { effort: this.settings.effort } : {}),
