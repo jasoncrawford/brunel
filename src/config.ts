@@ -8,7 +8,7 @@ const DEFAULT_TASK_LABEL = "brunel:ready";
 // ── Permission modes ──────────────────────────────────────────────────────────
 
 export const VALID_PERMISSION_MODES = [
-  "default", "acceptEdits", "bypassPermissions", "plan", "dontAsk",
+  "default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto",
 ] as const satisfies readonly PermissionMode[];
 
 // ── Schema ────────────────────────────────────────────────────────────────────

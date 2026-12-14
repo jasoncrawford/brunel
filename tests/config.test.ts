@@ -54,11 +54,11 @@ function baseEnv() {
 // ── VALID_PERMISSION_MODES ────────────────────────────────────────────────────
 
 describe("VALID_PERMISSION_MODES", () => {
-  it("contains the five SDK modes", () => {
+  it("contains the six SDK modes", () => {
     expect(VALID_PERMISSION_MODES).toEqual(
-      expect.arrayContaining(["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk"])
+      expect.arrayContaining(["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"])
     );
-    expect(VALID_PERMISSION_MODES).toHaveLength(5);
+    expect(VALID_PERMISSION_MODES).toHaveLength(6);
   });
 });
 
@@ -301,6 +301,13 @@ describe("permission mode", () => {
     const cfg = await loadConfig(["node", "repl.js", "--permission-mode", "bypassPermissions"]);
     expect(cfg.permissionMode).toBe("bypassPermissions");
     expect(cfg.allowDangerouslySkipPermissions).toBe(true);
+  });
+
+  it("--permission-mode auto sets mode without allowDangerouslySkipPermissions", async () => {
+    baseEnv();
+    const cfg = await loadConfig(["node", "repl.js", "--permission-mode", "auto"]);
+    expect(cfg.permissionMode).toBe("auto");
+    expect(cfg.allowDangerouslySkipPermissions).toBe(false);
   });
 
   it("--dangerously-skip-permissions → bypassPermissions + allowBypass: true", async () => {

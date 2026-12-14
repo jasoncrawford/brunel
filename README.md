@@ -27,3 +27,11 @@ export default {
   thinkOutLoud: true,
 };
 ```
+
+### Permission modes
+
+`permissionMode` controls how much the agent asks before using tools. Valid values: `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`.
+
+- **`default`** — if you're not sure, start here. Prompts for confirmation before most tool uses.
+- **`auto`** — recommended for fewer prompts when running on your host machine (no devcontainer/sandbox). A classifier reviews each tool call and only prompts for risky ones. Note: the classifier can occasionally time out or over-block a call, so expect the odd spurious prompt.
+- **`bypassPermissions`** — auto-approves every tool call with no review at all. Only use this inside a devcontainer or other sandbox (see [`.devcontainer/`](.devcontainer)), since an unreviewed agent can run arbitrary commands on your machine.
