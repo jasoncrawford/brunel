@@ -32,7 +32,8 @@ export class Settings extends EventEmitter {
     { value: "acceptEdits" as PermissionMode,       displayName: "Accept Edits",      description: "Auto-approve file edits, ask for other tools" },
     { value: "plan" as PermissionMode,              displayName: "Plan",              description: "Auto-approve planning, ask for file/tool use" },
     { value: "dontAsk" as PermissionMode,           displayName: "Don't Ask",         description: "Skip prompts, let the agent decide" },
-    { value: "bypassPermissions" as PermissionMode, displayName: "Bypass",            description: "Auto-approve all tools without asking" },
+    { value: "auto" as PermissionMode,              displayName: "Auto",              description: "Classifier reviews each tool call; fewer prompts without a sandbox" },
+    { value: "bypassPermissions" as PermissionMode, displayName: "Bypass",            description: "Auto-approve all tools without asking (devcontainer/sandbox only)" },
   ] as const;
 
   // ── Verbose options ────────────────────────────────────────────────────────
