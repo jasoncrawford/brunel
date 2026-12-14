@@ -101,6 +101,46 @@ describe("buildInitialPrompt", () => {
     expect(p).not.toContain("\r");
   });
 
+  it("includes issue comments when present", () => {
+    const p = buildInitialPrompt({
+      number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
+      comments: [
+        { author: "alice", body: "We decided to go with option B.", createdAt: "2024-01-01T00:00:00Z" },
+        { author: "bob", body: "Sounds good to me.", createdAt: "2024-01-02T00:00:00Z" },
+      ],
+    });
+    expect(p).toContain("alice");
+    expect(p).toContain("We decided to go with option B.");
+    expect(p).toContain("bob");
+    expect(p).toContain("Sounds good to me.");
+  });
+
+  it("omits the comments section when there are no comments", () => {
+    const p = buildInitialPrompt({
+      number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
+      comments: [],
+    });
+    expect(p).not.toContain("Comments on the issue");
+  });
+
+  it("omits the comments section when comments is undefined", () => {
+    const p = buildInitialPrompt({
+      number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
+    });
+    expect(p).not.toContain("Comments on the issue");
+  });
+
+  it("normalizes CRLF line endings in comment bodies", () => {
+    const p = buildInitialPrompt({
+      number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
+      comments: [
+        { author: "alice", body: "First line.\r\nSecond line.", createdAt: "2024-01-01T00:00:00Z" },
+      ],
+    });
+    expect(p).toContain("Second line.");
+    expect(p).not.toContain("\r");
+  });
+
 });
 
 describe("buildInitialPrompt — status-dependent prompts", () => {

@@ -97,6 +97,13 @@ export interface WebhookEvent {
   payload: Record<string, unknown>;
 }
 
+/** A single comment on the GitHub issue, fetched at assignment time for inclusion in the initial prompt. */
+export interface IssueComment {
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface TaskIssue {
   number: number;
   title: string;
@@ -106,6 +113,7 @@ export interface TaskIssue {
   status: TaskStatus;
   prNumber?: number | null;
   branch?: string | null;
+  comments?: IssueComment[];
 }
 
 // Worker → Foreman messages

@@ -76,6 +76,24 @@ export class TaskManager extends EventEmitter {
     return new GithubClient(this.repo.fullName, installation?.githubId);
   }
 
+  /** Fetch all comments on the task's issue, for inclusion in the initial prompt.
+   *  Returns [] (logging the error) if the GitHub API call fails, so a transient
+   *  fetch failure never blocks task assignment. */
+  async fetchIssueComments(issueNumber: number): Promise<Wire.IssueComment[]> {
+    try {
+      const github = await this.github();
+      const comments = await github.fetchIssueComments(issueNumber);
+      return comments.map((c) => ({
+        author: c.user?.login ?? "unknown",
+        body: c.body ?? "",
+        createdAt: c.created_at,
+      }));
+    } catch (err) {
+      log(`ERROR fetching comments for issue #${issueNumber}: ${fmtError(err)}`);
+      return [];
+    }
+  }
+
   // ── Ephemeral in-memory state (no DB backing) ────────────────────────────
   private branchToTaskId = new Map<string, string>();
   private assignLock = Promise.resolve();
