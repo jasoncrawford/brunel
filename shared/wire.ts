@@ -122,7 +122,7 @@ export type WorkerMessage =
   | { type: "task_complete"; workerId: string; taskId: string; nextState?: "ready" | "reserved"; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "worker_goodbye"; workerId: string; taskId?: string; task_complete?: boolean; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "activate_repo"; workerId: string }
-  | { type: "claim_task"; workerId: string; taskId: string }
+  | { type: "claim_task"; workerId: string; taskId: string; confirmImport?: boolean }
   | { type: "worker_ready"; workerId: string }
   | { type: "worker_reserved"; workerId: string };
 
@@ -132,4 +132,5 @@ export type ForemanMessage =
   | { type: "event_notification"; taskId: string; event: WebhookEvent; seqId?: number }
   | { type: "hello_ack"; workerId: string; status: "ready" | "reserved" | "assigned" | "cancelled"; repoStatus: "new" | "active" }
   | { type: "repo_activated"; workerId: string }
+  | { type: "claim_task_importable"; taskId: string; title: string }
   | { type: "foreman_error"; message: string; fatal: boolean };

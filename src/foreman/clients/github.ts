@@ -34,6 +34,7 @@ export interface GithubIssue {
   title: string;
   body: string | null;
   labels: Array<{ name: string }>;
+  state: string;
 }
 
 export interface GithubIssueComment {
@@ -121,6 +122,18 @@ export class GithubClient {
     const res = await fetch(url, { headers: ghHeaders(token) });
     if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
     return res.json() as Promise<GithubIssueComment[]>;
+  }
+
+  /** Fetches a single issue by number, for importing an untracked issue on demand (e.g. /worker:claim).
+   *  Returns null if the issue does not exist (404). */
+  async fetchIssue(issueNumber: number): Promise<GithubIssue | null> {
+    const token = await this.resolveToken();
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues/${issueNumber}`;
+    const res = await fetch(url, { headers: ghHeaders(token) });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
+    return res.json() as Promise<GithubIssue>;
   }
 
   async fetchIssueStates(issueNumbers: number[]): Promise<Map<number, "open" | "closed">> {
