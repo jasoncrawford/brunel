@@ -464,8 +464,17 @@ export class WorkerController {
       return;
     }
     this._workerLog(workerId, `claim_task #${msg.taskId}`);
-    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId);
+    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId, msg.confirmImport);
     if (!outcome.ok) {
+      if (outcome.importable) {
+        this.messenger.send(
+          worker,
+          { type: "claim_task_importable", taskId: msg.taskId, title: outcome.importable.title },
+          { logTaskId: msg.taskId },
+        );
+        this._workerLog(workerId, `→ claim_task_importable #${msg.taskId} "${outcome.importable.title}"`);
+        return;
+      }
       this.messenger.send(worker, { type: "foreman_error", message: outcome.error, fatal: false }, { logTaskId: msg.taskId });
       return;
     }

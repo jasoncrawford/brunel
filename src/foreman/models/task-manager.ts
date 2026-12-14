@@ -24,7 +24,7 @@ export type AssignOutcome =
 
 export type ClaimOutcome =
   | { ok: true; task: Task }
-  | { ok: false; error: string };
+  | { ok: false; error: string; importable?: { issueNumber: number; title: string } };
 
 export class TaskManager extends EventEmitter {
   // ── Static registry ──────────────────────────────────────────────────────
@@ -160,15 +160,30 @@ export class TaskManager extends EventEmitter {
   /** Claim a specific task for a worker.
    *  Uses the same mutex as assignIdleWorkers() to prevent double-assignment.
    *  Allows claiming unassigned tasks or tasks assigned to disconnected workers.
-   *  Rejects if the task is assigned to an active (non-disconnected) worker. */
-  async claimTask(worker: Worker, taskId: string): Promise<ClaimOutcome> {
+   *  Rejects if the task is assigned to an active (non-disconnected) worker.
+   *  If no task exists for taskId, looks it up as a GitHub issue number: if the issue
+   *  exists but isn't tracked as a task, returns `importable` so the caller can ask the
+   *  user to confirm; pass confirmImport: true to import it and continue claiming. */
+  async claimTask(worker: Worker, taskId: string, confirmImport = false): Promise<ClaimOutcome> {
     return new Promise((resolve) => {
       this.assignLock = this.assignLock.then(async () => {
         try {
-          const task = await Task.get(taskId);
+          let task = await Task.get(taskId);
           if (!task) {
-            resolve({ ok: false, error: `Task ${taskId} not found` });
-            return;
+            const imported = await this.importIssueForClaim(taskId, confirmImport);
+            if (!imported) {
+              resolve({ ok: false, error: `Task ${taskId} not found` });
+              return;
+            }
+            if (!imported.confirmed) {
+              resolve({
+                ok: false,
+                error: `Issue #${imported.issueNumber} is not a tracked task yet`,
+                importable: { issueNumber: imported.issueNumber, title: imported.title },
+              });
+              return;
+            }
+            task = imported.task;
           }
           if (task.repoId !== this.repo.id) {
             resolve({ ok: false, error: `Task ${taskId} belongs to a different repo` });
@@ -194,6 +209,37 @@ export class TaskManager extends EventEmitter {
         }
       });
     });
+  }
+
+  /** Looks up taskId as a GitHub issue number for claimTask's import flow.
+   *  Returns null if taskId isn't a plausible issue number, the issue doesn't exist,
+   *  it's closed, or the lookup fails (e.g. GitHub not configured) — callers treat
+   *  null the same as "no such task". Without confirmImport, reports the issue found
+   *  so the caller can prompt for confirmation; with it, imports and returns the task. */
+  private async importIssueForClaim(
+    taskId: string,
+    confirmImport: boolean,
+  ): Promise<
+    | null
+    | { confirmed: false; issueNumber: number; title: string }
+    | { confirmed: true; task: Task }
+  > {
+    const issueNumber = Number(taskId);
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0 || String(issueNumber) !== taskId) return null;
+    let issue;
+    try {
+      const github = await this.github();
+      issue = await github.fetchIssue(issueNumber);
+    } catch (err) {
+      log(`[task #${issueNumber}] claim: failed to look up issue on GitHub: ${fmtError(err)}`);
+      return null;
+    }
+    if (!issue || issue.state === "closed") return null;
+    if (!confirmImport) return { confirmed: false, issueNumber, title: issue.title };
+    const labels = issue.labels.map((l) => l.name);
+    const task = await this.handleIssueLabeledEvent(issueNumber, issue.title, issue.body ?? "", labels, issue.state);
+    if (!task) return null;
+    return { confirmed: true, task };
   }
 
   private async tryAssignWork(worker: Worker): Promise<AssignOutcome | null> {

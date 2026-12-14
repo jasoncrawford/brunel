@@ -963,12 +963,13 @@ export class WorkerController extends EventEmitter {
     }
   }
 
-  private sendClaimTask(taskId: string): void {
+  private sendClaimTask(taskId: string, confirmImport?: boolean): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({
         type: "claim_task",
         workerId: this.agentStatus.agentId,
         taskId,
+        confirmImport,
       } satisfies Wire.WorkerMessage));
     }
   }
@@ -1098,6 +1099,13 @@ export class WorkerController extends EventEmitter {
 
   private async handleMessage(msg: Wire.ForemanMessage): Promise<void> {
     this.display.printForemanMessage(msg);
+
+    if (msg.type === "claim_task_importable") {
+      this.display.print(c.amber(`Issue #${msg.taskId} ("${msg.title}") is not a tracked task yet. Import it and claim it?`));
+      const idx = await this.picker!.pick(["Yes, import and claim", "No, cancel"]);
+      if (idx === 0) this.sendClaimTask(msg.taskId, true);
+      return;
+    }
 
     if (msg.type === "foreman_error") {
       if (msg.fatal) {
