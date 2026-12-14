@@ -1101,8 +1101,8 @@ export class WorkerController extends EventEmitter {
     this.display.printForemanMessage(msg);
 
     if (msg.type === "claim_task_importable") {
-      this.display.print(c.amber(`Issue #${msg.taskId} ("${msg.title}") is not a tracked task yet. Import it and claim it?`));
-      const idx = await this.picker!.pick(["Yes, import and claim", "No, cancel"]);
+      this.display.print(c.amber(`Issue #${msg.taskId} ("${msg.title}") is not marked ready. Work on it anyway?`));
+      const idx = await this.picker!.pick(["Yes, claim task", "No, cancel"]);
       if (idx === 0) this.sendClaimTask(msg.taskId, true);
       return;
     }
