@@ -109,14 +109,14 @@ All six run in CI on every PR (coverage, frontend tests, browser tests, lint, ty
 
 ## Releases
 
-To publish a new version to npm, bump the version and push the tag — CI handles the rest:
+The version bump goes through a normal PR, like any other change to main (branch, `npm version <level> --no-git-tag-version`, commit as `x.y.z`, push, open PR). Once that PR is merged, push the tag to actually publish — this is a separate, deliberate step, since pushing the tag immediately triggers a public `npm publish`:
 
 ```
-npm version patch   # or minor / major
+git tag vX.Y.Z
 git push --tags
 ```
 
-`.github/workflows/publish.yml` triggers on `v*` tags, builds the frontend, and publishes to npm via OIDC trusted publishing.
+`.github/workflows/publish.yml` triggers on `v*` tags, builds the frontend, and publishes to npm via OIDC trusted publishing. If a tracking issue asks to "publish a new version," don't close it via the bump PR — the issue should only close once the tag is pushed and the publish has actually happened.
 
 ## Database
 
