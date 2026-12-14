@@ -30,6 +30,7 @@ export function buildRevivePrompt(issue: Wire.TaskIssue): string {
 export function buildInitialPrompt(issue: Wire.TaskIssue, isolatedCheckout: boolean): string {
   return [
     section1IssueHeader(issue),
+    section1bComments(issue),
     section2TaskStatus(issue),
     section3WorkspaceContext(isolatedCheckout),
     section4ActionGuidance(issue, isolatedCheckout),
@@ -47,6 +48,21 @@ ${normalizeLineEndings(issue.body) || "(no description)"}
 ---------------
 
 Labels: ${issue.labels.join(", ") || "(none)"}`;
+}
+
+function section1bComments(issue: Wire.TaskIssue): string {
+  const comments = issue.comments;
+  if (!comments || comments.length === 0) return "";
+
+  const rendered = comments
+    .map((c) => `[${c.author}, ${c.createdAt}]:\n${normalizeLineEndings(c.body)}`)
+    .join("\n\n---\n\n");
+
+  return `Comments on the issue:
+
+---------------
+${rendered}
+---------------`;
 }
 
 function section2TaskStatus(issue: Wire.TaskIssue): string {

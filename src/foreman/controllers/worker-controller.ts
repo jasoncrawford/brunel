@@ -60,10 +60,11 @@ export class WorkerController {
       }
       const { task, worker } = outcome;
       const baseSeqId = await WebhookEvent.currentMaxId();
+      const comments = await taskManager.fetchIssueComments(task.issueNumber);
       this.messenger.send(worker, {
         type: "task_assigned",
         taskId: task.taskId,
-        issue: task.toAssignmentPayload(),
+        issue: task.toAssignmentPayload(comments),
         baseSeqId,
       });
       log(`[worker ${shortWorkerId(worker.workerId)}] → task_assigned #${task.issueNumber} "${task.title}"`);
@@ -350,10 +351,11 @@ export class WorkerController {
         // reclaimWorker sends hello_ack { status: "assigned" }.
         // Also send task_assigned so the reviving worker learns its task details.
         const baseSeqId = await WebhookEvent.currentMaxId();
+        const comments = await repo.taskManager.fetchIssueComments(task.issueNumber);
         this.messenger.send(worker, {
           type: "task_assigned",
           taskId: task.taskId,
-          issue: task.toAssignmentPayload(),
+          issue: task.toAssignmentPayload(comments),
           baseSeqId,
         });
         this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
@@ -469,7 +471,8 @@ export class WorkerController {
     }
     const { task } = outcome;
     const baseSeqId = await WebhookEvent.currentMaxId();
-    this.messenger.send(worker, { type: "task_assigned", taskId: task.taskId, issue: task.toAssignmentPayload(), baseSeqId });
+    const comments = await worker.repo.taskManager.fetchIssueComments(task.issueNumber);
+    this.messenger.send(worker, { type: "task_assigned", taskId: task.taskId, issue: task.toAssignmentPayload(comments), baseSeqId });
     this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
   }
 

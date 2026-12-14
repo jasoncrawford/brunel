@@ -36,6 +36,12 @@ export interface GithubIssue {
   labels: Array<{ name: string }>;
 }
 
+export interface GithubIssueComment {
+  body: string | null;
+  user: { login: string } | null;
+  created_at: string;
+}
+
 // ── GitHub client ─────────────────────────────────────────────────────────────
 
 const TOKEN_TTL_MS = 55 * 60 * 1000;
@@ -106,6 +112,15 @@ export class GithubClient {
     const res = await fetch(url, { headers: ghHeaders(token) });
     if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
     return res.json() as Promise<GithubIssue[]>;
+  }
+
+  async fetchIssueComments(issueNumber: number): Promise<GithubIssueComment[]> {
+    const token = await this.resolveToken();
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues/${issueNumber}/comments?per_page=100`;
+    const res = await fetch(url, { headers: ghHeaders(token) });
+    if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
+    return res.json() as Promise<GithubIssueComment[]>;
   }
 
   async fetchIssueStates(issueNumbers: number[]): Promise<Map<number, "open" | "closed">> {

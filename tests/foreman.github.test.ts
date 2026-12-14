@@ -85,6 +85,31 @@ describe("fetchIssueStates", () => {
   });
 });
 
+describe("fetchIssueComments", () => {
+  it("fetches comments for an issue", async () => {
+    const mockComments = [
+      { body: "First comment", user: { login: "alice" }, created_at: "2024-01-01T00:00:00Z" },
+      { body: "Second comment", user: { login: "bob" }, created_at: "2024-01-02T00:00:00Z" },
+    ];
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => mockComments } as any);
+
+    const comments = await new GithubClient("owner/repo").fetchIssueComments(42);
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringContaining("owner/repo/issues/42/comments"),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer token123" }) }),
+    );
+    expect(comments).toHaveLength(2);
+    expect(comments[0].user?.login).toBe("alice");
+    expect(comments[1].body).toBe("Second comment");
+  });
+
+  it("throws on non-ok response", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 404 } as any);
+    await expect(new GithubClient("owner/repo").fetchIssueComments(42)).rejects.toThrow("404");
+  });
+});
+
 describe("fetchNativeBlockers", () => {
   it("returns blocker issue numbers from GraphQL response", async () => {
     vi.mocked(fetch).mockResolvedValueOnce({

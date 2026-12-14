@@ -91,6 +91,9 @@ function connect(): Promise<WebSocket> {
 beforeEach(async () => {
   Worker._reset();
   resetDb();
+  // task_assigned now fetches issue comments via GithubClient; stub fetch so
+  // auto-assignment never makes a real network call in unrelated tests.
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => [] }));
   taskManager = await createTestTaskManager("owner/repo");
   await taskManager.repo.activate();
   httpServer = http.createServer();
@@ -107,6 +110,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   return new Promise<void>((resolve) => {
     const clients = openClients.splice(0);
     const alive = clients.filter((c) => c.readyState !== WebSocket.CLOSED);
