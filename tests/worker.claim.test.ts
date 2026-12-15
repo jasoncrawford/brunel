@@ -58,14 +58,19 @@ function sendForemanMsg(ws: FakeWs, msg: Wire.ForemanMessage) {
   ws.emit("message", Buffer.from(JSON.stringify(msg)));
 }
 
-function sentClaimTask(ws: FakeWs): { type: string; taskId: string; workerId: string } | undefined {
+function sentClaimTask(ws: FakeWs): { type: string; taskId: string; workerId: string; confirmImport?: boolean } | undefined {
+  return allSentClaimTasks(ws)[0];
+}
+
+function allSentClaimTasks(ws: FakeWs): Array<{ type: string; taskId: string; workerId: string; confirmImport?: boolean }> {
+  const msgs = [];
   for (const call of ws.send.mock.calls) {
     try {
       const msg = JSON.parse(call[0] as string);
-      if (msg.type === "claim_task") return msg;
+      if (msg.type === "claim_task") msgs.push(msg);
     } catch { /* ignore */ }
   }
-  return undefined;
+  return msgs;
 }
 
 function sentHello(ws: FakeWs): Record<string, unknown> | undefined {
@@ -369,5 +374,41 @@ describe("when worker mode is not active", () => {
     const hello2 = sentHello(fakeWs);
     expect(hello2?.status).toBe("reserved");
     expect(hello2?.claimTaskId).toBeUndefined();
+  });
+});
+
+// ── claim_task_importable response (issue not tracked as a task yet) ─────────────
+
+describe("claim_task_importable response", () => {
+  async function setUpRegisteredClaim(pickFn: (options: string[]) => Promise<number>) {
+    session = makeSession(pickFn);
+    registry = new CommandRegistry();
+    session.registerCommands(registry.scoped("worker"));
+    await session.start();
+    fakeWs.send.mockClear();
+    const handler = await getClaimHandler(session);
+    await handler("42");
+    fakeWs.send.mockClear(); // clear the initial claim_task send
+  }
+
+  it("prompts the user and resends claim_task with confirmImport:true when accepted", async () => {
+    await setUpRegisteredClaim(async () => 0); // "Yes, import and claim"
+
+    sendForemanMsg(fakeWs, { type: "claim_task_importable", taskId: "42", title: "Some untracked issue" });
+    await new Promise<void>((r) => setImmediate(r));
+
+    const claims = allSentClaimTasks(fakeWs);
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.taskId).toBe("42");
+    expect(claims[0]?.confirmImport).toBe(true);
+  });
+
+  it("does not resend claim_task when the user declines", async () => {
+    await setUpRegisteredClaim(async () => 1); // "No, cancel"
+
+    sendForemanMsg(fakeWs, { type: "claim_task_importable", taskId: "42", title: "Some untracked issue" });
+    await new Promise<void>((r) => setImmediate(r));
+
+    expect(allSentClaimTasks(fakeWs)).toHaveLength(0);
   });
 });

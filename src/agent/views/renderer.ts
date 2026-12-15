@@ -401,6 +401,7 @@ export class Renderer {
     event_notification: { verbose: (m) => c.darkGray(`Event received [${fmtTime()}]: ${fmtEvent(m.event as Wire.WebhookEvent)}`) },
     hello_ack:          { verbose: (m) => c.darkGray(`hello_ack: ${m.status}`) },
     repo_activated:     () => c.sageGreen("Repo activated. Waiting for tasks..."),
+    claim_task_importable: () => null, // handled interactively by WorkerController
     foreman_error:      (m) => c.boldRed(`[foreman error] ${m.message}`),
     _default:           (m) => c.darkGray(`Unknown foreman message: ${m.type}`),
   };

@@ -1,4 +1,4 @@
-import { Routes, Route, NavLink } from "react-router-dom";
+import { Routes, Route, NavLink } from "react-router";
 import Dashboard from "./pages/Dashboard.tsx";
 import EventLog from "./pages/EventLog.tsx";
 import RepoDetail from "./pages/RepoDetail.tsx";

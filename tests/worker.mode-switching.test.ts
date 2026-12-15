@@ -89,6 +89,17 @@ function makeMocks() {
   });
 }
 
+// Dispose every agent after each test so process signal handlers don't accumulate.
+const createdAgents: BrunelAgent[] = [];
+function newAgent(): BrunelAgent {
+  const agent = new BrunelAgent(getConfig());
+  createdAgents.push(agent);
+  return agent;
+}
+afterEach(() => {
+  for (const a of createdAgents.splice(0)) a.dispose();
+});
+
 /**
  * Run BrunelAgent.start() and return the agent.
  * Pass workerMode=true to start in worker mode (equivalent to `brunel worker:start`).
@@ -100,7 +111,7 @@ async function runAgent(workerMode: boolean, agentOverride?: BrunelAgent): Promi
     throw new Error("__process_exit__");
   }) as unknown as ReturnType<typeof vi.spyOn>;
   const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
-  const agent = agentOverride ?? new BrunelAgent(getConfig());
+  const agent = agentOverride ?? newAgent();
   const cliCommand = workerMode ? { command: "worker:start", args: "" } : null;
   try {
     await agent.start(cliCommand);
@@ -179,7 +190,7 @@ describe("worker mode switching", () => {
   });
 
   it("/worker:start when already active transitions to ready without creating a second session", async () => {
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printedMessages: string[] = [];
     vi.spyOn(agent.display, "print").mockImplementation((line) => {
       if (line) printedMessages.push(String(line));
@@ -198,8 +209,20 @@ describe("worker mode switching", () => {
     expect(capturedControllers.list).toHaveLength(1); // only one controller activated
   });
 
+  it("dispose() removes the SIGINT/SIGTERM handlers added by start()", async () => {
+    const sigint = process.listenerCount("SIGINT");
+    const sigterm = process.listenerCount("SIGTERM");
+    const agent = newAgent();
+    mockInput.ask.mockResolvedValue("__eof__");
+    await runAgent(false, agent);
+    expect(process.listenerCount("SIGINT")).toBe(sigint + 1);
+    agent.dispose();
+    expect(process.listenerCount("SIGINT")).toBe(sigint);
+    expect(process.listenerCount("SIGTERM")).toBe(sigterm);
+  });
+
   it("/worker:stop when not active prints a message", async () => {
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printedMessages: string[] = [];
     vi.spyOn(agent.display, "print").mockImplementation((line) => {
       if (line) printedMessages.push(String(line));
@@ -260,7 +283,7 @@ describe("worker mode switching", () => {
     const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
 
     let agentError: unknown;
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const agentDone = agent.start({ command: "worker:start", args: "" }).then(
       () => {},
       (err: unknown) => { if (!(err instanceof Error && err.message === "__process_exit__")) agentError = err; },
@@ -378,7 +401,7 @@ describe("worker mode switching", () => {
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
     const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     try {
       await agent.start(null);
     } catch (err) {

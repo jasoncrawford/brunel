@@ -97,6 +97,13 @@ export interface WebhookEvent {
   payload: Record<string, unknown>;
 }
 
+/** A single comment on the GitHub issue, fetched at assignment time for inclusion in the initial prompt. */
+export interface IssueComment {
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
 export interface TaskIssue {
   number: number;
   title: string;
@@ -106,6 +113,7 @@ export interface TaskIssue {
   status: TaskStatus;
   prNumber?: number | null;
   branch?: string | null;
+  comments?: IssueComment[];
 }
 
 // Worker → Foreman messages
@@ -114,7 +122,7 @@ export type WorkerMessage =
   | { type: "task_complete"; workerId: string; taskId: string; nextState?: "ready" | "reserved"; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "worker_goodbye"; workerId: string; taskId?: string; task_complete?: boolean; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "activate_repo"; workerId: string }
-  | { type: "claim_task"; workerId: string; taskId: string }
+  | { type: "claim_task"; workerId: string; taskId: string; confirmImport?: boolean }
   | { type: "worker_ready"; workerId: string }
   | { type: "worker_reserved"; workerId: string };
 
@@ -124,4 +132,5 @@ export type ForemanMessage =
   | { type: "event_notification"; taskId: string; event: WebhookEvent; seqId?: number }
   | { type: "hello_ack"; workerId: string; status: "ready" | "reserved" | "assigned" | "cancelled"; repoStatus: "new" | "active" }
   | { type: "repo_activated"; workerId: string }
+  | { type: "claim_task_importable"; taskId: string; title: string }
   | { type: "foreman_error"; message: string; fatal: boolean };

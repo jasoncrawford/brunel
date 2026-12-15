@@ -11,6 +11,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { Task } from "../src/foreman/models/task.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { WebhookEvent } from "../src/foreman/models/webhook-event.js";
+import { GithubClient } from "../src/foreman/clients/github.js";
 import { fakeRepo, resetDb, seedTask, createTestTaskManager } from "./helpers/task.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -87,6 +88,32 @@ describe("handleClaimTask", () => {
     expect(msg).toBeDefined();
     expect(msg?.fatal).toBe(false);
     expect(msg?.message).toContain("999");
+  });
+
+  it("sends claim_task_importable when the task doesn't exist but TaskManager reports an importable issue", async () => {
+    const { wss, sendMsg } = makeWss();
+    Worker.register("w1", fakeWs(), taskManager.repo);
+    vi.spyOn(taskManager, "claimTask").mockResolvedValue({
+      ok: false,
+      error: "Issue #42 is not a tracked task yet",
+      importable: { issueNumber: 42, title: "Some untracked issue" },
+    });
+
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "42" });
+
+    const msg = sentMsgOfType(sendMsg, "claim_task_importable");
+    expect(msg).toEqual({ type: "claim_task_importable", taskId: "42", title: "Some untracked issue" });
+    expect(sentMsgOfType(sendMsg, "foreman_error")).toBeUndefined();
+  });
+
+  it("passes confirmImport through to TaskManager.claimTask", async () => {
+    const { wss } = makeWss();
+    Worker.register("w1", fakeWs(), taskManager.repo);
+    const claimTaskSpy = vi.spyOn(taskManager, "claimTask").mockResolvedValue({ ok: false, error: "not found" });
+
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "42", confirmImport: true });
+
+    expect(claimTaskSpy).toHaveBeenCalledWith(expect.anything(), "42", true);
   });
 
   it("sends foreman_error when task is assigned to an active (idle) worker", async () => {
@@ -246,5 +273,87 @@ describe("TaskManager.claimTask", () => {
 
     const successes = [r1, r2].filter(r => r.ok);
     expect(successes).toHaveLength(1);
+  });
+});
+
+// ── TaskManager.claimTask — importing an untracked GitHub issue ───────────────
+
+describe("TaskManager.claimTask — importing an untracked issue", () => {
+  beforeEach(() => {
+    // Avoid firing real GitHub lookups via the fire-and-forget deps-loading path.
+    vi.spyOn(TaskManager.prototype, "startDepsLoad").mockImplementation(() => {});
+  });
+
+  it("reports the issue as importable (ok:false) when it exists on GitHub but isn't tracked", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
+      number: 42, title: "Some untracked issue", body: "desc", labels: [], state: "open",
+    });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "42");
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.importable).toEqual({ issueNumber: 42, title: "Some untracked issue" });
+    expect(await Task.get("42")).toBeNull();
+  });
+
+  it("imports the issue as a task and claims it when confirmImport is true", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
+      number: 42, title: "Some untracked issue", body: "desc", labels: ["enhancement"], state: "open",
+    });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "42", true);
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.task.taskId).toBe("42");
+      expect(result.task.title).toBe("Some untracked issue");
+    }
+    expect((await Task.get("42"))?.workerId).toBe("w1");
+  });
+
+  it("treats a closed GitHub issue the same as not found", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
+      number: 42, title: "Closed issue", body: "", labels: [], state: "closed",
+    });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "42");
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.importable).toBeUndefined();
+  });
+
+  it("treats a pull request the same as not found", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
+      number: 42, title: "A PR", body: "", labels: [], state: "open", pull_request: {},
+    });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "42");
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.importable).toBeUndefined();
+  });
+
+  it("falls back to not-found when the issue doesn't exist on GitHub either", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue(null);
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "999");
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("999");
+  });
+
+  it("does not attempt a GitHub lookup for non-numeric task ids", async () => {
+    const fetchIssueSpy = vi.spyOn(GithubClient.prototype, "fetchIssue");
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "no-such-task");
+
+    expect(result.ok).toBe(false);
+    expect(fetchIssueSpy).not.toHaveBeenCalled();
   });
 });

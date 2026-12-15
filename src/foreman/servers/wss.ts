@@ -43,6 +43,7 @@ export class ForemanWss {
 
     const wss = new WebSocketServer({ noServer: true });
     this.wss = wss;
+    wss.on("close", () => this.workerController.dispose());
 
     // Track pong responses per socket — detect zombie connections.
     const isAlive = new WeakMap<WebSocket, boolean>();

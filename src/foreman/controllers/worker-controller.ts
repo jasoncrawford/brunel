@@ -25,9 +25,16 @@ export class WorkerController {
   constructor({ config, messenger }: WorkerControllerOptions) {
     this.config = config;
     this.messenger = messenger;
-    TaskManager.events.on("deps_loaded", (taskManager: TaskManager) => {
-      this.assignWorkForRepo(taskManager).catch((err) => log(`ERROR assignWork after deps_loaded: ${fmtError(err)}`));
-    });
+    TaskManager.events.on("deps_loaded", this._onDepsLoaded);
+  }
+
+  private readonly _onDepsLoaded = (taskManager: TaskManager): void => {
+    this.assignWorkForRepo(taskManager).catch((err) => log(`ERROR assignWork after deps_loaded: ${fmtError(err)}`));
+  };
+
+  /** Detach from the static TaskManager emitter. Called when the owning server closes. */
+  dispose(): void {
+    TaskManager.events.off("deps_loaded", this._onDepsLoaded);
   }
 
   async dispatch(workerId: string, ws: WebSocket, msg: Wire.WorkerMessage): Promise<void> {
@@ -60,10 +67,11 @@ export class WorkerController {
       }
       const { task, worker } = outcome;
       const baseSeqId = await WebhookEvent.currentMaxId();
+      const comments = await taskManager.fetchIssueComments(task.issueNumber);
       this.messenger.send(worker, {
         type: "task_assigned",
         taskId: task.taskId,
-        issue: task.toAssignmentPayload(),
+        issue: task.toAssignmentPayload(comments),
         baseSeqId,
       });
       log(`[worker ${shortWorkerId(worker.workerId)}] → task_assigned #${task.issueNumber} "${task.title}"`);
@@ -350,10 +358,11 @@ export class WorkerController {
         // reclaimWorker sends hello_ack { status: "assigned" }.
         // Also send task_assigned so the reviving worker learns its task details.
         const baseSeqId = await WebhookEvent.currentMaxId();
+        const comments = await repo.taskManager.fetchIssueComments(task.issueNumber);
         this.messenger.send(worker, {
           type: "task_assigned",
           taskId: task.taskId,
-          issue: task.toAssignmentPayload(),
+          issue: task.toAssignmentPayload(comments),
           baseSeqId,
         });
         this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
@@ -462,14 +471,24 @@ export class WorkerController {
       return;
     }
     this._workerLog(workerId, `claim_task #${msg.taskId}`);
-    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId);
+    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId, msg.confirmImport);
     if (!outcome.ok) {
+      if (outcome.importable) {
+        this.messenger.send(
+          worker,
+          { type: "claim_task_importable", taskId: msg.taskId, title: outcome.importable.title },
+          { logTaskId: msg.taskId },
+        );
+        this._workerLog(workerId, `→ claim_task_importable #${msg.taskId} "${outcome.importable.title}"`);
+        return;
+      }
       this.messenger.send(worker, { type: "foreman_error", message: outcome.error, fatal: false }, { logTaskId: msg.taskId });
       return;
     }
     const { task } = outcome;
     const baseSeqId = await WebhookEvent.currentMaxId();
-    this.messenger.send(worker, { type: "task_assigned", taskId: task.taskId, issue: task.toAssignmentPayload(), baseSeqId });
+    const comments = await worker.repo.taskManager.fetchIssueComments(task.issueNumber);
+    this.messenger.send(worker, { type: "task_assigned", taskId: task.taskId, issue: task.toAssignmentPayload(comments), baseSeqId });
     this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
   }
 

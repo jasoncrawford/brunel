@@ -11,3 +11,5 @@ repl.log
 coverage/
 frontend/tsconfig.tsbuildinfo
 supabase/.temp/
+test-results/
+playwright-report/

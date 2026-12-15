@@ -102,7 +102,7 @@ export class Task extends ActiveRecord {
     };
   }
 
-  toAssignmentPayload(): Wire.TaskIssue {
+  toAssignmentPayload(comments?: Wire.IssueComment[]): Wire.TaskIssue {
     return {
       number: this.issueNumber,
       title: this.title,
@@ -112,6 +112,7 @@ export class Task extends ActiveRecord {
       status: this.status,
       prNumber: this.prNumber,
       branch: this.branch,
+      comments,
     };
   }
 

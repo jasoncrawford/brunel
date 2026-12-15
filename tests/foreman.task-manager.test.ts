@@ -797,11 +797,11 @@ describe("TaskManager listener cleanup", () => {
 
   it("removes Task.events listeners when registry is reset", async () => {
     const before = Task.events.listenerCount("changed");
-    // Create several TaskManagers to add listeners
-    for (let i = 0; i < 15; i++) {
+    // Create several TaskManagers to add listeners (stay under the default MaxListeners of 10)
+    for (let i = 0; i < 8; i++) {
       await createTestTaskManager(`test/repo-${i}`);
     }
-    expect(Task.events.listenerCount("changed")).toBe(before + 15);
+    expect(Task.events.listenerCount("changed")).toBe(before + 8);
 
     resetDb();
     expect(Task.events.listenerCount("changed")).toBe(0);
@@ -940,5 +940,60 @@ describe("loadIssuesFromGithub", () => {
     await taskManager.loadIssuesFromGithub();
 
     expect(taskManager.isBlocked(2)).toBe(false);
+  });
+});
+
+// ── fetchIssueComments ─────────────────────────────────────────────────────────
+
+describe("TaskManager.fetchIssueComments", () => {
+  beforeEach(() => {
+    Worker._reset();
+    vi.stubGlobal("fetch", vi.fn());
+    getConfig().githubToken = "token";
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("fetches and maps comments for the given issue", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        { body: "Decided on option B.", user: { login: "alice" }, created_at: "2024-01-01T00:00:00Z" },
+      ],
+    } as any);
+
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    const comments = await taskManager.fetchIssueComments(42);
+
+    expect(comments).toEqual([
+      { author: "alice", body: "Decided on option B.", createdAt: "2024-01-01T00:00:00Z" },
+    ]);
+  });
+
+  it("falls back to 'unknown' author and empty body when missing", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => [{ body: null, user: null, created_at: "2024-01-01T00:00:00Z" }],
+    } as any);
+
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    const comments = await taskManager.fetchIssueComments(42);
+
+    expect(comments).toEqual([{ author: "unknown", body: "", createdAt: "2024-01-01T00:00:00Z" }]);
+  });
+
+  it("returns an empty array (without throwing) when the GitHub API call fails", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 500 } as any);
+
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    const comments = await taskManager.fetchIssueComments(42);
+
+    expect(comments).toEqual([]);
   });
 });
