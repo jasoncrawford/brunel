@@ -52,7 +52,7 @@ export default function TaskList() {
               fontWeight: statusFilter === s ? "bold" : "normal",
               textDecoration: statusFilter === s ? "underline" : "none",
               background: "none",
-              border: "1px solid #ccc",
+              border: "1px solid var(--border)",
               cursor: "pointer",
               padding: "2px 8px",
             }}
@@ -102,8 +102,8 @@ export default function TaskList() {
   );
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
 
 function fmtStats(t: Task): string {
   if (t.inputTokens == null && t.outputTokens == null) return "—";

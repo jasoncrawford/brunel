@@ -97,7 +97,7 @@ export default function EventLog() {
       {hasMore && (
         <div ref={sentinelRef} style={{ padding: "8px", textAlign: "center" }}>
           {loading
-            ? <span style={{ color: "#888", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
+            ? <span style={{ color: "var(--muted-dim)", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
             : <button onClick={loadMore} style={loadMoreBtn}>Load more</button>}
         </div>
       )}
@@ -105,8 +105,8 @@ export default function EventLog() {
   );
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
 const loadMoreBtn: React.CSSProperties = {
   padding: "4px 16px",
   fontFamily: "monospace",
