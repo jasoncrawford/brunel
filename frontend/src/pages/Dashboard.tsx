@@ -1,5 +1,5 @@
 import { useState, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { useConfig } from "../hooks/useConfig.ts";
 import type { Task, Worker, Repo, LogEntry, AdminMessage } from "../types.ts";
@@ -52,7 +52,7 @@ export default function Dashboard() {
               <li key={r.repoId}>
                 <Link to={`/repos/${r.fullName}`}>{r.fullName}</Link>
                 {r.status === "new" && (
-                  <span style={{ marginLeft: "0.5rem", color: "#999", fontSize: "0.85em" }}>not activated</span>
+                  <span style={{ marginLeft: "0.5rem", color: "var(--muted)", fontSize: "0.85em" }}>not activated</span>
                 )}
               </li>
             ))}
@@ -159,6 +159,6 @@ function repoLink(fullName: string | undefined, repos: Repo[]): React.ReactNode 
   return fullName;
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
-const hint: React.CSSProperties = { fontSize: "0.85em", color: "#666", marginTop: "0.5rem" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
+const hint: React.CSSProperties = { fontSize: "0.85em", color: "var(--muted)", marginTop: "0.5rem" };

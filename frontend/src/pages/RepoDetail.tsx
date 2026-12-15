@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { usePageTitle } from "../hooks/usePageTitle.ts";
 import { useConfig } from "../hooks/useConfig.ts";
@@ -54,7 +54,7 @@ export default function RepoDetail() {
       <p><Link to="/">← Dashboard</Link></p>
 
       {repo?.status === "new" && (
-        <section style={{ marginBottom: "2rem", padding: "1rem", background: "#fff8e1", border: "1px solid #ffe082", borderRadius: "4px" }}>
+        <section style={{ marginBottom: "2rem", padding: "1rem", background: "var(--warn-bg)", border: "1px solid var(--warn-border)", borderRadius: "4px" }}>
           <strong>This repo is not yet activated.</strong>
           <p style={{ margin: "0.5rem 0 0" }}>
             No tasks will be assigned until the repo is activated. To activate it, run{" "}
@@ -155,6 +155,6 @@ export default function RepoDetail() {
   );
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
-const hint: React.CSSProperties = { fontSize: "0.85em", color: "#666", marginTop: "0.5rem" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
+const hint: React.CSSProperties = { fontSize: "0.85em", color: "var(--muted)", marginTop: "0.5rem" };

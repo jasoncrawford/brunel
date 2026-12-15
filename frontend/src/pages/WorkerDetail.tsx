@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { usePageTitle } from "../hooks/usePageTitle.ts";
 import type { LogEntry, Worker, AdminMessage } from "../types.ts";
@@ -82,17 +82,17 @@ export default function WorkerDetail() {
       <p><Link to="/">← Dashboard</Link></p>
 
       {worker?.repo && (
-        <p style={{ fontFamily: "monospace", fontSize: "0.9em", color: "#555" }}>
+        <p style={{ fontFamily: "monospace", fontSize: "0.9em", color: "var(--muted-strong)" }}>
           Repo: {worker.repo}
         </p>
       )}
 
       {worker?.status && (
-        <p style={{ fontSize: "0.9em", color: "#555" }}>
+        <p style={{ fontSize: "0.9em", color: "var(--muted-strong)" }}>
           Status: {worker.status}
           {worker.version && ` · v${worker.version}`}
           {worker.protocolVersion !== undefined && (
-            <span style={{ color: "#999" }}>{` (proto ${worker.protocolVersion})`}</span>
+            <span style={{ color: "var(--muted)" }}>{` (proto ${worker.protocolVersion})`}</span>
           )}
           {worker.numConnections !== undefined && ` · ${worker.numConnections} connection${worker.numConnections !== 1 ? "s" : ""}`}
           {worker.disconnectedAt && ` · disconnected ${new Date(worker.disconnectedAt).toLocaleString()}`}
@@ -124,7 +124,7 @@ export default function WorkerDetail() {
       {hasMore && (
         <div ref={sentinelRef} style={{ padding: "8px", textAlign: "center" }}>
           {loading
-            ? <span style={{ color: "#888", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
+            ? <span style={{ color: "var(--muted-dim)", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
             : <button onClick={loadMore} style={loadMoreBtn}>Load more</button>}
         </div>
       )}
@@ -132,8 +132,8 @@ export default function WorkerDetail() {
   );
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
 const loadMoreBtn: React.CSSProperties = {
   padding: "4px 16px",
   fontFamily: "monospace",

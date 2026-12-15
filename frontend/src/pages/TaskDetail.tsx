@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { usePageTitle } from "../hooks/usePageTitle.ts";
 import type { LogEntry, AdminMessage, Task } from "../types.ts";
@@ -81,13 +81,13 @@ export default function TaskDetail() {
       <p><Link to="/">← Dashboard</Link></p>
 
       {task?.repo && (
-        <p style={{ fontFamily: "monospace", fontSize: "0.9em", color: "#555" }}>
+        <p style={{ fontFamily: "monospace", fontSize: "0.9em", color: "var(--muted-strong)" }}>
           Repo: {task.repo}
         </p>
       )}
 
       {task && (task.inputTokens != null || task.outputTokens != null) && (
-        <section style={{ marginBottom: "1rem", fontFamily: "monospace", fontSize: "0.9em", color: "#555" }}>
+        <section style={{ marginBottom: "1rem", fontFamily: "monospace", fontSize: "0.9em", color: "var(--muted-strong)" }}>
           <span>Tokens: {(task.inputTokens ?? 0).toLocaleString()} in / {(task.outputTokens ?? 0).toLocaleString()} out</span>
           {task.costUsd != null && <span style={{ marginLeft: "1rem" }}>Cost: ${task.costUsd.toFixed(4)}</span>}
         </section>
@@ -131,7 +131,7 @@ export default function TaskDetail() {
       {hasMore && (
         <div ref={sentinelRef} style={{ padding: "8px", textAlign: "center" }}>
           {loading
-            ? <span style={{ color: "#888", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
+            ? <span style={{ color: "var(--muted-dim)", fontFamily: "monospace", fontSize: "0.85em" }}>Loading…</span>
             : <button onClick={loadMore} style={loadMoreBtn}>Load more</button>}
         </div>
       )}
@@ -139,10 +139,10 @@ export default function TaskDetail() {
   );
 }
 
-const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid #ccc", padding: "4px 8px" };
-const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid #eee" };
-const blockerOpen: React.CSSProperties = { color: "#c00" };
-const blockerClosed: React.CSSProperties = { color: "#999", textDecoration: "line-through" };
+const th: React.CSSProperties = { textAlign: "left", borderBottom: "1px solid var(--border)", padding: "4px 8px" };
+const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid var(--border-subtle)" };
+const blockerOpen: React.CSSProperties = { color: "var(--danger)" };
+const blockerClosed: React.CSSProperties = { color: "var(--muted)", textDecoration: "line-through" };
 const loadMoreBtn: React.CSSProperties = {
   padding: "4px 16px",
   fontFamily: "monospace",
