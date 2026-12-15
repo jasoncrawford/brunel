@@ -45,6 +45,21 @@ export class BrunelAgent {
   private readonly originalCwd: string;
   private readonly confirm: (msg: string) => Promise<boolean>;
 
+  private signalHandlers: { SIGINT: () => void; SIGTERM: () => Promise<void> } | null = null;
+
+  private removeSignalHandlers(): void {
+    if (!this.signalHandlers) return;
+    process.off("SIGINT", this.signalHandlers.SIGINT);
+    process.off("SIGTERM", this.signalHandlers.SIGTERM);
+    this.signalHandlers = null;
+  }
+
+  /** Release process-level resources (signal handlers, status bar). Safe to call repeatedly. */
+  dispose(): void {
+    this.removeSignalHandlers();
+    this.display.dispose();
+  }
+
   constructor(config: BrunelConfig) {
     this.config = config;
     this.settings = new Settings(config);
@@ -167,20 +182,25 @@ export class BrunelAgent {
     // Registered once; close over `session` so they always see the current state
     // regardless of when worker mode is started or stopped.
 
-    process.on("SIGINT", () => {
-      if (!workerController.interrupt()) {
-        // Nothing to interrupt — print a newline to keep the terminal tidy.
-        process.stdout.write("\n");
-      }
-    });
-    process.on("SIGTERM", async () => {
+    this.removeSignalHandlers();
+    this.signalHandlers = {
+      SIGINT: () => {
+        if (!workerController.interrupt()) {
+          // Nothing to interrupt — print a newline to keep the terminal tidy.
+          process.stdout.write("\n");
+        }
+      },
+      SIGTERM: async () => {
       workerController.sendGoodbye();
       await workspaceController.onForceDestroy();
       process.stdout.write("\x1b[?2004l\r\n");
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
       process.exit(0);
-    });
+      },
+    };
+    process.on("SIGINT", this.signalHandlers.SIGINT);
+    process.on("SIGTERM", this.signalHandlers.SIGTERM);
 
     let sessionId: string | undefined;
 
