@@ -6,6 +6,11 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    ignore:
+      # TODO: remove once @typescript-eslint supports TypeScript 7 (its peer
+      # range is currently <6.1.0, so TS 7 cannot be installed).
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       anthropic:
         patterns:
