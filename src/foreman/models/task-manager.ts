@@ -234,7 +234,7 @@ export class TaskManager extends EventEmitter {
       log(`[task #${issueNumber}] claim: failed to look up issue on GitHub: ${fmtError(err)}`);
       return null;
     }
-    if (!issue || issue.state === "closed") return null;
+    if (!issue || issue.state === "closed" || issue.pull_request) return null;
     if (!confirmImport) return { confirmed: false, issueNumber, title: issue.title };
     const labels = issue.labels.map((l) => l.name);
     const task = await this.handleIssueLabeledEvent(issueNumber, issue.title, issue.body ?? "", labels, issue.state);
