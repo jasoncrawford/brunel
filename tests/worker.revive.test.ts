@@ -56,21 +56,22 @@ function makeWorkspaceDir(agentId: string): string {
   return dir;
 }
 
+// Mock child_process so git operations don't actually run
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    execFile: vi.fn((_cmd: string, _args: string[], _opts: object, cb: Function) => {
+      cb(null, { stdout: "", stderr: "" });
+    }),
+  };
+});
+
 let savedCwd: string;
 
 beforeEach(() => {
   savedCwd = process.cwd();
   fs.mkdirSync(BASE_DIR, { recursive: true });
-  // Mock child_process so git operations don't actually run
-  vi.mock("node:child_process", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("node:child_process")>();
-    return {
-      ...actual,
-      execFile: vi.fn((_cmd: string, _args: string[], _opts: object, cb: Function) => {
-        cb(null, { stdout: "", stderr: "" });
-      }),
-    };
-  });
 });
 
 afterEach(() => {
