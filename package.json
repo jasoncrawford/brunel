@@ -33,19 +33,19 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.346",
     "@hono/node-server": "^2.1.12",
-    "@octokit/webhooks": "^14.2.0",
+    "@octokit/webhooks": "^14.3.0",
     "@supabase/supabase-js": "^2.99.3",
     "cosmiconfig": "^9.0.1",
     "dotenv": "^17.4.2",
     "hono": "^4.13.26",
-    "tsx": "^4.22.3",
+    "tsx": "^4.23.15",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
-    "@types/node": "^26.4.1",
-    "@types/ws": "^8.18.1",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^8.60.0",
     "@typescript-eslint/parser": "^8.60.0",
     "@vitest/coverage-v8": "^4.1.12",

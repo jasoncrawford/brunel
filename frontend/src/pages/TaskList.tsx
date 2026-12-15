@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { usePageTitle } from "../hooks/usePageTitle.ts";
 import type { AdminMessage, Task, TaskStatus } from "../types.ts";

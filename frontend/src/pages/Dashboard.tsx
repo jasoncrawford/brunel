@@ -1,5 +1,5 @@
 import { useState, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { useConfig } from "../hooks/useConfig.ts";
 import type { Task, Worker, Repo, LogEntry, AdminMessage } from "../types.ts";
