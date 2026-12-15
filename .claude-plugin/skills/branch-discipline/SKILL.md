@@ -73,6 +73,12 @@ Fix on the same branch. Do not:
 
 The branch stays open until CI is green. This is the point — the gate works because it's non-negotiable.
 
+## When CI Checks Don't Appear At All
+
+If a PR shows no `pull_request`-triggered checks (not even "pending" — just absent) more than a minute or two after pushing, suspect a merge conflict with the base branch before assuming CI is slow or misconfigured. `pull_request`-triggered workflows run against a test-merge commit that GitHub computes from head + base; when the PR has conflicts, GitHub can't compute that commit, so the workflows (and the checks they'd produce) silently never dispatch. Checks whose triggers don't depend on the merge commit (e.g. third-party app-based checks like Socket Security, or a deploy preview) can still appear normally, which makes the absence of the *other* checks easy to miss.
+
+Confirm with `gh pr view <N> --json mergeable,mergeStateStatus` — `"mergeable": "CONFLICTING"` is the tell. Rebase onto the latest base branch and resolve the conflict; the checks should start dispatching shortly after the push.
+
 ## When PR Review Requests Changes
 
 Push fixes to the same branch — the PR updates automatically. See `receiving-code-review` skill. Do not open a new PR.
