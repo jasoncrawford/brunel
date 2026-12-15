@@ -142,7 +142,7 @@ function newAgent(): BrunelAgent {
   return agent;
 }
 afterEach(() => {
-  for (const a of createdAgents.splice(0)) a.display.dispose();
+  for (const a of createdAgents.splice(0)) a.dispose();
 });
 
 function installMocks(runQueryFn = vi.fn().mockResolvedValue(undefined)) {

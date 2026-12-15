@@ -25,9 +25,16 @@ export class WorkerController {
   constructor({ config, messenger }: WorkerControllerOptions) {
     this.config = config;
     this.messenger = messenger;
-    TaskManager.events.on("deps_loaded", (taskManager: TaskManager) => {
-      this.assignWorkForRepo(taskManager).catch((err) => log(`ERROR assignWork after deps_loaded: ${fmtError(err)}`));
-    });
+    TaskManager.events.on("deps_loaded", this._onDepsLoaded);
+  }
+
+  private readonly _onDepsLoaded = (taskManager: TaskManager): void => {
+    this.assignWorkForRepo(taskManager).catch((err) => log(`ERROR assignWork after deps_loaded: ${fmtError(err)}`));
+  };
+
+  /** Detach from the static TaskManager emitter. Called when the owning server closes. */
+  dispose(): void {
+    TaskManager.events.off("deps_loaded", this._onDepsLoaded);
   }
 
   async dispatch(workerId: string, ws: WebSocket, msg: Wire.WorkerMessage): Promise<void> {

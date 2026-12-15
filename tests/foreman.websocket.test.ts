@@ -699,6 +699,15 @@ describe("worker_hello — repo validation", () => {
 });
 
 describe("worker WebSocket connection", () => {
+  it("detaches its deps_loaded listener from TaskManager.events when the wss closes", async () => {
+    const server = http.createServer();
+    const before = TaskManager.events.listenerCount("deps_loaded");
+    const { wss } = new ForemanWss({ server, config: defaultCfg });
+    expect(TaskManager.events.listenerCount("deps_loaded")).toBe(before + 1);
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    expect(TaskManager.events.listenerCount("deps_loaded")).toBe(before);
+  });
+
   it("worker client connects to foreman successfully", async () => {
     const server = http.createServer();
     const tm = await createTestTaskManager();

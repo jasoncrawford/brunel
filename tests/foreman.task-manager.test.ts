@@ -797,11 +797,11 @@ describe("TaskManager listener cleanup", () => {
 
   it("removes Task.events listeners when registry is reset", async () => {
     const before = Task.events.listenerCount("changed");
-    // Create several TaskManagers to add listeners
-    for (let i = 0; i < 15; i++) {
+    // Create several TaskManagers to add listeners (stay under the default MaxListeners of 10)
+    for (let i = 0; i < 8; i++) {
       await createTestTaskManager(`test/repo-${i}`);
     }
-    expect(Task.events.listenerCount("changed")).toBe(before + 15);
+    expect(Task.events.listenerCount("changed")).toBe(before + 8);
 
     resetDb();
     expect(Task.events.listenerCount("changed")).toBe(0);
