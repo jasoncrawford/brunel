@@ -325,6 +325,18 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
     if (!result.ok) expect(result.importable).toBeUndefined();
   });
 
+  it("treats a pull request the same as not found", async () => {
+    vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
+      number: 42, title: "A PR", body: "", labels: [], state: "open", pull_request: {},
+    });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+
+    const result = await taskManager.claimTask(worker, "42");
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.importable).toBeUndefined();
+  });
+
   it("falls back to not-found when the issue doesn't exist on GitHub either", async () => {
     vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue(null);
     const worker = Worker.register("w1", fakeWs(), taskManager.repo);

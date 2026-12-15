@@ -35,6 +35,8 @@ export interface GithubIssue {
   body: string | null;
   labels: Array<{ name: string }>;
   state: string;
+  /** Present when the "issue" is actually a pull request. */
+  pull_request?: unknown;
 }
 
 export interface GithubIssueComment {
