@@ -1,5 +1,5 @@
 import { render, screen, waitFor, act } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import RepoDetail from "../src/pages/RepoDetail.tsx";
 import type { LogEntry, AdminMessage, Repo, Task, Worker } from "../src/types.ts";
