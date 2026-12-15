@@ -1,5 +1,30 @@
+:root {
+  color-scheme: dark;
+  --bg: #16181d;
+  --fg: #e2e4e9;
+  --border: #3a3e47;
+  --border-subtle: #272a31;
+  --muted: #9aa0ab;
+  --muted-strong: #a8aeb9;
+  --muted-dim: #7d838e;
+  --danger: #ff6b6b;
+  --code-bg: #2a2d35;
+  --warn-bg: #3a3118;
+  --warn-border: #6b5a1f;
+  --link: #7ab7ff;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+a {
+  color: var(--link);
+}
+
 code {
-  background: #f0f0f0;
+  background: var(--code-bg);
   padding: 1px 4px;
   border-radius: 3px;
 }
