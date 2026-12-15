@@ -86,9 +86,17 @@ export class Display {
   constructor(readonly config: BrunelConfig, readonly agentStatus: AgentStatus, private readonly _settings?: Settings) {
     this.renderer = new Renderer(this);
     // Subscribe to agentStatus changes for reactive status bar redraws.
-    agentStatus.on("change", () => {
-      this._updatePersistent();
-    });
+    agentStatus.on("change", this._onStatusChange);
+  }
+
+  private readonly _onStatusChange = (): void => { this._updatePersistent(); };
+
+  /** Stop all bars and unsubscribe from agentStatus. Call when discarding a Display
+   * without exiting the process (e.g. tests) so it stops rendering to stdout. */
+  dispose(): void {
+    this.agentStatus.off("change", this._onStatusChange);
+    this.stopBar();
+    this.stopPersistentBar();
   }
 
   /** Public accessor for tests to clear tool-use state between tests. */

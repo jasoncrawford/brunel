@@ -133,6 +133,18 @@ function makeMockInput() {
   };
 }
 
+// Every agent's Display is disposed after each test so a leftover status-bar
+// subscription can't write to stdout during a later test (issue #1261).
+const createdAgents: BrunelAgent[] = [];
+function newAgent(): BrunelAgent {
+  const agent = new BrunelAgent(getConfig());
+  createdAgents.push(agent);
+  return agent;
+}
+afterEach(() => {
+  for (const a of createdAgents.splice(0)) a.display.dispose();
+});
+
 function installMocks(runQueryFn = vi.fn().mockResolvedValue(undefined)) {
   // Regular functions required — arrow functions cannot be called with `new`.
   // eslint-disable-next-line prefer-arrow-callback
@@ -152,7 +164,7 @@ async function runWorkerMain(runQueryFn = vi.fn().mockResolvedValue(undefined)):
   }) as unknown as ReturnType<typeof vi.spyOn>;
 
   try {
-    await new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" });
+    await newAgent().start({ command: "worker:start", args: "" });
     return { exitCalled: false, exitCode: undefined };
   } catch (err) {
     if (err instanceof Error && err.message === "__process_exit__") {
@@ -189,7 +201,7 @@ describe("workerMain startup banner", () => {
     const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
     try {
       await agent.start({ command: "worker:start", args: "" });
@@ -235,7 +247,7 @@ describe("workerMain query error display", () => {
       .mockResolvedValueOnce("do some work")
       .mockResolvedValue("__eof__");
 
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
     const errSpy = vi.spyOn(console, "error");
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
@@ -327,7 +339,7 @@ describe("workerMain exit behavior", () => {
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
     let workerDone = false;
-    const workerPromise = new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" }).then(
+    const workerPromise = newAgent().start({ command: "worker:start", args: "" }).then(
       () => { workerDone = true; },
       () => { workerDone = true; },
     );
@@ -362,7 +374,7 @@ describe("workerMain exit behavior", () => {
 
     installMocks();
     try {
-      await new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" });
+      await newAgent().start({ command: "worker:start", args: "" });
     } catch (err) {
       if (!(err instanceof Error && err.message === "__process_exit__")) throw err;
     } finally {
@@ -422,7 +434,7 @@ describe("workerMain prompt suppression while waiting for task", () => {
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
     let agentError: unknown;
-    const agentDone = new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" }).then(
+    const agentDone = newAgent().start({ command: "worker:start", args: "" }).then(
       () => {},
       (err: unknown) => { if (!(err instanceof Error && err.message === "__process_exit__")) agentError = err; },
     );
@@ -537,7 +549,7 @@ describe("workerMain input cancel discipline", () => {
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
     let agentError: unknown;
-    const agentDone = new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" }).then(
+    const agentDone = newAgent().start({ command: "worker:start", args: "" }).then(
       () => {},
       (err: unknown) => {
         if (!(err instanceof Error && err.message === "__process_exit__")) agentError = err;
@@ -609,7 +621,7 @@ describe("workerMain stall retry exhaustion", () => {
     const runQueryFn = vi.fn().mockResolvedValue(stallResult);
     installMocks(runQueryFn);
 
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printSpy = vi.spyOn(agent.display, "print");
 
     const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
@@ -662,7 +674,7 @@ describe("CLI command dispatch", () => {
 
     let startCalled = false;
     try {
-      await new BrunelAgent(getConfig()).start({ command: "workspace:prune", args: "" });
+      await newAgent().start({ command: "workspace:prune", args: "" });
       startCalled = true;
     } catch (err) {
       if (!(err instanceof Error && err.message === "__process_exit__")) throw err;
@@ -685,7 +697,7 @@ describe("CLI command dispatch", () => {
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
     try {
-      await new BrunelAgent(getConfig()).start({ command: "nonexistent-command", args: "" });
+      await newAgent().start({ command: "nonexistent-command", args: "" });
     } catch (err) {
       if (!(err instanceof Error && err.message === "__process_exit__")) throw err;
     } finally {
@@ -707,7 +719,7 @@ describe("CLI command dispatch", () => {
 
     // /clear is a real registered command but does not have canRunFromArgs
     try {
-      await new BrunelAgent(getConfig()).start({ command: "clear", args: "" });
+      await newAgent().start({ command: "clear", args: "" });
     } catch (err) {
       if (!(err instanceof Error && err.message === "__process_exit__")) throw err;
     } finally {
@@ -726,7 +738,7 @@ describe("CLI command dispatch", () => {
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
     try {
-      await new BrunelAgent(getConfig()).start({ command: "worker:start", args: "" });
+      await newAgent().start({ command: "worker:start", args: "" });
     } catch (err) {
       if (!(err instanceof Error && err.message === "__process_exit__")) throw err;
     } finally {
@@ -747,7 +759,7 @@ describe("CLI command dispatch", () => {
 
     let startCalled = false;
     try {
-      await new BrunelAgent(getConfig()).start({ command: "version", args: "" });
+      await newAgent().start({ command: "version", args: "" });
       startCalled = true;
     } finally {
       stdoutSpy.mockRestore();
@@ -761,7 +773,7 @@ describe("CLI command dispatch", () => {
 
   it("version command does not print the startup banner", async () => {
     installMocks();
-    const agent = new BrunelAgent(getConfig());
+    const agent = newAgent();
     const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 

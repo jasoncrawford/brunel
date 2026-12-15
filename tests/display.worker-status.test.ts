@@ -280,6 +280,15 @@ describe("Display persistent status bar", () => {
     display.stopPersistentBar();
   });
 
+  it("dispose stops the bar and unsubscribes from agentStatus changes", () => {
+    display.startPersistentBar();
+    display.dispose();
+    stdoutWrite.mockClear();
+    agentStatus.update({ connectionStatus: "connected" });
+    expect(stdoutWrite).not.toHaveBeenCalled();
+    expect(display.persistentActive).toBe(false);
+  });
+
   it("startPersistentBar draws a status line", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
