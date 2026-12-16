@@ -6,6 +6,12 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    ignore:
+      # TODO: remove once @typescript-eslint's typescript peer range goes past
+      # <6.1.0 (TS 6.1+ and 7 cannot be installed alongside it). Check
+      # `npm view @typescript-eslint/eslint-plugin peerDependencies.typescript`.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
     groups:
       anthropic:
         patterns:
