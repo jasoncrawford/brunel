@@ -59,6 +59,17 @@ type BufferableMessage = Extract<Wire.WorkerMessage, { type: "task_complete" }>;
 
 // ── Event classification ───────────────────────────────────────────────────────
 
+/** Known bot-noise signatures (Railway, Vercel) on a comment or review payload object. */
+function isBotNoiseComment(comment: unknown): boolean {
+  if (!comment || typeof comment !== "object") return false;
+  const { body, user } = comment as { body?: unknown; user?: { login?: unknown } };
+  if (user?.login === "vercel[bot]") return true;
+  if (typeof body !== "string") return false;
+  return body.startsWith("<!-- railway-bot-comment")
+    || /^\s*\[vc\]:/.test(body)
+    || body.includes("Learn more about [Vercel for GitHub]");
+}
+
 export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_only" {
   const action = event.payload["action"] as string | undefined;
 
@@ -76,14 +87,11 @@ export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_onl
       return (action === "closed" || action === "auto_merge_enabled" || action === "opened") ? "actionable" : "log_only";
 
     case "pull_request_review":
-    case "pull_request_review_comment":
-      return "actionable";
+      return isBotNoiseComment(event.payload["review"]) ? "log_only" : "actionable";
 
-    case "issue_comment": {
-      const body = (event.payload.comment as Record<string, unknown> | undefined)?.body;
-      if (typeof body === "string" && body.startsWith("<!-- railway-bot-comment")) return "log_only";
-      return "actionable";
-    }
+    case "pull_request_review_comment":
+    case "issue_comment":
+      return isBotNoiseComment(event.payload["comment"]) ? "log_only" : "actionable";
 
     default:
       return "log_only";
@@ -1317,7 +1325,7 @@ export class WorkerController extends EventEmitter {
   /** Builds a prompt from events and enqueues it; events that filter down to nothing (e.g. bot noise) are dropped. */
   private enqueueEventPrompt(events: Wire.WebhookEvent[]): void {
     const prompt = buildEventPrompt(events);
-    if (!prompt) return;
+    if (!prompt) return; // safeguard: templates may render empty
     this.display.print(c.sageGreen(prompt));
     this.enqueuePrompt(prompt, false);
   }
