@@ -242,7 +242,7 @@ export class WorkerController extends EventEmitter {
     } else if (!this._eventsPaused) {
       if (this.pendingEvents.length > 0 && this.currentTaskId && this.currentIssue) {
         const events = this.pendingEvents.splice(0);
-        this.enqueuePrompt(this.buildAndLogEventPrompt(events), false);
+        this.enqueueEventPrompt(events);
       }
     }
     void this.agentStatus.refreshBranch();
@@ -738,7 +738,7 @@ export class WorkerController extends EventEmitter {
         if (events.length === 0) {
           this.display.print(c.amber("Event processing resumed — no events queued."));
         } else if (this.currentTaskId && this.currentIssue) {
-          this.enqueuePrompt(this.buildAndLogEventPrompt(events), false);
+          this.enqueueEventPrompt(events);
         }
         return undefined;
       },
@@ -1296,7 +1296,7 @@ export class WorkerController extends EventEmitter {
           if (!this._eventsPaused && !this._queryRunning && this.currentTaskId && this.currentIssue) {
             const events = this.pendingEvents.splice(0);
             if (events.length > 0) {
-              this.enqueuePrompt(this.buildAndLogEventPrompt(events), false);
+              this.enqueueEventPrompt(events);
             }
             // If _queryRunning became true while debounce was pending, events stay in
             // pendingEvents to be drained by notifyQueryEnd().
@@ -1314,9 +1314,11 @@ export class WorkerController extends EventEmitter {
     });
   }
 
-  private buildAndLogEventPrompt(events: Wire.WebhookEvent[]): string {
+  /** Builds a prompt from events and enqueues it; events that filter down to nothing (e.g. bot noise) are dropped. */
+  private enqueueEventPrompt(events: Wire.WebhookEvent[]): void {
     const prompt = buildEventPrompt(events);
+    if (!prompt) return;
     this.display.print(c.sageGreen(prompt));
-    return prompt;
+    this.enqueuePrompt(prompt, false);
   }
 }
