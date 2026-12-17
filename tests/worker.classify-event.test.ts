@@ -105,6 +105,33 @@ describe("classifyEvent", () => {
       }))).toBe("log_only");
     });
 
+    const vercelBody = [
+      "[vc]: #F4HX8W=:eyJpc01vbm9yZXBvIjp0cnVl",
+      "The latest updates on your projects. Learn more about [Vercel for GitHub](https://vercel.link/github-learn-more).",
+    ].join("\r\n");
+
+    it("is log_only for a Vercel [vc] marker body", () => {
+      expect(classifyEvent(makeEvent("issue_comment", { action: "created", comment: { body: vercelBody } }))).toBe("log_only");
+    });
+
+    it("is log_only for a comment from vercel[bot]", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "anything", user: { login: "vercel[bot]" } },
+      }))).toBe("log_only");
+    });
+
+    it("is log_only for 'Vercel for GitHub' text without marker", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "Learn more about [Vercel for GitHub](https://vercel.link/github-learn-more)." },
+      }))).toBe("log_only");
+    });
+
+    it("is actionable for an ordinary comment mentioning Vercel", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "Please check the Vercel config" },
+      }))).toBe("actionable");
+    });
+
     it("is actionable when comment field is missing", () => {
       expect(classifyEvent(makeEvent("issue_comment", { action: "created" }))).toBe("actionable");
     });
