@@ -84,20 +84,6 @@ describe("classifyEvent", () => {
     });
   });
 
-  describe("pull_request_review bot noise", () => {
-    it("review comment from vercel[bot] is log_only", () => {
-      expect(classifyEvent(makeEvent("pull_request_review_comment", {
-        action: "created", comment: { body: "x", user: { login: "vercel[bot]" } },
-      }))).toBe("log_only");
-    });
-
-    it("review with Vercel marker body is log_only", () => {
-      expect(classifyEvent(makeEvent("pull_request_review", {
-        action: "submitted", review: { body: "[vc]: #abc" },
-      }))).toBe("log_only");
-    });
-  });
-
   describe("pull_request_review_comment", () => {
     it("is always actionable", () => {
       expect(classifyEvent(makeEvent("pull_request_review_comment", { action: "created" }))).toBe("actionable");

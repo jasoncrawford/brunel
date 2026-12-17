@@ -87,9 +87,10 @@ export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_onl
       return (action === "closed" || action === "auto_merge_enabled" || action === "opened") ? "actionable" : "log_only";
 
     case "pull_request_review":
-      return isBotNoiseComment(event.payload["review"]) ? "log_only" : "actionable";
-
     case "pull_request_review_comment":
+      return "actionable";
+
+    // PR conversation comments (where Railway/Vercel post) arrive as issue_comment too.
     case "issue_comment":
       return isBotNoiseComment(event.payload["comment"]) ? "log_only" : "actionable";
 
