@@ -157,6 +157,14 @@ const FOLLOWUP_CHECKLIST = `Before we end this session, consider:
 
 Do not use project memories: they may not persist across sessions, and they aren't available to other users or projects. Capture general practices in skills, and project-specific information in project docs.`;
 
+/** Vercel's deployment-status bot comment: marker line, bot login, or its standard intro text. */
+function isVercelBotComment(comment: { body?: unknown; user?: { login?: unknown } } | undefined): boolean {
+  if (!comment) return false;
+  if (comment.user?.login === "vercel[bot]") return true;
+  const body = String(comment.body ?? "");
+  return /^\s*\[vc\]:/.test(body) || body.includes("Learn more about [Vercel for GitHub]");
+}
+
 export function buildEventPrompt(events: Wire.WebhookEvent[]): string {
   const coalesced = coalesceEvents(events);
   const sorted = sortEvents(coalesced);
@@ -345,5 +353,6 @@ ${FOLLOWUP_CHECKLIST}`;
     `A review comment was added on PR #${p.pull_request?.number} at ${formatCommentLocation(p.comment?.path, p.comment?.line, p.comment?.start_line)}:\n\n${normalizeLineEndings(p.comment?.body)}\n\n${CODE_REVIEW_PROMPT}`.trim(),
 
   issue_comment: (p) =>
+    isVercelBotComment(p.comment) ? "" :
     `A comment was added on issue #${p.issue?.number}:\n\n${normalizeLineEndings(p.comment?.body)}`.trim(),
 };
