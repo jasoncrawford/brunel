@@ -132,6 +132,41 @@ describe("classifyEvent", () => {
       }))).toBe("actionable");
     });
 
+    it("is log_only for a Socket dependency-review comment", () => {
+      const socketBody = [
+        "**Review the following changes in direct dependencies.** Learn more about [Socket for GitHub](https://socket.dev?utm_medium=gh).",
+        "",
+        "<table>...</table>",
+        "",
+        "<!-- overview-comment -->",
+      ].join("\n");
+      expect(classifyEvent(makeEvent("issue_comment", { action: "created", comment: { body: socketBody } }))).toBe("log_only");
+    });
+
+    it("is log_only for a comment from railway-app[bot]", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "anything", user: { login: "railway-app[bot]" } },
+      }))).toBe("log_only");
+    });
+
+    it("is log_only for a comment from socket-security[bot]", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "anything", user: { login: "socket-security[bot]" } },
+      }))).toBe("log_only");
+    });
+
+    it("is log_only for any 'Learn more about [X for GitHub]' footer", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "Scan complete. Learn more about [Acme Scanner for GitHub](https://acme.example)." },
+      }))).toBe("log_only");
+    });
+
+    it("is actionable for an ordinary comment mentioning Socket", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "Socket flagged a dependency; please look into it" },
+      }))).toBe("actionable");
+    });
+
     it("is actionable when comment field is missing", () => {
       expect(classifyEvent(makeEvent("issue_comment", { action: "created" }))).toBe("actionable");
     });

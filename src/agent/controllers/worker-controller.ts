@@ -59,15 +59,18 @@ type BufferableMessage = Extract<Wire.WorkerMessage, { type: "task_complete" }>;
 
 // ── Event classification ───────────────────────────────────────────────────────
 
-/** Known bot-noise signatures (Railway, Vercel) on a comment or review payload object. */
+const BOT_NOISE_LOGINS = new Set(["railway-app[bot]", "vercel[bot]", "socket-security[bot]"]);
+
+/** Known bot-noise signatures (Railway, Vercel, Socket) on a comment or review payload object. */
 function isBotNoiseComment(comment: unknown): boolean {
   if (!comment || typeof comment !== "object") return false;
   const { body, user } = comment as { body?: unknown; user?: { login?: unknown } };
-  if (user?.login === "vercel[bot]") return true;
+  if (typeof user?.login === "string" && BOT_NOISE_LOGINS.has(user.login)) return true;
   if (typeof body !== "string") return false;
   return body.startsWith("<!-- railway-bot-comment")
     || /^\s*\[vc\]:/.test(body)
-    || body.includes("Learn more about [Vercel for GitHub]");
+    // Marketing footer used by GitHub App integrations, e.g. "Learn more about [Vercel for GitHub](...)".
+    || /Learn more about \[[^\]\n]+ for GitHub\]/.test(body);
 }
 
 export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_only" {
@@ -90,7 +93,7 @@ export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_onl
     case "pull_request_review_comment":
       return "actionable";
 
-    // PR conversation comments (where Railway/Vercel post) arrive as issue_comment too.
+    // PR conversation comments (where Railway/Vercel/Socket post) arrive as issue_comment too.
     case "issue_comment":
       return isBotNoiseComment(event.payload["comment"]) ? "log_only" : "actionable";
 
