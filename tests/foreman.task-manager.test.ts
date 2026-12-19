@@ -1002,6 +1002,7 @@ describe("TaskManager.fetchIssueComments", () => {
 
 describe("ensureTaskLabel", () => {
   beforeEach(() => {
+    vi.mocked(TaskManager.prototype.ensureTaskLabel).mockRestore();
     vi.stubGlobal("fetch", vi.fn());
     getConfig().githubToken = "token";
     getConfig().taskLabel = "brunel:ready";
@@ -1037,5 +1038,15 @@ describe("ensureTaskLabel", () => {
     resetDb();
     const taskManager = await createTestTaskManager("owner/repo");
     await expect(taskManager.ensureTaskLabel()).resolves.toBeUndefined();
+  });
+
+  it("is called when a repo is activated", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/activated-repo");
+
+    await taskManager.repo.activate();
+
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/repos/owner/activated-repo/labels"))).toBe(true);
   });
 });

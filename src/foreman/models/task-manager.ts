@@ -509,8 +509,8 @@ export class TaskManager extends EventEmitter {
     return null;
   }
 
-  /** Creates the task label on the GitHub repo if missing. Called once when a repo is activated,
-   *  so users don't have to create the label by hand. Never throws — failures are logged. */
+  /** Creates the task label on the GitHub repo if missing. Called from Repo.activate().
+   *  Never throws — failures are logged. */
   async ensureTaskLabel(): Promise<void> {
     const { taskLabel } = getConfig();
     try {

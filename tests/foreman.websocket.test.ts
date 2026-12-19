@@ -1431,7 +1431,6 @@ describe("GitHub token auth in worker_hello", () => {
 
     // loadIssuesFromGithub is non-fatal; mock it to avoid extra fetch calls
     vi.spyOn(TaskManager.prototype, "loadIssuesFromGithub").mockResolvedValue(undefined);
-    const ensureLabelSpy = vi.spyOn(TaskManager.prototype, "ensureTaskLabel").mockResolvedValue(undefined);
 
     // Auth fetch calls: GET /user, POST installation token, GET permission
     vi.mocked(fetch)
@@ -1452,7 +1451,6 @@ describe("GitHub token auth in worker_hello", () => {
     expect(repo).not.toBeNull();
     expect(repo!.installationId).not.toBeNull();
     expect(repo!.status).toBe("active");
-    expect(ensureLabelSpy).toHaveBeenCalled();
   });
 
   it("falls back to workerSecret auth when githubToken is absent", async () => {

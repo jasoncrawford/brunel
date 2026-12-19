@@ -48,7 +48,7 @@ Status is **derived from timestamps**, not stored: `completedAt` → complete, `
 
 `Task.upsert()` intentionally does not overwrite status fields on conflict, so re-syncing at startup never clobbers existing assignments.
 
-When a repo is activated (App install, lazy org activation, or `activate_repo`) — but not on routine syncs like foreman startup — the foreman creates the task label on the GitHub repo (`TaskManager.ensureTaskLabel()`), so users never have to create it by hand. Label-creation failures are logged and never block activation.
+`Repo.activate()` (App install, lazy org activation, or `activate_repo`) also creates the task label on the GitHub repo, so users never have to create it by hand. Label-creation failures are logged and never block activation. In tests, `tests/setup.ts` stubs this GitHub call globally so activating a repo doesn't hit the network or consume fetch mocks.
 
 Task assignment is **repo-scoped**: `TaskManager.tryAssignWork()` only assigns a task to a worker if (a) the worker's repo status is `"active"` and (b) the task's `repoId` matches the worker's repo. Workers from inactive or mismatched repos are silently skipped. Cross-repo enforcement also applies on reconnect: if a worker reconnects claiming a task that belongs to a different repo, `handleAssignedHello` sends `cancelled` and the worker resets to idle.
 

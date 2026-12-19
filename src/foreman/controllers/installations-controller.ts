@@ -67,7 +67,6 @@ export class InstallationsController {
     const repo = await Repo.findOrCreate(fullName);
     await repo.linkInstallation(installationId);
     await repo.activate();
-    await repo.taskManager.ensureTaskLabel();
     try {
       await repo.taskManager.loadIssuesFromGithub();
     } catch (err) {
