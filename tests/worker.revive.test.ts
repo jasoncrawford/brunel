@@ -47,7 +47,8 @@ function makeDisplay() {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-const BASE_DIR = path.join(os.tmpdir(), `brunel-revive-test-${process.pid}`);
+// Resolve symlinks (e.g. macOS /var → /private/var) so paths match process.cwd() after chdir.
+const BASE_DIR = path.join(fs.realpathSync(os.tmpdir()), `brunel-revive-test-${process.pid}`);
 
 /** Create a fake workspace directory with .git to pass attach() validation. */
 function makeWorkspaceDir(agentId: string): string {
