@@ -59,7 +59,7 @@ type BufferableMessage = Extract<Wire.WorkerMessage, { type: "task_complete" }>;
 
 // ── Event classification ───────────────────────────────────────────────────────
 
-const BOT_NOISE_LOGINS = new Set(["vercel[bot]", "socket-security[bot]"]);
+const BOT_NOISE_LOGINS = new Set(["railway-app[bot]", "vercel[bot]", "socket-security[bot]"]);
 
 /** Known bot-noise signatures (Railway, Vercel, Socket) on a comment or review payload object. */
 function isBotNoiseComment(comment: unknown): boolean {

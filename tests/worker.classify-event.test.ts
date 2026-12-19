@@ -143,6 +143,12 @@ describe("classifyEvent", () => {
       expect(classifyEvent(makeEvent("issue_comment", { action: "created", comment: { body: socketBody } }))).toBe("log_only");
     });
 
+    it("is log_only for a comment from railway-app[bot]", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "anything", user: { login: "railway-app[bot]" } },
+      }))).toBe("log_only");
+    });
+
     it("is log_only for a comment from socket-security[bot]", () => {
       expect(classifyEvent(makeEvent("issue_comment", {
         action: "created", comment: { body: "anything", user: { login: "socket-security[bot]" } },
