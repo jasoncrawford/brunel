@@ -233,6 +233,8 @@ export class BrunelAgent {
     });
     registry.register("help", {
       description: "List available commands",
+      canRunFromArgs: true,
+      exitAfterRunFromArgs: true,
       handler: async () => {
         const wsUrl = config.foremanUrl;
         const dashboardUrl = wsUrl.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");

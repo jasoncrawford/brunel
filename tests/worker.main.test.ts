@@ -771,20 +771,52 @@ describe("CLI command dispatch", () => {
     expect(output).toMatch(/^v\d+\.\d+\.\d+ \(protocol version \d+\)\n/);
   });
 
+  it("help command prints help text and exits without the banner", async () => {
+    installMocks();
+    const agent = newAgent();
+    const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderrWrites: string[] = [];
+    const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation((s: unknown) => {
+      stderrWrites.push(String(s));
+      return true;
+    });
+
+    let startCalled = false;
+    let printed = "";
+    try {
+      await agent.start({ command: "help", args: "" });
+      startCalled = true;
+      printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    } finally {
+      printSpy.mockRestore();
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+
+    expect(startCalled).toBe(true);
+    expect(mockInput.ask).not.toHaveBeenCalled();
+    expect(stderrWrites.join("")).not.toContain("Error");
+    expect(printed).toContain("/worker:start");
+    expect(printed).toContain("/help");
+    expect(printed).not.toContain("brunel-agent");
+  });
+
   it("version command does not print the startup banner", async () => {
     installMocks();
     const agent = newAgent();
     const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
     const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
+    let printed = "";
     try {
       await agent.start({ command: "version", args: "" });
+      printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
     } finally {
       printSpy.mockRestore();
       stdoutSpy.mockRestore();
     }
 
-    const printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
     expect(printed).not.toContain("brunel-agent");
     expect(printed).not.toContain("Permissions:");
   });
