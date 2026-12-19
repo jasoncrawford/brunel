@@ -568,6 +568,35 @@ describe("activate_repo", () => {
     return { wss, sendMsg };
   }
 
+  beforeEach(() => {
+    vi.spyOn(TaskManager.prototype, "ensureTaskLabel").mockResolvedValue(undefined);
+  });
+
+  it("activate_repo creates the task label on GitHub", async () => {
+    const repo = await createTestRepo("activate-label/repo");
+    vi.spyOn(TaskManager.prototype, "loadIssuesFromGithub").mockResolvedValue(undefined);
+
+    const { wss } = makeWssForActivate();
+    const ws = fakeWs();
+    await wss.handleReadyHello("w1", ws, repo);
+    await wss.handleActivateRepo("w1", ws);
+
+    expect(TaskManager.prototype.ensureTaskLabel).toHaveBeenCalled();
+  });
+
+  it("activate_repo does not create the label if activation fails", async () => {
+    const repo = await createTestRepo("activate-label-fail/repo");
+    vi.spyOn(repo, "activate").mockRejectedValue(new Error("DB write failed"));
+    vi.spyOn(utils, "log").mockImplementation(() => {});
+
+    const { wss } = makeWssForActivate();
+    const ws = fakeWs();
+    await wss.handleReadyHello("w1", ws, repo);
+    await wss.handleActivateRepo("w1", ws);
+
+    expect(TaskManager.prototype.ensureTaskLabel).not.toHaveBeenCalled();
+  });
+
   it("activate_repo activates the repo and sends repo_activated", async () => {
     const repo = await createTestRepo("activate/repo");
     expect(repo.status).toBe("new");

@@ -145,6 +145,7 @@ export class WorkerController {
         log(`[worker ${shortWorkerId(workerId)}] Lazily activating ${msg.repo} via org installation ${orgInstallation.id}`);
         await repo.linkInstallation(orgInstallation.id);
         await repo.activate();
+        await repo.taskManager.ensureTaskLabel();
         try {
           await repo.taskManager.loadIssuesFromGithub();
         } catch (err) {
@@ -454,6 +455,7 @@ export class WorkerController {
       this.messenger.sendError(ws, `Failed to activate repo: ${fmtError(err)}`, false, workerId, repo.id);
       return;
     }
+    await repo.taskManager.ensureTaskLabel();
     try {
       await repo.taskManager.loadIssuesFromGithub();
       this._workerLog(workerId, `loaded issues for ${repo.fullName}`);

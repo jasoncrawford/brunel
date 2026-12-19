@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { InstallationsController } from "../src/foreman/controllers/installations-controller.js";
 import { Installation } from "../src/foreman/models/installation.js";
 import { Repo } from "../src/foreman/models/repo.js";
+import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { resetDb } from "./helpers/task.js";
 
 // ── Payload factories ──────────────────────────────────────────────────────────
@@ -112,6 +113,15 @@ describe("handleInstallationCreated — User target", () => {
     expect(inst).not.toBeNull();
     expect(inst!.accountLogin).toBe("alice");
     expect(inst!.accountType).toBe("User");
+  });
+
+  it("creates the task label on each activated repo", async () => {
+    const spy = vi.spyOn(TaskManager.prototype, "ensureTaskLabel").mockResolvedValue(undefined);
+    await controller.handleInstallationCreated(
+      installationCreatedPayload(11111, "alice", "User", ["alice/repo-a", "alice/repo-b"]),
+    );
+    expect(spy.mock.contexts.map((tm) => (tm as TaskManager).repo.fullName).sort()).toEqual(["alice/repo-a", "alice/repo-b"]);
+    spy.mockRestore();
   });
 
   it("activates and links repos in the repositories array", async () => {
