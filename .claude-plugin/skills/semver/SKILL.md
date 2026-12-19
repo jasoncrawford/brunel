@@ -28,8 +28,8 @@ Additive changes (new optional fields, new commands, new exports) and internal i
 
 ## What to Tell the User
 
-Do **not** include the version bump in the PR — it causes merge conflicts when multiple agents are working in parallel. Instead, after the PR merges, recommend:
+Do **not** include a version bump in a feature PR — it causes merge conflicts when multiple agents are working in parallel. A release is done separately, in its own PR containing only the version bump; follow the project's release docs (e.g. the "Releases" section of CLAUDE.md) for the exact steps. After the feature PR merges, recommend:
 
-> This change warrants a **patch/minor** bump. When you're ready to publish, run the appropriate version bump command for this project.
+> This change warrants a **patch/minor** bump. When you're ready to publish, open a separate version-bump PR per the project's release process.
 
 Keep it short — one sentence on why, what level, done. The project docs or CLAUDE.md should have the exact publish command.
