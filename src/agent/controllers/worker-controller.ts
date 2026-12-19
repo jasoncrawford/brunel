@@ -69,8 +69,8 @@ function isBotNoiseComment(comment: unknown): boolean {
   if (typeof body !== "string") return false;
   return body.startsWith("<!-- railway-bot-comment")
     || /^\s*\[vc\]:/.test(body)
-    || body.includes("Learn more about [Vercel for GitHub]")
-    || body.includes("Learn more about [Socket for GitHub]");
+    // Marketing footer used by GitHub App integrations, e.g. "Learn more about [Vercel for GitHub](...)".
+    || /Learn more about \[[^\]\n]+ for GitHub\]/.test(body);
 }
 
 export function classifyEvent(event: Wire.WebhookEvent): "actionable" | "log_only" {

@@ -149,6 +149,12 @@ describe("classifyEvent", () => {
       }))).toBe("log_only");
     });
 
+    it("is log_only for any 'Learn more about [X for GitHub]' footer", () => {
+      expect(classifyEvent(makeEvent("issue_comment", {
+        action: "created", comment: { body: "Scan complete. Learn more about [Acme Scanner for GitHub](https://acme.example)." },
+      }))).toBe("log_only");
+    });
+
     it("is actionable for an ordinary comment mentioning Socket", () => {
       expect(classifyEvent(makeEvent("issue_comment", {
         action: "created", comment: { body: "Socket flagged a dependency; please look into it" },
