@@ -562,6 +562,16 @@ export class WorkerController extends EventEmitter {
       this.display.print(c.amber("Worker mode is already active."));
       return;
     }
+    // The foreman requires a repo in worker_hello. Fail locally with a clear
+    // message instead of connecting and getting an opaque foreman error.
+    if (!this.repo) {
+      this.display.print(c.boldRed(
+        "Could not determine a GitHub repo for this directory: it is not a git repository, " +
+        "or it has no GitHub `origin` remote.\n" +
+        "Run brunel from a git repo in order to connect to the foreman and receive tasks.",
+      ));
+      return;
+    }
     await this.workspaceController?.onCreate();
 
     const { options } = this;

@@ -368,3 +368,38 @@ describe("when socket is not open", () => {
     expect(sentWorkerReady(fakeWs)).toBeUndefined();
   });
 });
+
+// ── No repo detected ───────────────────────────────────────────────────────────
+
+describe("when no repo was detected", () => {
+  function makeNoRepoSession(): WorkerController {
+    return new WorkerController(
+      new AgentStatus({ agentId: AGENT_ID }),
+      display,
+      undefined,
+      undefined,
+      "",
+      { wsFactory },
+    );
+  }
+
+  it("does not connect to the foreman and prints a helpful local error", async () => {
+    const s = makeNoRepoSession();
+    const handler = await getStartHandler(s);
+    await handler("");
+    expect(wsFactory).not.toHaveBeenCalled();
+    expect(s.isActive).toBe(false);
+    const out = printedMessages(display).join("\n");
+    expect(out).toMatch(/not .*git repo/i);
+    expect(out).toMatch(/Run brunel from/i);
+  });
+
+  it("worker:claim also refuses to connect", async () => {
+    const s = makeNoRepoSession();
+    const reg = new CommandRegistry();
+    s.registerCommands(reg.scoped("worker"));
+    await (reg.lookup("worker:claim")!.handler as (a: string) => Promise<void>)("42");
+    expect(wsFactory).not.toHaveBeenCalled();
+    expect(s.isActive).toBe(false);
+  });
+});
