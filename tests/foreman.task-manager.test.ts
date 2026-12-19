@@ -997,3 +997,56 @@ describe("TaskManager.fetchIssueComments", () => {
     expect(comments).toEqual([]);
   });
 });
+
+// ── ensureTaskLabel ───────────────────────────────────────────────────────────
+
+describe("ensureTaskLabel", () => {
+  beforeEach(() => {
+    vi.mocked(TaskManager.prototype.ensureTaskLabel).mockRestore();
+    vi.stubGlobal("fetch", vi.fn());
+    getConfig().githubToken = "token";
+    getConfig().taskLabel = "brunel:ready";
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("creates the task label on the GitHub repo", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+
+    await taskManager.ensureTaskLabel();
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/repos/owner/repo/labels");
+    expect(JSON.parse(init.body as string).name).toBe("brunel:ready");
+  });
+
+  it("does not throw if the label already exists", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 422 } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    await expect(taskManager.ensureTaskLabel()).resolves.toBeUndefined();
+  });
+
+  it("does not throw if creating the label fails", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 403 } as any);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    await expect(taskManager.ensureTaskLabel()).resolves.toBeUndefined();
+  });
+
+  it("is called when a repo is activated", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/activated-repo");
+
+    await taskManager.repo.activate();
+
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/repos/owner/activated-repo/labels"))).toBe(true);
+  });
+});

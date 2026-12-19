@@ -155,6 +155,22 @@ export class GithubClient {
     return result;
   }
 
+  /** Creates a label on the repo if it doesn't already exist.
+   *  Returns true if the label was created, false if it already existed. */
+  async ensureLabel(name: string, color: string, description: string): Promise<boolean> {
+    const token = await this.resolveToken();
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const res = await fetch(`${apiUrl}/repos/${this.owner}/${this.repoName}/labels`, {
+      method: "POST",
+      headers: { ...ghHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ name, color, description }),
+    });
+    // 422 = validation failed, i.e. a label with this name already exists.
+    if (res.status === 422) return false;
+    if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
+    return true;
+  }
+
   /** Fetches the login of the user owning the given personal access token. */
   async fetchUserLogin(personalToken: string): Promise<string> {
     const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();

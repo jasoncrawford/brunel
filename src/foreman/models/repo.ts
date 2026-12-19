@@ -76,10 +76,12 @@ export class Repo extends ActiveRecord {
     return Task.getByRepoPr(this.id, prNumber);
   }
 
-  /** Sets status to 'active' and persists. Returns the updated Repo instance. */
+  /** Sets status to 'active' and persists, then makes sure the task label exists on the
+   *  GitHub repo so users don't have to create it by hand. Returns the updated Repo instance. */
   async activate(): Promise<Repo> {
     const updated = await this.update({ status: "active" });
     this.status = "active";
+    await this.taskManager.ensureTaskLabel();
     return updated;
   }
 

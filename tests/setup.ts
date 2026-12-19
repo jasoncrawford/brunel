@@ -9,11 +9,21 @@
  * Also initialises the config singleton (required by display.ts, status-bar.ts,
  * and other modules that call getConfig() at runtime). Tests that need to toggle
  * verbose can do getConfig().verbose = true/false directly.
+ *
+ * Stubs TaskManager.ensureTaskLabel (called from Repo.activate()) so that activating
+ * a repo in tests doesn't hit the GitHub API or consume tests' fetch mocks. Tests of
+ * the real behavior call mockRestore() on it first.
  */
 
+import { beforeEach, vi } from "vitest";
 import { initDb } from "../src/foreman/clients/db-client.js";
+import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { createMemoryTaskDb } from "./helpers/memory-db.js";
 import { loadDefaultConfig } from "../src/config.js";
 
 await loadDefaultConfig();
 initDb(createMemoryTaskDb());
+
+beforeEach(() => {
+  vi.spyOn(TaskManager.prototype, "ensureTaskLabel").mockResolvedValue(undefined);
+});
