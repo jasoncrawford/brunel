@@ -92,7 +92,7 @@ npm start
 npm run worker
 ```
 
-Config via `.env` or `brunel.config.ts` (CLI flags also accepted). See `src/config.ts` for all options. Positional args that aren't flag values are treated as command invocations (e.g. `brunel worker:start`, `brunel workspace:prune`, `brunel worker:claim 512`, `brunel version`). The `--version` flag is a shorthand for `brunel version`.
+Config via `.env` or `brunel.config.ts` (CLI flags also accepted). See `src/config.ts` for all options. Positional args that aren't flag values are treated as command invocations (e.g. `brunel worker:start`, `brunel workspace:prune`, `brunel worker:claim 512`, `brunel version`, `brunel help`). The `--version` flag is a shorthand for `brunel version`.
 
 ## Useful scripts
 
