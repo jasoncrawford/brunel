@@ -10,7 +10,7 @@
 2. Install the Brunel client locally: `npm install -g brunel-agent`
 3. Put an Anthropic key/token in your env: `export ANTHROPIC_API_KEY=sk-ant-...` or `export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-...`
 4. Run `brunel worker:start` in your repo
-5. Tag issues `brunel:ready` in GitHub
+5. Tag issues `brunel:ready` in GitHub (Brunel creates the label for you when the repo is connected)
 
 Go to [brunel.dev](https://brunel.dev) and find your repo in the dashboard to see the status of tasks and workers.
 

@@ -841,6 +841,42 @@ describe("loadIssuesFromGithub", () => {
     expect((await Task.getByRepoIssue(taskManager.repo.id, 2))?.body).toBe(""); // null coerced to ""
   });
 
+  it("creates the task label when no labeled issues are found", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => [] } as any)
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+
+    await taskManager.loadIssuesFromGithub();
+
+    const labelCall = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/repos/owner/repo/labels"));
+    expect(labelCall).toBeDefined();
+    expect(JSON.parse((labelCall![1] as RequestInit).body as string).name).toBe("brunel:ready");
+  });
+
+  it("does not try to create the task label when labeled issues exist", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => mockIssues } as any);
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+    vi.spyOn(taskManager, "fetchBlockers").mockResolvedValue([]);
+
+    await taskManager.loadIssuesFromGithub();
+
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/labels"))).toBe(false);
+  });
+
+  it("does not throw if creating the task label fails", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => [] } as any)
+      .mockResolvedValueOnce({ ok: false, status: 403 } as any);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    resetDb();
+    const taskManager = await createTestTaskManager("owner/repo");
+
+    await expect(taskManager.loadIssuesFromGithub()).resolves.toBeUndefined();
+  });
+
   it("throws on non-ok GitHub response", async () => {
     vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 403 } as any);
     resetDb();

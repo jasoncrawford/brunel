@@ -4,7 +4,11 @@ import { GithubClient } from "../clients/github.js";
 import { Task } from "./task.js";
 import { Worker } from "./worker.js";
 import { fmtError, log } from "../../utils.js";
+import { getConfig } from "../../config.js";
 import type { Repo } from "./repo.js";
+
+const TASK_LABEL_COLOR = "0E8A16";
+const TASK_LABEL_DESCRIPTION = "Ready for Brunel to pick up";
 
 
 // ── TaskManager ────────────────────────────────────────────────────────────────
@@ -512,6 +516,10 @@ export class TaskManager extends EventEmitter {
     const github = await this.github();
     const issues = await github.fetchIssues();
 
+    // If any issue carries the task label, the label exists; otherwise make sure it does,
+    // so users don't have to create it by hand on newly connected repos.
+    if (issues.length === 0) await this.ensureTaskLabel();
+
     const allBlockerNumbers = new Set<number>();
     const loadedIssueNumbers: number[] = [];
 
@@ -558,6 +566,18 @@ export class TaskManager extends EventEmitter {
   }
 
   // ── Private helpers ───────────────────────────────────────────────────────
+
+  /** Creates the task label on the GitHub repo if missing. Never throws — failures are logged. */
+  private async ensureTaskLabel(): Promise<void> {
+    const { taskLabel } = getConfig();
+    try {
+      const github = await this.github();
+      const created = await github.ensureLabel(taskLabel, TASK_LABEL_COLOR, TASK_LABEL_DESCRIPTION);
+      if (created) log(`[${this.repo.fullName}] created label "${taskLabel}"`);
+    } catch (err) {
+      console.error(`[${this.repo.fullName}] ERROR creating label "${taskLabel}": ${fmtError(err)}`);
+    }
+  }
 
   /** Annotate a task with in-memory blocker state (including open/closed per blocker) before returning it. */
   private hydrateBlockers(task: Task): void {

@@ -515,3 +515,27 @@ describe("installation token cache", () => {
     expect(mintCalls).toHaveLength(1);
   });
 });
+
+describe("ensureLabel", () => {
+  it("POSTs the label to the repo labels endpoint and returns true when created", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) } as any);
+    const created = await new GithubClient("owner/repo").ensureLabel("brunel:ready", "0E8A16", "Ready for Brunel");
+    expect(created).toBe(true);
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/repos/owner/repo/labels");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer token123");
+    expect(JSON.parse(init.body as string)).toEqual({ name: "brunel:ready", color: "0E8A16", description: "Ready for Brunel" });
+  });
+
+  it("returns false when the label already exists (422)", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 422 } as any);
+    const created = await new GithubClient("owner/repo").ensureLabel("brunel:ready", "0E8A16", "Ready for Brunel");
+    expect(created).toBe(false);
+  });
+
+  it("throws on other non-ok responses", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 403 } as any);
+    await expect(new GithubClient("owner/repo").ensureLabel("brunel:ready", "0E8A16", "x")).rejects.toThrow("403");
+  });
+});
