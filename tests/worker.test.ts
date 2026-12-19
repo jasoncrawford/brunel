@@ -1033,7 +1033,7 @@ describe("hello_ack handshake — buffering", () => {
       const wsFactoryWs = vi.fn().mockImplementation(() => callCount++ === 0 ? wsA : wsB);
 
       const wc = new WorkspaceController(workspace, display, { verbose: false });
-      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "", { wsFactory: wsFactoryWs });
+      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: wsFactoryWs });
       await sessionWithWs.start(); // uses wsA
 
       const issue = makeIssue();
@@ -1082,7 +1082,7 @@ describe("hello_ack handshake — buffering", () => {
       const wsFactoryWs = vi.fn().mockImplementation(() => callCount++ === 0 ? wsA : wsB);
 
       const wc = new WorkspaceController(workspace, display, { verbose: false });
-      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "", { wsFactory: wsFactoryWs });
+      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: wsFactoryWs });
       await sessionWithWs.start();
 
       sendMsg(wsA, { type: "task_assigned", taskId: "42", issue: makeIssue() });
@@ -1744,7 +1744,7 @@ describe("workspace slash commands in WorkerController", () => {
   it("/workspace:reset calls workspace.reset() when clean", async () => {
     const workspace = makeWorkspace();
     const wc = new WorkspaceController(workspace, display, { verbose: false });
-    await new WorkerController(sb, display, undefined, wc, "", { wsFactory }).start();
+    await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg1 = new CommandRegistry();
     wc.registerCommands(wsReg1.scoped("workspace"));
     await wsReg1.execute("workspace:reset", "");
@@ -1758,7 +1758,7 @@ describe("workspace slash commands in WorkerController", () => {
     });
     (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
     const wc = new WorkspaceController(workspace, display, { verbose: false });
-    await new WorkerController(sb, display, undefined, wc, "", { wsFactory }).start();
+    await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg2 = new CommandRegistry();
     wc.registerCommands(wsReg2.scoped("workspace"));
     await wsReg2.execute("workspace:reset", "");
@@ -1769,7 +1769,7 @@ describe("workspace slash commands in WorkerController", () => {
     try {
       const workspace = makeWorkspace();
       const wc = new WorkspaceController(workspace, display, { verbose: false });
-      await new WorkerController(sb, display, undefined, wc, "", { wsFactory }).start();
+      await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
       const wsReg3 = new CommandRegistry();
       wc.registerCommands(wsReg3.scoped("workspace"));
       await wsReg3.execute("workspace:remove", "");
@@ -1782,7 +1782,7 @@ describe("workspace slash commands in WorkerController", () => {
     const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
     const workspace = makeWorkspace();
     const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
-    await new WorkerController(sb, display, undefined, wc, "", { wsFactory }).start();
+    await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg4 = new CommandRegistry();
     wc.registerCommands(wsReg4.scoped("workspace"));
     await wsReg4.execute("workspace:create", "");
@@ -1796,7 +1796,7 @@ describe("workspace slash commands in WorkerController", () => {
 describe("afterTask callback on /worker:complete", () => {
   it("calls afterTask after task_complete is sent", async () => {
     const afterTask = vi.fn().mockResolvedValue(undefined);
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "", { wsFactory, afterTask });
+    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
     await sessionWithAfterTask.start();
 
     const issue = makeIssue();
@@ -1813,7 +1813,7 @@ describe("afterTask callback on /worker:complete", () => {
 
   it("sends task_complete even if afterTask throws (task must not get stuck on foreman)", async () => {
     const afterTask = vi.fn().mockRejectedValue(new Error("reset failed"));
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "", { wsFactory, afterTask });
+    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
     await sessionWithAfterTask.start();
 
     const issue = makeIssue();
@@ -1840,7 +1840,7 @@ describe("afterTask callback on /worker:complete", () => {
   it("claim flow: does NOT send task_complete when afterTask throws UserCancelledError", async () => {
     // In the claim (reserved) path, afterTask runs before task_complete so UCE can abort.
     const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "", { wsFactory, afterTask });
+    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
     await sessionWithAfterTask.start();
 
     const issue = makeIssue();
@@ -1859,7 +1859,7 @@ describe("afterTask callback on /worker:complete", () => {
     // In the default (ready) path, task_complete is sent before afterTask runs,
     // so UCE from afterTask cannot prevent task_complete from being sent.
     const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "", { wsFactory, afterTask });
+    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
     await sessionWithAfterTask.start();
 
     const issue = makeIssue();
@@ -1877,7 +1877,7 @@ describe("afterTask callback on /worker:complete", () => {
   it("claim flow: preserves task state when afterTask throws UserCancelledError", async () => {
     // In the claim (reserved) path, UCE from afterTask prevents task_complete and keeps the task.
     const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "", { wsFactory, afterTask });
+    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
     await sessionWithAfterTask.start();
 
     const issue = makeIssue();
@@ -2163,7 +2163,7 @@ describe("heartbeat", () => {
     const ws = new FakeWs();
     const factory = vi.fn().mockReturnValue(ws);
     const hbSb = new AgentStatus({ agentId: AGENT_ID });
-    const s = new WorkerController(hbSb, display, undefined, undefined, "", { wsFactory: factory });
+    const s = new WorkerController(hbSb, display, undefined, undefined, "owner/repo", { wsFactory: factory });
     await s.start();
     return { ws, factory, s };
   }
