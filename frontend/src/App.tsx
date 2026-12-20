@@ -23,9 +23,9 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Dashboard />} />
         <Route path="/tasks" element={<TaskList />} />
-        <Route path="/tasks/:id" element={<TaskDetail />} />
         <Route path="/log" element={<EventLog />} />
         <Route path="/repos/:owner/:repo" element={<RepoDetail />} />
+        <Route path="/repos/:owner/:repo/tasks/:id" element={<TaskDetail />} />
         <Route path="/workers/:id" element={<WorkerDetail />} />
       </Routes>
     </div>

@@ -4,7 +4,7 @@ import { Repo } from "../src/foreman/models/repo.js";
 import { Worker } from "../src/foreman/models/worker.js";
 import { initDb } from "../src/foreman/clients/db-client.js";
 import { createTestSupabase } from "./helpers/db.js";
-import { fakeRepo } from "./helpers/task.js";
+import { fakeRepo, findTask } from "./helpers/task.js";
 
 const supabase = createTestSupabase();
 initDb(supabase);
@@ -37,7 +37,7 @@ async function insertProtected(taskId: string, issueNumber: number, repo: string
     body: "", labels: [],
     assigned_at: "2026-01-01T00:00:00Z",
     ...extra,
-  }, { onConflict: "task_id" });
+  }, { onConflict: "repo_id,task_id" });
   if (error) throw error;
 }
 
@@ -49,7 +49,7 @@ describe("Task.upsert (Supabase)", () => {
 
     // Use Task.get (direct PK lookup) rather than Task.list to avoid the window
     // where pipeline.test.ts's reconcile() can delete this pending row.
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task).not.toBeNull();
     expect(task!).toMatchObject({
       taskId: "dbt-42",
@@ -74,13 +74,13 @@ describe("Task.upsert (Supabase)", () => {
     await expect(Task.upsert("dbt-42", 9042, "owner/repo", "Fix the bug", "", [])).resolves.toBeDefined();
 
     // Use Task.get rather than Task.list to avoid reconcile deleting the pending row.
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task).not.toBeNull();
   });
 
   it("on conflict updates content fields only — status fields are preserved", async () => {
     await Task.upsert("dbt-42", 9042, "owner/repo", "Original title", "Original body", ["v1"]);
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
     await t!.complete();
@@ -90,7 +90,7 @@ describe("Task.upsert (Supabase)", () => {
     // where pipeline.test.ts's reconcile() can delete this row (assigned_at IS NULL).
     await Task.upsert("dbt-42", 9042, "owner/repo", "New title", "New body", ["v2"]);
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task).not.toBeNull();
     expect(task!.title).toBe("New title");
     expect(task!.body).toBe("New body");
@@ -105,11 +105,11 @@ describe("Task.upsert (Supabase)", () => {
 describe("Task.assign (Supabase)", () => {
   it("sets worker_id and assigned_at", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.workerId).toBe("worker-1");
     expect(task!.assignedAt).toBeTruthy();
   });
@@ -118,12 +118,12 @@ describe("Task.assign (Supabase)", () => {
 describe("Task.complete (Supabase)", () => {
   it("sets completed_at", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
     await t!.complete();
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.completedAt).toBeTruthy();
   });
 });
@@ -131,12 +131,12 @@ describe("Task.complete (Supabase)", () => {
 describe("Task.revert (Supabase)", () => {
   it("clears worker_id", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
     await t!.revert();
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.workerId).toBeNull();
   });
 });
@@ -144,20 +144,20 @@ describe("Task.revert (Supabase)", () => {
 describe("Task.registerPr (Supabase)", () => {
   it("stores pr_number and branch", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.registerPr(10, "fix-issue-42");
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.prNumber).toBe(10);
     expect(task!.branch).toBe("fix-issue-42");
   });
 
   it("stores null branch when branch is null", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.registerPr(10, null);
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.prNumber).toBe(10);
     expect(task!.branch).toBeNull();
   });
@@ -202,7 +202,7 @@ describe("Task.list (Supabase)", () => {
     await insertProtected("dbt-1", 9001, "r/r", "Pending task");
     // Create a task that was assigned then completed (not cancelable)
     await insertProtected("dbt-2", 9002, "r/r", "Complete task");
-    const t2 = await Task.get("dbt-2");
+    const t2 = await findTask("dbt-2");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t2!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t2!.complete();
@@ -220,7 +220,7 @@ describe("Task.list (Supabase)", () => {
     // Use insertProtected so reconcile from pipeline.test.ts can't delete pending rows
     await insertProtected("dbt-1", 9001, "r/r", "Pending");
     await insertProtected("dbt-2", 9002, "r/r", "Assigned");
-    const t2 = await Task.get("dbt-2");
+    const t2 = await findTask("dbt-2");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t2!.assign(Worker.register("w1", fakeWs, fakeRepo()));
 
@@ -232,7 +232,7 @@ describe("Task.list (Supabase)", () => {
     // Use insertProtected to survive parallel reconcile; assignedAt will be non-null
     await insertProtected("dbt-1", 9001, "r/r", "T");
 
-    const task = await Task.get("dbt-1");
+    const task = await findTask("dbt-1");
     expect(task!.workerId).toBeNull();
     expect(task!.prNumber).toBeNull();
     expect(task!.branch).toBeNull();
@@ -242,7 +242,7 @@ describe("Task.list (Supabase)", () => {
   it("returns body and labels stored by upsert", async () => {
     await insertProtected("dbt-1", 9001, "r/r", "T", { body: "the body", labels: ["label-a", "label-b"] });
 
-    const task = await Task.get("dbt-1");
+    const task = await findTask("dbt-1");
     expect(task!.body).toBe("the body");
     expect(task!.labels).toEqual(["label-a", "label-b"]);
   });
@@ -253,7 +253,7 @@ describe("Task.list (Supabase)", () => {
 describe("Task.deleteIfUnassigned (Supabase)", () => {
   it("deletes a never-assigned pending row", async () => {
     await Task.upsert("dbt-42", 9042, "owner/repo", "Fix", "", []);
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.deleteIfUnassigned();
 
     expect(own(await Task.list())).toHaveLength(0);
@@ -261,7 +261,7 @@ describe("Task.deleteIfUnassigned (Supabase)", () => {
 
   it("does NOT delete a row that was previously assigned (assigned_at is set)", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
     await t!.revert(); // revert (e.g. worker_goodbye) — assigned_at stays set
@@ -285,30 +285,30 @@ describe("Task.deleteIfUnassigned (Supabase)", () => {
 describe("Task issue and PR lifecycle (Supabase)", () => {
   it("close records when an issue is closed", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.close();
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.issueClosedAt).toBeTruthy();
   });
 
   it("reopen clears the issue closed marker when issue is reopened", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.close();
     await t!.reopen();
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.issueClosedAt).toBeNull();
   });
 
   it("mergePr records when a PR is merged", async () => {
     await insertProtected("dbt-42", 9042, "owner/repo", "Fix the bug");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.registerPr(10, "fix-issue");
     await t!.mergePr();
 
-    const task = await Task.get("dbt-42");
+    const task = await findTask("dbt-42");
     expect(task!.prMergedAt).toBeTruthy();
   });
 });
@@ -326,7 +326,7 @@ describe("Task lookup methods (Supabase)", () => {
   it("getByRepoPr finds task by repo and PR number", async () => {
     await insertProtected("dbt-42", 9042, "r/r", "title");
     const repo = await Repo.findOrCreate("r/r");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     await t!.registerPr(10, "fix");
     const task = await Task.getByRepoPr(repo.id, 10);
     expect(task?.taskId).toBe("dbt-42");
@@ -334,7 +334,7 @@ describe("Task lookup methods (Supabase)", () => {
 
   it("getByWorker finds assigned task for worker", async () => {
     await insertProtected("dbt-42", 9042, "r/r", "title");
-    const t = await Task.get("dbt-42");
+    const t = await findTask("dbt-42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const task = await Task.getByWorker("w1");

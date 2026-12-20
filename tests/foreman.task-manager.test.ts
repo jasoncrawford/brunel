@@ -3,7 +3,7 @@ import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
 import { Repo } from "../src/foreman/models/repo.js";
 import { Worker } from "../src/foreman/models/worker.js";
-import { fakeRepo, resetDb, createTestTaskManager, seedTask } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, seedTask, findTask } from "./helpers/task.js";
 import { getConfig } from "../src/config.js";
 
 const REPO = "test/repo";
@@ -18,7 +18,7 @@ describe("Task.complete", () => {
     resetDb();
     manager = await createTestTaskManager();
     await Task.upsert("42", 42, REPO, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
   });
@@ -28,14 +28,14 @@ describe("Task.complete", () => {
   });
 
   it("marks the task complete", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.complete();
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.status).toBe("complete");
   });
 
   it("propagates errors to the caller", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "complete").mockRejectedValue(new Error("DB down"));
     await expect(t!.complete()).rejects.toThrow("DB down");
   });
@@ -49,7 +49,7 @@ describe("Task.revert", () => {
     resetDb();
     manager = await createTestTaskManager();
     await Task.upsert("42", 42, REPO, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
   });
@@ -59,15 +59,15 @@ describe("Task.revert", () => {
   });
 
   it("reverts the task to pending (clears workerId)", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.revert();
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.status).toBe("pending");
     expect(updated?.workerId).toBeNull();
   });
 
   it("propagates errors to the caller", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "revert").mockRejectedValue(new Error("DB down"));
     await expect(t!.revert()).rejects.toThrow("DB down");
   });
@@ -84,14 +84,14 @@ describe("Task.upsert", () => {
 
   it("adds the task as pending", async () => {
     await Task.upsert("42", 42, "owner/repo", "Title", "Body", ["label"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     expect(t?.status).toBe("pending");
     expect(t?.title).toBe("Title");
   });
 
   it("creates a task with the correct repo slug", async () => {
     await Task.upsert("42", 42, "owner/repo", "Title", "Body", ["label"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     expect(t?.repo).toBe("owner/repo");
   });
 
@@ -113,16 +113,16 @@ describe("Task assign", () => {
   });
 
   it("marks task assigned on success", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.status).toBe("assigned");
     expect(updated?.workerId).toBe("w1");
   });
 
   it("awaits assign before resolving", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     let assignWritten = false;
     vi.spyOn(t!, "assign").mockImplementation(() =>
       new Promise<void>((r) => setTimeout(() => { assignWritten = true; r(); }, 10))
@@ -133,7 +133,7 @@ describe("Task assign", () => {
   });
 
   it("throws when assign fails", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "assign").mockRejectedValue(new Error("DB down"));
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await expect(t!.assign(Worker.register("w1", fakeWs, fakeRepo()))).rejects.toThrow("DB down");
@@ -152,21 +152,21 @@ describe("Task.deleteIfUnassigned", () => {
   });
 
   it("removes a pending task from the store", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.deleteIfUnassigned();
-    expect(await Task.get("42")).toBeNull();
+    expect(await findTask("42")).toBeNull();
   });
 
   it("does not remove an assigned task (assignedAt set)", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.deleteIfUnassigned();
-    expect(await Task.get("42")).not.toBeNull();
+    expect(await findTask("42")).not.toBeNull();
   });
 
   it("propagates errors to the caller", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "deleteIfUnassigned").mockRejectedValue(new Error("DB down"));
     await expect(t!.deleteIfUnassigned()).rejects.toThrow("DB down");
   });
@@ -183,16 +183,16 @@ describe("Task.updateContent", () => {
   });
 
   it("updates task fields", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.updateContent("New Title", "New Body", ["bug"]);
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.title).toBe("New Title");
     expect(updated?.body).toBe("New Body");
     expect(updated?.labels).toEqual(["bug"]);
   });
 
   it("propagates errors to the caller", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "updateContent").mockRejectedValue(new Error("DB down"));
     await expect(t!.updateContent("T", "B", [])).rejects.toThrow("DB down");
   });
@@ -209,7 +209,7 @@ describe("Task.registerPr / getByPr", () => {
   });
 
   it("registers PR and looks up task by PR number", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, "fix-branch");
     const repo = await Repo.findOrCreate(REPO);
     const byPr = await Task.getByRepoPr(repo.id, 10);
@@ -217,7 +217,7 @@ describe("Task.registerPr / getByPr", () => {
   });
 
   it("propagates errors to the caller", async () => {
-    const t = await Task.get("42");
+    const t = await findTask("42");
     vi.spyOn(t!, "registerPr").mockRejectedValue(new Error("DB down"));
     await expect(t!.registerPr(10, "fix-branch")).rejects.toThrow("DB down");
   });
@@ -227,7 +227,7 @@ describe("Task.unregisterPr", () => {
   beforeEach(async () => {
     resetDb();
     await Task.upsert("42", 42, REPO, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, "fix-branch");
   });
 
@@ -690,7 +690,7 @@ describe("TaskManager.handlePrClosedEvent", () => {
     resetDb();
     manager = await createTestTaskManager();
     await Task.upsert("42", 42, REPO, "Fix the bug", "Body", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, "fix-branch");
   });
 
@@ -728,7 +728,7 @@ describe("TaskManager.getTaskForCheckEvent", () => {
     resetDb();
     manager = await createTestTaskManager();
     await Task.upsert("42", 42, REPO, "Fix the bug", "Body", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, "fix-branch");
     manager.registerBranch("fix-branch", t!);
   });

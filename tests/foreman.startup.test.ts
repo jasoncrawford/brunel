@@ -3,7 +3,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
-import { fakeRepo, resetDb, createTestTaskManager } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 
 const defaultCfg = await loadDefaultConfig();
@@ -132,8 +132,8 @@ describe("tryAssignWork — assign persistence", () => {
 
     expect(msg).toMatchObject({ type: "task_assigned", taskId: "42" });
     // After task_assigned is sent, the task should be assigned (assign was called)
-    expect((await Task.get("42"))?.status).toBe("assigned");
-    expect((await Task.get("42"))?.workerId).toBe("w1");
+    expect((await findTask("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.workerId).toBe("w1");
   });
 
   it("reverts task to pending if assign fails", async () => {
@@ -148,7 +148,7 @@ describe("tryAssignWork — assign persistence", () => {
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
 
-    expect((await Task.get("42"))?.status).toBe("pending");
+    expect((await findTask("42"))?.status).toBe("pending");
   });
 
   it("works transparently with in-memory task store", async () => {
@@ -171,7 +171,7 @@ describe("startup reconnect behaviour", () => {
   it("idle worker whose task was previously assigned triggers revert and re-assign", async () => {
     // After revert, tryAssignWork will offer the task again (correct: worker starts fresh).
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo())); // simulate what main block does after startup restore
 
@@ -189,7 +189,7 @@ describe("startup reconnect behaviour", () => {
 
   it("a different idle worker does not steal a startup-assigned task", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("original-worker", fakeWs, fakeRepo())); // simulate startup loading
 
@@ -200,13 +200,13 @@ describe("startup reconnect behaviour", () => {
     await waitUntil(() => Worker.fromRegistry("new-worker")?.status === "ready");
 
     // new-worker should NOT get task 42 — it belongs to original-worker
-    expect((await Task.get("42"))?.status).toBe("assigned");
-    expect((await Task.get("42"))?.workerId).toBe("original-worker");
+    expect((await findTask("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.workerId).toBe("original-worker");
   });
 
   it("busy worker reconnect correctly reclaims its task", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
 
@@ -216,8 +216,8 @@ describe("startup reconnect behaviour", () => {
     await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "assigned", taskId: "42" });
 
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "assigned");
-    expect((await Task.get("42"))?.status).toBe("assigned");
-    expect((await Task.get("42"))?.workerId).toBe("w1");
+    expect((await findTask("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.workerId).toBe("w1");
   });
 });
 
@@ -226,7 +226,7 @@ describe("startup reconnect behaviour", () => {
 describe("PR tracking persistence", () => {
   it("calls task.registerPr when PR opened event is routed", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const spyRegisterPr = vi.spyOn(Task.prototype, "registerPr");
@@ -249,7 +249,7 @@ describe("PR tracking persistence", () => {
 
   it("calls task.registerPr with null branch when PR has no head ref", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const spyRegisterPr = vi.spyOn(Task.prototype, "registerPr");
@@ -288,15 +288,15 @@ async function restoreTasksFromDb(rows: Array<{
     tm.trackIssue(row.issueNumber);
     tm.markBlockersLoaded(row.issueNumber);
     if (row.workerId) {
-      const t = await Task.get(row.taskId);
+      const t = await findTask(row.taskId);
       const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
       if (t) await t.assign(Worker.register(row.workerId, fakeWs, fakeRepo()));
     }
     if (row.prNumber != null) {
-      const t = await Task.get(row.taskId);
+      const t = await findTask(row.taskId);
       if (t) await t.registerPr(row.prNumber, row.branch ?? null);
     }
-    if (row.branch) { const t = await Task.get(row.taskId); if (t) tm.registerBranch(row.branch, t); }
+    if (row.branch) { const t = await findTask(row.taskId); if (t) tm.registerBranch(row.branch, t); }
   }
 }
 
@@ -314,9 +314,9 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     }];
     await restoreTasksFromDb(rows, taskManager);
 
-    expect((await Task.get("42"))?.status).toBe("assigned");
-    expect((await Task.get("42"))?.workerId).toBe("w1");
-    expect((await Task.get("42"))?.title).toBe("Test task");
+    expect((await findTask("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.workerId).toBe("w1");
+    expect((await findTask("42"))?.title).toBe("Test task");
   });
 
   it("pending task from store can be assigned by nextPending", async () => {
@@ -364,7 +364,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     }];
     await restoreTasksFromDb(rows, taskManager);
 
-    expect(await Task.get("42")).toBeNull();
+    expect(await findTask("42")).toBeNull();
   });
 
   it("body and labels are included in task_assigned after startup restore + reconcile", async () => {
@@ -380,8 +380,8 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
 
     // Step 1: restore from DB (empty body/labels, as in startup)
     await Task.upsert("42", 42, "owner/repo", "Test task", "", []);
-    expect((await Task.get("42"))?.body).toBe("");
-    expect((await Task.get("42"))?.labels).toEqual([]);
+    expect((await findTask("42"))?.body).toBe("");
+    expect((await findTask("42"))?.labels).toEqual([]);
 
     // Step 2: GitHub data updates the task (simulates loadIssuesFromGithub calling Task.upsert)
     await Task.upsert("42", 42, "owner/repo", "Test task", "Real issue description", ["brunel:ready", "bug"]);
@@ -414,7 +414,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
 
     // Step 1: restore from DB — task is assigned to "original-worker"
     await Task.upsert("42", 42, "owner/repo", "Test task", "", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("original-worker", fakeWs, fakeRepo()));
     taskManager.trackIssue(42);
@@ -424,19 +424,19 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     await Task.upsert("42", 42, "owner/repo", "Test task", "New body from GitHub", ["brunel:ready"]);
 
     // Assignment must be preserved after the GitHub sync upsert
-    expect((await Task.get("42"))?.workerId).toBe("original-worker");
+    expect((await findTask("42"))?.workerId).toBe("original-worker");
 
     // Step 3: reconcile() — must NOT assign the task to a new worker
     await localForemanWss2.reconcile();
 
-    expect((await Task.get("42"))?.workerId).toBe("original-worker");
-    expect((await Task.get("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.workerId).toBe("original-worker");
+    expect((await findTask("42"))?.status).toBe("assigned");
 
     // Step 4: an idle worker connects — must NOT receive the already-assigned task
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "new-worker", status: "ready" });
     await waitUntil(() => Worker.fromRegistry("new-worker")?.status === "ready");
 
-    expect((await Task.get("42"))?.workerId).toBe("original-worker");
+    expect((await findTask("42"))?.workerId).toBe("original-worker");
   });
 });
 
@@ -482,7 +482,7 @@ describe("startup reconnect — worker reconnects to complete task", () => {
     // the task complete in-memory. Worker briefly disconnects and reconnects.
     // Worker should be allowed to reclaim to do finalization work (doc updates, etc.).
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     const w1 = Worker.register("w1", fakeWs, fakeRepo());
     await t!.assign(w1);
@@ -498,12 +498,12 @@ describe("startup reconnect — worker reconnects to complete task", () => {
     // Worker should be reclaimed as busy to allow finalization work
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
     // Task should stay complete
-    expect((await Task.get("42"))?.status).toBe("complete");
+    expect((await findTask("42"))?.status).toBe("complete");
   });
 
   it("busy worker that calls task_complete on a complete task releases correctly", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.complete();
@@ -515,7 +515,7 @@ describe("startup reconnect — worker reconnects to complete task", () => {
 
     await waitUntil(() => Worker.fromRegistry("w1") !== undefined);
     // Spy on complete after the task is already obtained
-    const t2 = await Task.get("42");
+    const t2 = await findTask("42");
     const spyComplete = vi.spyOn(t2!, "complete");
 
     ws.send(JSON.stringify({ type: "task_complete", workerId: "w1", taskId: "42" }));
@@ -531,7 +531,7 @@ describe("startup reconnect — worker reconnects to complete task", () => {
 describe("task_complete marks task complete", () => {
   it("calls task.complete when task_complete received", async () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
 

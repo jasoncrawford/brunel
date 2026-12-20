@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
 import { Worker } from "../src/foreman/models/worker.js";
-import { fakeRepo, resetDb, createTestTaskManager, seedTask } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, seedTask, findTask } from "./helpers/task.js";
 
 const repoSlug = "test/repo";
 
@@ -26,7 +26,7 @@ describe("TaskManager — queue operations", () => {
 
   it("upsert makes task pending by default", async () => {
     await registerBase();
-    expect((await Task.get("42"))?.status).toBe("pending");
+    expect((await findTask("42"))?.status).toBe("pending");
   });
 
   it("nextPending returns first pending task", async () => {
@@ -41,21 +41,21 @@ describe("TaskManager — queue operations", () => {
 
   it("assign updates status and workerId", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.status).toBe("assigned");
     expect(updated?.workerId).toBe("w1");
   });
 
   it("complete updates status", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.complete();
-    const updated = await Task.get("42");
+    const updated = await findTask("42");
     expect(updated?.status).toBe("complete");
   });
 
@@ -66,16 +66,16 @@ describe("TaskManager — queue operations", () => {
 
   it("registerPr + Task.getByPr looks up task by PR number", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     expect((await Task.getByRepoPr(m.repo.id,10))?.taskId).toBe("42");
   });
 
   it("registerPr stores prNumber on the task", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
-    expect((await Task.get("42"))?.prNumber).toBe(10);
+    expect((await findTask("42"))?.prNumber).toBe(10);
   });
 
   it("Task.getByPr returns null for unknown PR number", async () => {
@@ -84,7 +84,7 @@ describe("TaskManager — queue operations", () => {
 
   it("registerBranch + getTaskForBranch looks up task by branch name", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     m.registerBranch("fix-issue-42", t!);
     expect((await m.getTaskForBranch("fix-issue-42"))?.taskId).toBe("42");
   });
@@ -95,7 +95,7 @@ describe("TaskManager — queue operations", () => {
 
   it("getTasksForBroadcast includes prUrl when PR is registered", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     const snapshots = await m.getTasksForBroadcast();
     expect(snapshots[0].prUrl).toBe("https://github.com/test/repo/pull/10");
@@ -179,25 +179,25 @@ describe("TaskManager — cancel (delete behavior)", () => {
 
   it("removes a pending task so it is no longer retrievable", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.deleteIfUnassigned();
-    expect(await Task.get("42")).toBeNull();
+    expect(await findTask("42")).toBeNull();
     expect(await Task.getByRepoIssue(m.repo.id,42)).toBeNull();
     expect(await m.nextPending()).toBeNull();
   });
 
   it("does not remove an assigned task", async () => {
     await registerBase();
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.deleteIfUnassigned();
-    expect(await Task.get("42")).not.toBeNull();
+    expect(await findTask("42")).not.toBeNull();
   });
 
   it("is a no-op for a task that no longer exists in the DB", async () => {
     await Task.upsert("nonexistent", 999, repoSlug, "Ghost", "body", []);
-    const ghost = await Task.get("nonexistent");
+    const ghost = await findTask("nonexistent");
     await ghost!.delete(); // removes from DB
     // Second delete: task is gone; should not throw
     await expect(ghost!.delete()).resolves.not.toThrow();
@@ -265,7 +265,7 @@ describe("TaskManager changed events", () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
     const changed = vi.fn();
     m.on("changed", changed);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     expect(changed).toHaveBeenCalledOnce();
@@ -273,7 +273,7 @@ describe("TaskManager changed events", () => {
 
   it("complete emits changed", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const changed = vi.fn();
@@ -284,7 +284,7 @@ describe("TaskManager changed events", () => {
 
   it("revert emits changed", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const changed = vi.fn();
@@ -297,14 +297,14 @@ describe("TaskManager changed events", () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
     const changed = vi.fn();
     m.on("changed", changed);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.delete();
     expect(changed).toHaveBeenCalledOnce();
   });
 
   it("delete emits changed even for assigned task (row preserved)", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const changed = vi.fn();
@@ -317,22 +317,22 @@ describe("TaskManager changed events", () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
     const changed = vi.fn();
     m.on("changed", changed);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     expect(changed).toHaveBeenCalled();
   });
 
   it("unregisterPr clears prNumber from the task", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     await t!.unregisterPr();
-    expect((await Task.get("42"))?.prNumber).toBeNull();
+    expect((await findTask("42"))?.prNumber).toBeNull();
   });
 
   it("unregisterPr removes PR from routing so Task.getByPr returns null", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     await t!.unregisterPr();
     expect(await Task.getByRepoPr(m.repo.id,10)).toBeNull();
@@ -340,7 +340,7 @@ describe("TaskManager changed events", () => {
 
   it("unregisterPr emits changed", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     await t!.registerPr(10, null);
     const changed = vi.fn();
     m.on("changed", changed);
@@ -350,7 +350,7 @@ describe("TaskManager changed events", () => {
 
   it("unregisterPr on already-null PR is a no-op (no-throw)", async () => {
     await Task.upsert("42", 42, repoSlug, "Fix the bug", "It is broken", ["brunel:ready"]);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     // prNumber is already null, unregisterPr should not throw
     await expect(t!.unregisterPr()).resolves.not.toThrow();
   });

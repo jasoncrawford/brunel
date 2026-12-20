@@ -12,7 +12,7 @@ import { Task } from "../src/foreman/models/task.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { WebhookEvent } from "../src/foreman/models/webhook-event.js";
 import { GithubClient } from "../src/foreman/clients/github.js";
-import { fakeRepo, resetDb, seedTask, createTestTaskManager } from "./helpers/task.js";
+import { fakeRepo, resetDb, seedTask, createTestTaskManager, findTask } from "./helpers/task.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -294,7 +294,7 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.importable).toEqual({ issueNumber: 42, title: "Some untracked issue" });
-    expect(await Task.get("42")).toBeNull();
+    expect(await findTask("42")).toBeNull();
   });
 
   it("imports the issue as a task and claims it when confirmImport is true", async () => {
@@ -310,7 +310,7 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
       expect(result.task.taskId).toBe("42");
       expect(result.task.title).toBe("Some untracked issue");
     }
-    expect((await Task.get("42"))?.workerId).toBe("w1");
+    expect((await findTask("42"))?.workerId).toBe("w1");
   });
 
   it("treats a closed GitHub issue the same as not found", async () => {

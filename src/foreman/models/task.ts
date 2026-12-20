@@ -41,8 +41,10 @@ export class Task extends ActiveRecord {
   /** Whether native blockers have been fetched from the GitHub API. */
   blockersLoaded: boolean = false;
 
-  protected getPrimaryKeyValue(): string | number {
-    return this.taskId;
+  /** Tasks are keyed by (repo_id, task_id): task IDs are only unique within a repo. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  protected matchSelf(query: any): any {
+    return query.eq("repo_id", this.repoId).eq("task_id", this.taskId);
   }
 
   private constructor(row: DbRow) {
@@ -187,10 +189,23 @@ export class Task extends ActiveRecord {
   }
 
   // ── Static finders ──────────────────────────────────────────────────────────
-  // Task.get(id) is inherited from ActiveRecord — finds by task_id (primaryKey).
+  /**
+   * Disabled: task IDs are only unique within a repo, so an unscoped lookup can return
+   * another repo's task. Use getByRepoTaskId() / getByRepoIssue() instead.
+   */
+  static override async get(_id: string | number): Promise<never> {
+    throw new Error("Task.get() is not repo-scoped; use Task.getByRepoTaskId(repoId, taskId)");
+  }
 
   static async getByRepoIssue(repoId: number, issueNumber: number): Promise<Task | null> {
     const { data, error } = await Task.select().eq("repo_id", repoId).eq("issue_number", issueNumber).maybeSingle();
+    if (error) throw error;
+    return data ? new Task(data) : null;
+  }
+
+  /** Find a task by its repo-relative taskId. Task IDs are only unique within a repo. */
+  static async getByRepoTaskId(repoId: number, taskId: string): Promise<Task | null> {
+    const { data, error } = await Task.select().eq("repo_id", repoId).eq("task_id", taskId).maybeSingle();
     if (error) throw error;
     return data ? new Task(data) : null;
   }
@@ -231,7 +246,7 @@ export class Task extends ActiveRecord {
     // For new tasks, those columns default to null in the DB schema.
     const { data, error } = await db.from("tasks").upsert(
       { task_id: taskId, issue_number: issueNumber, repo_id: repoRecord.id, repo, title, body, labels },
-      { onConflict: "task_id" },
+      { onConflict: "repo_id,task_id" },
     ).select().maybeSingle();
     if (error) throw error;
     Task.events.emit("changed");
@@ -285,7 +300,7 @@ export class Task extends ActiveRecord {
 
   /** Delete this task only if it has never been assigned. No-op if assigned_at is set. */
   async deleteIfUnassigned(): Promise<void> {
-    const { error } = await db.from("tasks").delete().eq("task_id", this.taskId).is("assigned_at", null);
+    const { error } = await db.from("tasks").delete().eq("repo_id", this.repoId).eq("task_id", this.taskId).is("assigned_at", null);
     if (error) throw error;
     Task.events.emit("changed");
   }

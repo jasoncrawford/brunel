@@ -16,7 +16,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
-import { fakeRepo, resetDb, createTestTaskManager } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import type { AdminWss } from "../src/foreman/servers/admin-ws.js";
@@ -129,7 +129,7 @@ describe("foreman admin broadcast — hello_ack log event summary", () => {
     await Task.upsert("42", 42, "owner/repo", "Fix the bug", "", []);
     taskManager.trackIssue(42);
     taskManager.markBlockersLoaded(42);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-abc", fakeWs, fakeRepo()));
 
@@ -149,7 +149,7 @@ describe("foreman admin broadcast — hello_ack log event summary", () => {
     await Task.upsert("42", 42, "owner/repo", "Fix the bug", "", []);
     taskManager.trackIssue(42);
     taskManager.markBlockersLoaded(42);
-    const t = await Task.get("42");
+    const t = await findTask("42");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-xyz", fakeWs, fakeRepo()));
     await t!.assign(Worker.register("worker-abc", fakeWs, fakeRepo()));

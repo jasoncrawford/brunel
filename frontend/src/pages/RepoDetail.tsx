@@ -5,6 +5,8 @@ import { usePageTitle } from "../hooks/usePageTitle.ts";
 import { useConfig } from "../hooks/useConfig.ts";
 import type { Task, Worker, Repo, LogEntry, AdminMessage } from "../types.ts";
 import { shortWorkerId } from "../../../shared/utils.ts";
+import TaskLink from "../TaskLink.tsx";
+import { taskKey } from "../paths.ts";
 
 export default function RepoDetail() {
   const { owner, repo: repoName } = useParams<{ owner: string; repo: string }>();
@@ -90,8 +92,8 @@ export default function RepoDetail() {
             </thead>
             <tbody>
               {tasks.map((t) => (
-                <tr key={t.taskId}>
-                  <td style={td}><Link to={`/tasks/${t.taskId}`}>#{t.issueNumber}</Link></td>
+                <tr key={taskKey(t.repo, t.taskId)}>
+                  <td style={td}><TaskLink repo={t.repo} taskId={t.taskId}>#{t.issueNumber}</TaskLink></td>
                   <td style={td}>{t.title}</td>
                   <td style={td}>{t.status}</td>
                   <td style={td}>{t.assignedWorkerId
@@ -116,7 +118,7 @@ export default function RepoDetail() {
               <li key={w.workerId}>
                 <Link to={`/workers/${w.workerId}`}>{shortWorkerId(w.workerId)}</Link>
                 {" — "}{w.status}
-                {w.currentTaskId && <> working on <Link to={`/tasks/${w.currentTaskId}`}>#{w.currentTaskId}</Link></>}
+                {w.currentTaskId && <> working on <TaskLink repo={w.repo} taskId={w.currentTaskId}>#{w.currentTaskId}</TaskLink></>}
               </li>
             ))}
           </ul>
@@ -143,7 +145,7 @@ export default function RepoDetail() {
                   <td style={td}>{new Date(e.timestamp).toLocaleTimeString()}</td>
                   <td style={td}>{e.kind}</td>
                   <td style={td}>{e.summary}</td>
-                  <td style={td}>{e.taskId ? <Link to={`/tasks/${e.taskId}`}>#{e.taskId}</Link> : "—"}</td>
+                  <td style={td}>{e.taskId ? <TaskLink repo={e.repo} taskId={e.taskId}>#{e.taskId}</TaskLink> : "—"}</td>
                   <td style={td}>{e.workerId ? <Link to={`/workers/${e.workerId}`}>{shortWorkerId(e.workerId)}</Link> : "—"}</td>
                 </tr>
               ))}

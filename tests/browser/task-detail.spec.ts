@@ -1,5 +1,5 @@
 /**
- * Browser tests for the task detail page (/tasks/:id).
+ * Browser tests for the task detail page (/repos/:owner/:repo/tasks/:id).
  *
  * Verifies that navigating to a task's page shows the correct heading and
  * that live WebSocket events (broadcast by the foreman when webhooks arrive)
@@ -13,6 +13,7 @@ function makeTaskEvents(startId: number, count: number) {
     id: startId + i,
     timestamp: new Date(Date.now() - (startId + i) * 1000).toISOString(),
     taskId: "pg-task",
+    repo: "owner/repo",
     workerId: null,
     summary: `task-event-${startId + i}`,
   }));
@@ -49,7 +50,7 @@ test("task detail page: shows correct task ID in heading", async ({ page }) => {
     repository: { full_name: "owner/repo" },
   });
 
-  await page.goto("/tasks/4001");
+  await page.goto("/repos/owner/repo/tasks/4001");
 
   await expect(page.getByRole("heading", { name: /Task #4001/ })).toBeVisible();
 });
@@ -77,7 +78,7 @@ test("task detail page: live events appear as webhooks arrive for that task", as
   );
 
   // Navigate to the task detail page and wait for the WS to connect
-  await page.goto("/tasks/5001");
+  await page.goto("/repos/owner/repo/tasks/5001");
 
   const adminWs = await adminWsReady;
   // Wait for the initial snapshot/log frame to confirm the WS is open and ready
@@ -108,7 +109,7 @@ test("task detail page: live events appear as webhooks arrive for that task", as
 test("task detail: appends next page and removes load-more after last page", async ({ page }) => {
   const PAGE_SIZE = 50;
 
-  await page.route("**/api/tasks/pg-task/events**", async (route) => {
+  await page.route("**/api/repos/owner/repo/tasks/pg-task/events**", async (route) => {
     const url = new URL(route.request().url());
     await route.fulfill({
       json: url.searchParams.has("before")
@@ -116,11 +117,11 @@ test("task detail: appends next page and removes load-more after last page", asy
         : makeTaskEvents(0, PAGE_SIZE),
     });
   });
-  await page.route("**/api/tasks/pg-task", async (route) => {
+  await page.route("**/api/repos/owner/repo/tasks/pg-task", async (route) => {
     await route.fulfill({ json: { taskId: "pg-task", title: "Pagination test task", status: "pending" } });
   });
 
-  await page.goto("/tasks/pg-task");
+  await page.goto("/repos/owner/repo/tasks/pg-task");
   await expect(page.getByText("task-event-0")).toBeVisible();
 
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
@@ -135,17 +136,17 @@ test("task detail: passes before cursor from last entry of current page", async 
   const expectedCursor = firstPage[firstPage.length - 1].timestamp;
 
   let capturedBefore: string | null = null;
-  await page.route("**/api/tasks/pg-task/events**", async (route) => {
+  await page.route("**/api/repos/owner/repo/tasks/pg-task/events**", async (route) => {
     const url = new URL(route.request().url());
     const before = url.searchParams.get("before");
     if (before) capturedBefore = before;
     await route.fulfill({ json: before ? makeTaskEvents(PAGE_SIZE, 3) : firstPage });
   });
-  await page.route("**/api/tasks/pg-task", async (route) => {
+  await page.route("**/api/repos/owner/repo/tasks/pg-task", async (route) => {
     await route.fulfill({ json: { taskId: "pg-task", title: "Pagination test task", status: "pending" } });
   });
 
-  await page.goto("/tasks/pg-task");
+  await page.goto("/repos/owner/repo/tasks/pg-task");
   await expect(page.getByText("task-event-0")).toBeVisible();
 
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));

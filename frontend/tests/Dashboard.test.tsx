@@ -81,6 +81,27 @@ describe("Dashboard", () => {
     expect(link).toHaveAttribute("href", "https://github.com/test/repo/pull/7");
   });
 
+  it("links tasks and workers' current tasks to repo-scoped task URLs (issue #1320)", async () => {
+    renderDashboard();
+    act(() => {
+      capturedHandler!({
+        type: "snapshot",
+        tasks: [
+          { taskId: "38", issueNumber: 38, title: "Task A", status: "assigned", repo: "owner/repo-a" },
+          { taskId: "38", issueNumber: 38, title: "Task B", status: "pending", repo: "owner/repo-b" },
+        ],
+        workers: [{ workerId: "w1", status: "assigned", repo: "owner/repo-a", currentTaskId: "38" }],
+        repos: [],
+      } as AdminMessage);
+    });
+    const hrefs = screen.getAllByRole("link", { name: "#38" }).map((l) => l.getAttribute("href"));
+    expect(hrefs).toEqual([
+      "/repos/owner/repo-a/tasks/38",
+      "/repos/owner/repo-b/tasks/38",
+      "/repos/owner/repo-a/tasks/38",
+    ]);
+  });
+
   it("shows dash when task has no prUrl", async () => {
     renderDashboard();
     act(() => {

@@ -46,6 +46,8 @@ A Claude Code local plugin bundled with the npm package. `AgentController.runQue
 
 Status is **derived from timestamps**, not stored: `completedAt` → complete, `issueClosedAt` → closed, `prMergedAt` → merged, `workerId` → assigned, `prNumber` → pushed, open blockers → blocked, else → pending.
 
+**Tasks are always repo-scoped.** `taskId` is the issue number, so it is only unique within a repo; the `tasks` primary key is `(repo_id, task_id)`. `Task.get()` is disabled — look tasks up with `Task.getByRepoTaskId(repoId, taskId)` (or `repo.getTask(taskId)`), and filter any task-related query (events, messages) by `repo_id` as well as `task_id`. On the wire, `taskId` stays repo-relative (a worker only ever deals with its own repo). Dashboard task URLs are `/repos/:owner/:repo/tasks/:id` (API: `/api/repos/:owner/:repo/tasks/:id[/events]`).
+
 `Task.upsert()` intentionally does not overwrite status fields on conflict, so re-syncing at startup never clobbers existing assignments.
 
 `Repo.activate()` (App install, lazy org activation, or `activate_repo`) also creates the task label on the GitHub repo, so users never have to create it by hand. Label-creation failures are logged and never block activation. In tests, `tests/setup.ts` stubs this GitHub call globally so activating a repo doesn't hit the network or consume fetch mocks.

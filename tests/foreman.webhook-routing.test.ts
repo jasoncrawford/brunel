@@ -13,7 +13,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
-import { resetDb, createTestTaskManager } from "./helpers/task.js";
+import { resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
@@ -306,7 +306,7 @@ describe("webhook-triggered task routing", () => {
     expect((msg as any).issue.number).toBe(42);
     expect((msg as any).issue.title).toBe("Issue 42");
     expect((msg as any).issue.repoUrl).toBe("https://github.com/owner/repo");
-    expect((await Task.get("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
   });
 
@@ -357,7 +357,7 @@ describe("webhook-triggered task routing", () => {
     const msg = await reply;
     expect(msg.type).toBe("task_assigned");
     expect((msg as any).issue.number).toBe(42);
-    expect((await Task.get("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.status).toBe("assigned");
   });
 
   it("issues/labeled does not enqueue duplicate if issue already in queue", async () => {
@@ -370,7 +370,7 @@ describe("webhook-triggered task routing", () => {
     await new Promise((r) => setTimeout(r, 50));
 
     // Only one task should exist, and it should still be pending
-    expect((await Task.get("42"))?.status).toBe("pending");
+    expect((await findTask("42"))?.status).toBe("pending");
   });
 
   it("issues/opened with task label in issue labels assigns task to idle worker", async () => {
@@ -387,7 +387,7 @@ describe("webhook-triggered task routing", () => {
     const msg = await reply;
     expect(msg.type).toBe("task_assigned");
     expect((msg as any).issue.number).toBe(99);
-    expect((await Task.get("99"))?.status).toBe("assigned");
+    expect((await findTask("99"))?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
   });
 
@@ -679,13 +679,13 @@ describe("PR event forwarding to workers", () => {
     // Wait for async PR registration
     await new Promise((r) => setTimeout(r, 50));
     expect((await Task.getByRepoPr(taskManager.repo.id,10))?.taskId).toBe("42");
-    expect((await Task.get("42"))?.prNumber).toBe(10);
+    expect((await findTask("42"))?.prNumber).toBe(10);
 
     foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, false));
     // Wait for async PR unregistration
     await new Promise((r) => setTimeout(r, 50));
     expect(await Task.getByRepoPr(taskManager.repo.id,10)).toBeNull();
-    expect((await Task.get("42"))?.prNumber).toBeNull();
+    expect((await findTask("42"))?.prNumber).toBeNull();
   });
 
   it("pull_request/closed without merging still forwards the event to the worker", async () => {
@@ -714,13 +714,13 @@ describe("PR event forwarding to workers", () => {
     foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
     // Wait for async PR registration
     await new Promise((r) => setTimeout(r, 50));
-    expect((await Task.get("42"))?.prNumber).toBe(10);
+    expect((await findTask("42"))?.prNumber).toBe(10);
 
     foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, true));
     // Wait for async processing
     await new Promise((r) => setTimeout(r, 50));
     // Merged PR: keep the association (issue will close → task completes)
-    expect((await Task.get("42"))?.prNumber).toBe(10);
+    expect((await findTask("42"))?.prNumber).toBe(10);
     expect((await Task.getByRepoPr(taskManager.repo.id,10))?.taskId).toBe("42");
   });
 });

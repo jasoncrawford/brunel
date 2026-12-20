@@ -19,9 +19,15 @@ export class ApiController {
       }
     });
 
-    app.get("/api/tasks/:id", async (c) => {
+    // Tasks are scoped to a repo: task IDs are only unique within a repo.
+    const findRepoTask = async (owner: string, name: string, taskId: string): Promise<Task | null> => {
+      const repo = await Repo.findByFullName(`${owner}/${name}`);
+      return repo ? repo.getTask(taskId) : null;
+    };
+
+    app.get("/api/repos/:owner/:repo/tasks/:id", async (c) => {
       try {
-        const task = await Task.get(c.req.param("id"));
+        const task = await findRepoTask(c.req.param("owner"), c.req.param("repo"), c.req.param("id"));
         if (!task) return c.json({ error: "not found" }, 404);
         return c.json(task.toWire());
       } catch (err) {
@@ -30,11 +36,12 @@ export class ApiController {
       }
     });
 
-    app.get("/api/tasks/:id/events", async (c) => {
+    app.get("/api/repos/:owner/:repo/tasks/:id/events", async (c) => {
       try {
-        const taskId = c.req.param("id");
+        const task = await findRepoTask(c.req.param("owner"), c.req.param("repo"), c.req.param("id"));
+        if (!task) return c.json({ error: "not found" }, 404);
         const before = c.req.query("before");
-        const entries = await queryActivityLog({ taskId, limit: 50, ...(before ? { before } : {}) });
+        const entries = await queryActivityLog({ task, limit: 50, ...(before ? { before } : {}) });
         return c.json(entries);
       } catch (err) {
         log(`ERROR API query failed: ${fmtError(err)}`);

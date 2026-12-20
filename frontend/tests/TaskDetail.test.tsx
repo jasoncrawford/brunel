@@ -12,11 +12,11 @@ vi.mock("../src/hooks/useAdminWs.ts", () => ({
   },
 }));
 
-function renderTaskDetail(taskId = "99") {
+function renderTaskDetail(taskId = "99", repo = "owner/repo") {
   return render(
-    <MemoryRouter initialEntries={[`/tasks/${taskId}`]}>
+    <MemoryRouter initialEntries={[`/repos/${repo}/tasks/${taskId}`]}>
       <Routes>
-        <Route path="/tasks/:id" element={<TaskDetail />} />
+        <Route path="/repos/:owner/:repo/tasks/:id" element={<TaskDetail />} />
       </Routes>
     </MemoryRouter>
   );
@@ -28,6 +28,7 @@ const event1: LogEntry = {
   timestamp: "2026-01-01T10:00:00.000Z",
   taskId: "99",
   workerId: null,
+  repo: "owner/repo",
   summary: "issue labeled",
 };
 
@@ -37,6 +38,7 @@ const event2: LogEntry = {
   timestamp: "2026-01-01T10:01:00.000Z",
   taskId: "99",
   workerId: "worker-abc-123",
+  repo: "owner/repo",
   summary: "task assigned",
 };
 
@@ -46,7 +48,19 @@ const otherTaskEvent: LogEntry = {
   timestamp: "2026-01-01T10:02:00.000Z",
   taskId: "55",
   workerId: null,
+  repo: "owner/repo",
   summary: "other task event",
+};
+
+// Same task number, different repo (issue #1320) — must not show on this page.
+const otherRepoEvent: LogEntry = {
+  kind: "webhook",
+  id: 4,
+  timestamp: "2026-01-01T10:03:00.000Z",
+  taskId: "99",
+  workerId: null,
+  repo: "other/repo",
+  summary: "other repo event",
 };
 
 describe("TaskDetail", () => {
@@ -64,10 +78,11 @@ describe("TaskDetail", () => {
     expect(document.title).toBe("Task #99 \u2013 Brunel");
   });
 
-  it("fetches from /api/tasks/:id/events on mount", async () => {
+  it("fetches the repo-scoped task and events on mount", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([]) }));
     renderTaskDetail("99");
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/tasks/99/events"));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/repos/owner/repo/tasks/99/events"));
+    expect(fetch).toHaveBeenCalledWith("/api/repos/owner/repo/tasks/99");
   });
 
   it("shows empty state when no events", async () => {
@@ -114,6 +129,38 @@ describe("TaskDetail", () => {
 
     expect(screen.getAllByRole("row")).toHaveLength(2); // header + 1 only
     expect(screen.queryByText("other task event")).not.toBeInTheDocument();
+  });
+
+  it("ignores log_event messages for the same task id in a different repo", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([event1]) }));
+    renderTaskDetail("99");
+    await waitFor(() => expect(screen.getByText("issue labeled")).toBeInTheDocument());
+
+    act(() => {
+      capturedHandler!({ type: "log_event", entry: otherRepoEvent });
+    });
+
+    expect(screen.queryByText("other repo event")).not.toBeInTheDocument();
+  });
+
+  it("ignores snapshot tasks with the same task id from a different repo", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => Promise.resolve({
+      json: () => Promise.resolve(url.endsWith("/events") ? [] : { taskId: "99", issueNumber: 99, title: "Mine", status: "pending", repo: "owner/repo", blockers: [] }),
+    })));
+    renderTaskDetail("99");
+    await waitFor(() => expect(screen.getByText("owner/repo")).toBeInTheDocument());
+
+    act(() => {
+      capturedHandler!({
+        type: "snapshot",
+        tasks: [{ taskId: "99", issueNumber: 99, title: "Theirs", status: "pending", repo: "other/repo", blockers: [] }],
+        workers: [],
+        repos: [],
+      } as AdminMessage);
+    });
+
+    expect(screen.getByText("owner/repo")).toBeInTheDocument();
+    expect(screen.queryByText("other/repo")).not.toBeInTheDocument();
   });
 
   it("ignores snapshot WebSocket messages", async () => {
@@ -179,7 +226,7 @@ describe("TaskDetail", () => {
 
     await waitFor(() => expect(screen.getByText("older-event")).toBeInTheDocument());
     expect(fetch).toHaveBeenCalledWith(
-      `/api/tasks/99/events?before=${encodeURIComponent(expectedCursor)}`
+      `/api/repos/owner/repo/tasks/99/events?before=${encodeURIComponent(expectedCursor)}`
     );
   });
 

@@ -36,7 +36,7 @@ const BASE = {
 };
 
 async function seed(overrides: Partial<typeof BASE> & { task_id: string }) {
-  await db.from("tasks").upsert({ ...BASE, ...overrides }, { onConflict: "task_id" });
+  await db.from("tasks").upsert({ ...BASE, ...overrides }, { onConflict: "repo_id,task_id" });
 }
 
 describe("select + eq", () => {
@@ -145,6 +145,14 @@ describe("upsert", () => {
     await db.from("tasks").upsert({ ...BASE, task_id: "t1", title: "New" }, { onConflict: "task_id" });
     const { data } = await db.from("tasks").select().eq("task_id", "t1").maybeSingle();
     expect(data).toMatchObject({ title: "New" });
+  });
+
+  it("supports composite onConflict keys (rows differing in any key column don't conflict)", async () => {
+    await db.from("tasks").upsert({ ...BASE, repo_id: 1, task_id: "t1", title: "A" }, { onConflict: "repo_id,task_id" });
+    await db.from("tasks").upsert({ ...BASE, repo_id: 2, task_id: "t1", title: "B" }, { onConflict: "repo_id,task_id" });
+    await db.from("tasks").upsert({ ...BASE, repo_id: 1, task_id: "t1", title: "A2" }, { onConflict: "repo_id,task_id" });
+    const { data } = await db.from("tasks").select().eq("task_id", "t1");
+    expect((data as Array<{ repo_id: number; title: string }>).map((r) => [r.repo_id, r.title]).sort()).toEqual([[1, "A2"], [2, "B"]]);
   });
 
   it("preserves created_at on conflict", async () => {

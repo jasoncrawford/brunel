@@ -80,6 +80,13 @@ describe("EventLog", () => {
     expect(screen.getByText("worker-abc-123")).toBeInTheDocument();
   });
 
+  it("links task ids to repo-scoped task URLs", async () => {
+    const withRepo: LogEntry = { ...entry2, repo: "owner/repo" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([withRepo]) }));
+    renderEventLog();
+    await waitFor(() => expect(screen.getByRole("link", { name: "#42" })).toHaveAttribute("href", "/repos/owner/repo/tasks/42"));
+  });
+
   it("shows — when taskId or workerId is null", async () => {
     const noIds: LogEntry = { ...entry1, taskId: null, workerId: null };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([noIds]) }));
