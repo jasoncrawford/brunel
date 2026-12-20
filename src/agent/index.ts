@@ -16,6 +16,7 @@ import { WorkerController } from "./controllers/worker-controller.js";
 import { loadConfig, parseCommandFromArgs, type BrunelConfig } from "../config.js";
 import { PROTOCOL_VERSION } from "../../shared/wire.js";
 import { Workspace } from "./models/workspace.js";
+import { GithubAppAuth } from "./models/github-app-auth.js";
 import { GithubToken } from "./models/github-token.js";
 import { fmtError } from "../utils.js";
 import { Settings } from "./models/settings.js";
@@ -44,6 +45,10 @@ export class BrunelAgent {
   private readonly controller: CommandController;
   private readonly originalCwd: string;
   private readonly confirm: (msg: string) => Promise<boolean>;
+  /** Bot credentials for worker tasks (see GithubAppAuth). */
+  private readonly githubAppAuth: GithubAppAuth;
+  /** Set in start(); lets githubAppAuth reach the current workspace (which revive can replace). */
+  private workspaceController: WorkspaceController | undefined;
 
   private signalHandlers: { SIGINT: () => void; SIGTERM: () => Promise<void> } | null = null;
 
@@ -67,7 +72,12 @@ export class BrunelAgent {
     this.display = new Display(config, this.agentStatus, this.settings);
     this.input = new Input(this.display);
     this.picker = new Picker(this.display, () => this.input.cancel());
-    this.agentController = new AgentController(this.display, this.picker, this.settings);
+    this.githubAppAuth = new GithubAppAuth({
+      // Per process, and outside the workspace dir so workspace pruning never touches it.
+      ghConfigDir: path.join(os.homedir(), ".brunel", "gh", String(process.pid)),
+      getWorkspace: () => this.workspaceController?.workspace,
+    });
+    this.agentController = new AgentController(this.display, this.picker, this.settings, this.githubAppAuth);
     this.originalCwd = process.cwd();
     this.confirm = async (msg: string): Promise<boolean> => {
       this.display.stopBar();
@@ -120,6 +130,7 @@ export class BrunelAgent {
       ? new Workspace(workspaceCfg.workspaceDir, this.agentStatus.agentId, workspaceCfg.repoUrl, this.originalCwd, this.confirm, githubToken ?? undefined)
       : undefined;
     const workspaceController = new WorkspaceController(workspace, this.display, config);
+    this.workspaceController = workspaceController;
 
     // doExit handles workspace cleanup and stdin/stdout teardown.
     // Returns true if exit should proceed, false if the user cancelled.
@@ -128,6 +139,7 @@ export class BrunelAgent {
     const doExit = async (): Promise<boolean> => {
       const ok = await workspaceController.onDestroy();
       if (!ok) return false;
+      await this.githubAppAuth.clear(); // don't leave a bot token on disk
       if (tuiStarted) {
         process.stdout.write("\x1b[?2004l\r\n");
         if (process.stdin.isTTY) process.stdin.setRawMode(false);
@@ -162,6 +174,7 @@ export class BrunelAgent {
 
     const workerController = new WorkerController(this.agentStatus, this.display, this.picker, workspaceController, repo, {
       ...(githubToken !== null && { githubToken }),
+      githubAppAuth: this.githubAppAuth,
     });
     workerController.on("prompts_ready", () => {
       this.input.cancel();
@@ -193,6 +206,7 @@ export class BrunelAgent {
       SIGTERM: async () => {
       workerController.sendGoodbye();
       await workspaceController.onForceDestroy();
+      await this.githubAppAuth.clear();
       process.stdout.write("\x1b[?2004l\r\n");
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();

@@ -325,13 +325,13 @@ describe("mintInstallationToken", () => {
   });
 });
 
-// ── fetchUserLogin ────────────────────────────────────────────────────────────
+// ── fetchUser ─────────────────────────────────────────────────────────────────
 
-describe("fetchUserLogin", () => {
-  it("returns the GitHub login for the authenticated user", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ login: "octocat" }) } as any);
-    const login = await new GithubClient("owner/repo").fetchUserLogin("personal-token");
-    expect(login).toBe("octocat");
+describe("fetchUser", () => {
+  it("returns the GitHub login and id for the authenticated user", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ login: "octocat", id: 583231 }) } as any);
+    const user = await new GithubClient("owner/repo").fetchUser("personal-token");
+    expect(user).toEqual({ login: "octocat", id: 583231 });
     expect(fetch).toHaveBeenCalledWith(
       expect.stringContaining("/user"),
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer personal-token" }) }),
@@ -340,7 +340,96 @@ describe("fetchUserLogin", () => {
 
   it("throws on non-ok response", async () => {
     vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 401 } as any);
-    await expect(new GithubClient("owner/repo").fetchUserLogin("bad-token")).rejects.toThrow("401");
+    await expect(new GithubClient("owner/repo").fetchUser("bad-token")).rejects.toThrow("401");
+  });
+});
+
+// ── mintWorkerToken ───────────────────────────────────────────────────────────
+
+describe("mintWorkerToken", () => {
+  function setupApp() {
+    const { privateKey } = makeTestKeyPair();
+    getConfig().appId = "123";
+    getConfig().appPrivateKey = privateKey;
+  }
+
+  it("scopes the token to the single repo and returns token + expiresAt", async () => {
+    setupApp();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ permissions: { contents: "write", pull_requests: "write", issues: "write", metadata: "read" } }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: "ghs_worker", expires_at: "2026-12-20T21:00:00Z" }) } as any);
+
+    const result = await new GithubClient("owner/repo", 456).mintWorkerToken();
+
+    expect(result).toEqual({ token: "ghs_worker", expiresAt: "2026-12-20T21:00:00Z" });
+    const [url, init] = vi.mocked(fetch).mock.calls[1] as [string, RequestInit];
+    expect(url).toContain("/app/installations/456/access_tokens");
+    expect(init.method).toBe("POST");
+    const body = JSON.parse(String(init.body));
+    expect(body.repositories).toEqual(["repo"]);
+    expect(body.permissions).toEqual({ contents: "write", pull_requests: "write", issues: "write" });
+  });
+
+  it("only requests permissions the installation has been granted, at no more than the granted level", async () => {
+    setupApp();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ permissions: { contents: "write", pull_requests: "write", issues: "read", checks: "write", administration: "write" } }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: "t", expires_at: "x" }) } as any);
+
+    await new GithubClient("owner/repo", 456).mintWorkerToken();
+
+    const body = JSON.parse(String((vi.mocked(fetch).mock.calls[1][1] as RequestInit).body));
+    expect(body.permissions).toEqual({ contents: "write", pull_requests: "write", issues: "read", checks: "read" });
+  });
+
+  it("throws a clear error when the installation can't push or open PRs", async () => {
+    setupApp();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ permissions: { contents: "read", pull_requests: "write" } }) } as any);
+    await expect(new GithubClient("owner/repo", 456).mintWorkerToken()).rejects.toThrow(/contents: write/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws on non-ok mint response", async () => {
+    setupApp();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ permissions: { contents: "write", pull_requests: "write" } }) } as any)
+      .mockResolvedValueOnce({ ok: false, status: 422 } as any);
+    await expect(new GithubClient("owner/repo", 456).mintWorkerToken()).rejects.toThrow("422");
+  });
+});
+
+// ── fetchAppBot ───────────────────────────────────────────────────────────────
+
+describe("fetchAppBot", () => {
+  it("returns the App's bot login and user id, and caches it", async () => {
+    const { privateKey } = makeTestKeyPair();
+    getConfig().appId = "123";
+    getConfig().appPrivateKey = privateKey;
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "brunel-foreman" }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ login: "brunel-foreman[bot]", id: 4242 }) } as any);
+
+    const bot = await GithubClient.fetchAppBot();
+    expect(bot).toEqual({ login: "brunel-foreman[bot]", id: 4242 });
+    expect(vi.mocked(fetch).mock.calls[0][0]).toMatch(/\/app$/);
+    expect(vi.mocked(fetch).mock.calls[1][0]).toContain("/users/brunel-foreman%5Bbot%5D");
+
+    // Second call is served from the cache.
+    expect(await GithubClient.fetchAppBot()).toEqual(bot);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not cache failures", async () => {
+    const { privateKey } = makeTestKeyPair();
+    getConfig().appId = "123";
+    getConfig().appPrivateKey = privateKey;
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 500 } as any);
+    await expect(GithubClient.fetchAppBot()).rejects.toThrow("500");
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "b" }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ login: "b[bot]", id: 1 }) } as any);
+    expect(await GithubClient.fetchAppBot()).toEqual({ login: "b[bot]", id: 1 });
   });
 });
 

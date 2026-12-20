@@ -5,6 +5,21 @@ import { log, fmtError } from "../../utils.js";
 
 type DbRow = Database["public"]["Tables"]["foreman_messages"]["Row"];
 
+// ── Credential redaction ───────────────────────────────────────────────────────
+
+const REDACTED = "[token]";
+
+/** Copy of a wire payload with credentials masked, so they never reach the DB or the dashboard. */
+function redactCredentials(payload: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...payload };
+  if ("githubToken" in out) out.githubToken = REDACTED;
+  if ("workerSecret" in out) out.workerSecret = REDACTED;
+  if (out.githubAuth && typeof out.githubAuth === "object") {
+    out.githubAuth = { ...(out.githubAuth as Record<string, unknown>), token: REDACTED };
+  }
+  return out;
+}
+
 // ── Model ──────────────────────────────────────────────────────────────────────
 
 export class ForemanMessage extends ActiveRecord {
@@ -49,7 +64,7 @@ export class ForemanMessage extends ActiveRecord {
       task_id: data.taskId,
       repo_id: data.repoId,
       msg_type: data.msgType,
-      payload: data.payload as Json,
+      payload: redactCredentials(data.payload) as Json,
     }).then(() => undefined).catch((err: unknown) => log(`[db] foreman_messages insert error: ${fmtError(err)}`));
   }
 

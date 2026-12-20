@@ -97,7 +97,8 @@ export class WebhookController {
     });
 
     // Step 3: forward to the worker with the sequence id (unless explicitly suppressed).
-    if (task && forward) this.forwardEvent(task, evt, ref, seqId ?? undefined);
+    // The agent's own comments/reviews (posted as the App's bot) are not forwarded back to it.
+    if (task && forward && !(await evt.isFromAppBot())) this.forwardEvent(task, evt, ref, seqId ?? undefined);
 
     this.messenger.broadcastLogEvent({
       kind: "webhook",

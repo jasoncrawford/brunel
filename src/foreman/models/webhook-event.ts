@@ -2,11 +2,15 @@ import type { Json } from "../../database.types.js";
 import type { DbRow } from "../clients/db-client.js";
 import * as Wire from "../../../shared/wire.js";
 import { ActiveRecord } from "./active-record.js";
+import { GithubClient } from "../clients/github.js";
 import type { Task } from "./task.js";
 import { log, fmtError } from "../../utils.js";
 import { trunc, fmtEvent, fmtEventDetails } from "../../../shared/formatters.js";
 
 type Row = DbRow<"webhook_events">;
+
+/** Event types that are conversation: the agent shouldn't be notified of its own. */
+const CONVERSATION_EVENTS = new Set(["issue_comment", "pull_request_review", "pull_request_review_comment"]);
 
 // ── Model ──────────────────────────────────────────────────────────────────────
 
@@ -184,6 +188,22 @@ export class WebhookEvent extends ActiveRecord {
   /** Human-readable summary for the admin dashboard log. */
   format(): string {
     return fmtEvent(this.toWorkerPayload());
+  }
+
+  /**
+   * True if this is a comment or review posted by the GitHub App's bot — i.e.
+   * by a Brunel agent itself — which shouldn't be forwarded back to the worker.
+   * Other bot-sent events (the PR it opened, CI results) still go through.
+   * False if the bot can't be resolved (e.g. the App isn't configured).
+   */
+  async isFromAppBot(): Promise<boolean> {
+    // GitHub logins can't contain brackets, so only bot accounts end in "[bot]".
+    if (!this.sender?.endsWith("[bot]") || !CONVERSATION_EVENTS.has(this.eventName)) return false;
+    try {
+      return (await GithubClient.fetchAppBot()).login === this.sender;
+    } catch {
+      return false;
+    }
   }
 
   /** True if this event type should not appear in the foreman log. */

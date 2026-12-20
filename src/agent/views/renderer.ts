@@ -402,6 +402,8 @@ export class Renderer {
     hello_ack:          { verbose: (m) => c.darkGray(`hello_ack: ${m.status}`) },
     repo_activated:     () => c.sageGreen("Repo activated. Waiting for tasks..."),
     claim_task_importable: () => null, // handled interactively by WorkerController
+    // Never print the token. Failures are surfaced by WorkerController.
+    github_token:       { verbose: (m) => m.githubAuth ? c.darkGray(`GitHub token refreshed (expires ${m.githubAuth.expiresAt})`) : null },
     foreman_error:      (m) => c.boldRed(`[foreman error] ${m.message}`),
     _default:           (m) => c.darkGray(`Unknown foreman message: ${m.type}`),
   };
@@ -596,7 +598,7 @@ export class Renderer {
       return styledBar(leftText.padEnd(width));
     }
 
-    // Right side: connection status + events-paused badge
+    // Right side: connection status + GitHub auth warning + events-paused badge
     const retryInSeconds = status.reconnectAt != null
       ? Math.max(0, Math.ceil((status.reconnectAt - Date.now()) / 1000))
       : undefined;
@@ -614,7 +616,8 @@ export class Renderer {
         ? ` · Events paused (${status.pendingEventsCount} pending)`
         : " · Events paused")
       : "";
-    const rightText = connectionStr + eventsStr;
+    const githubAuthStr = status.githubAuthWarning ? " · GitHub auth failed" : "";
+    const rightText = connectionStr + githubAuthStr + eventsStr;
 
     // Left side: worker {id8} ∙ {model} ∙ {task info}
     const parts = [...baseParts];

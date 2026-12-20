@@ -30,6 +30,10 @@ export class Workspace extends EventEmitter {
   readonly dir: string;
   readonly workspaceDir: string;
   isCreated = false;
+  /** Installation token for the GitHub App's bot, while a task runs as the bot; overrides the user's token. */
+  private botToken: string | undefined;
+  /** The bot's commit identity, set alongside botToken. */
+  private botIdentity: { name: string; email: string } | undefined;
 
   private get lockPath(): string {
     return path.join(this.dir, ".brunel.lock");
@@ -88,7 +92,8 @@ export class Workspace extends EventEmitter {
         throw new Error(`Workspace is owned by process ${existing}, which is still running`);
       }
     }
-    await this._configureAuth();
+    // Also clears any bot identity a dead worker left behind; the foreman re-sends credentials if they apply.
+    await this._configureAuth({ unsetIfNone: true });
     fs.writeFileSync(lockPath, String(process.pid));
     this._ensureLocallyIgnored(".brunel.lock");
     this.isCreated = true;
@@ -131,14 +136,59 @@ export class Workspace extends EventEmitter {
     await this._npmInstall();
   }
 
-  /** Set http.extraHeader so git auth uses Basic auth instead of a token-in-URL. */
-  private async _configureAuth(): Promise<void> {
-    if (!this.githubToken) return;
-    const encoded = Buffer.from(`x-access-token:${this.githubToken}`).toString("base64");
-    await gitExec(
-      ["config", "--local", "http.https://github.com/.extraheader", `Authorization: Basic ${encoded}`],
-      this.dir,
-    );
+  /**
+   * Make git act as the GitHub App's bot: push with its installation token and
+   * author commits as it. git re-reads local config on every invocation, so
+   * calling this again with a refreshed token takes effect immediately, even
+   * mid-query. No-op until the workspace is created.
+   */
+  async useBotIdentity(token: string, identity: { name: string; email: string }): Promise<void> {
+    this.botToken = token;
+    this.botIdentity = identity;
+    if (!this.isCreated) return;
+    await this._configureAuth();
+  }
+
+  /** Undo useBotIdentity: back to the user's token (if any) and their global commit identity. */
+  async useUserIdentity(): Promise<void> {
+    this.botToken = undefined;
+    this.botIdentity = undefined;
+    if (!this.isCreated) return;
+    await this._configureAuth({ unsetIfNone: true });
+  }
+
+  /**
+   * Set http.extraHeader so git auth uses Basic auth instead of a token-in-URL,
+   * plus the bot's commit identity while acting as the bot. With `unsetIfNone`,
+   * also remove a header/identity that no longer applies.
+   */
+  private async _configureAuth({ unsetIfNone = false } = {}): Promise<void> {
+    const token = this.botToken ?? this.githubToken;
+    if (token) {
+      const encoded = Buffer.from(`x-access-token:${token}`).toString("base64");
+      await gitExec(
+        ["config", "--local", "http.https://github.com/.extraheader", `Authorization: Basic ${encoded}`],
+        this.dir,
+      );
+    } else if (unsetIfNone) {
+      await this._unsetConfig("http.https://github.com/.extraheader");
+    }
+    if (this.botIdentity) {
+      await gitExec(["config", "--local", "user.name", this.botIdentity.name], this.dir);
+      await gitExec(["config", "--local", "user.email", this.botIdentity.email], this.dir);
+    } else if (unsetIfNone) {
+      await this._unsetConfig("user.name");
+      await this._unsetConfig("user.email");
+    }
+  }
+
+  /** `git config --unset`, ignoring the error git raises when the key isn't set. */
+  private async _unsetConfig(key: string): Promise<void> {
+    try {
+      await gitExec(["config", "--local", "--unset", key], this.dir);
+    } catch {
+      // exit 5: key not set — nothing to undo
+    }
   }
 
   private _ensureLocallyIgnored(pattern: string): void {
