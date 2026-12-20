@@ -392,3 +392,43 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
     expect(display.stopPicker).toHaveBeenCalled();
   });
 });
+
+// ── Issue #1331: wrapped question options corrupt the redraw ─────────────────
+//
+// Bug: redraw() moved the cursor up by the number of options, not the number
+// of terminal rows they occupy. With a description that wraps, the first line
+// takes two rows, so the cursor landed inside the previous frame and each
+// arrow press rewrote the options below the old copy.
+//
+// Fix: count visual rows of each rendered line for the up move and clear.
+
+describe("Picker: wrapped question options keep the redraw anchored (issue #1331)", () => {
+  afterEach(() => {
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+  });
+
+  it("pickQuestion(): moves up by the rows of the options, not the option count", async () => {
+    const writes: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    const display = { startPicker: vi.fn(), stopPicker: vi.fn(), getColumns: () => 20 };
+    const picker = new Picker(display);
+    // 37 visible columns on 20 column rows: the selected option takes 2 rows.
+    const opts = [
+      { label: "A".repeat(20), description: "d".repeat(10) },
+      { label: "B", description: "" },
+      { label: "C", description: "" },
+    ];
+
+    const promise = picker.pickQuestion(opts);
+    process.stdin.emit("data", "\x11"); // down
+    process.stdin.emit("data", "\r");
+    await promise;
+
+    expect(writes).toContain("\x1b[6A\r");
+    expect(writes).not.toContain("\x1b[5A\r");
+  });
+});

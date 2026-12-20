@@ -44,7 +44,12 @@ export type PickQuestionResult =
   | { type: "discuss" };
 
 /** Minimal display interface needed to clear/restore the status bar around picker menus. */
-export type PickerDisplay = { startPicker(): void; stopPicker(): void };
+export type PickerDisplay = {
+  startPicker(): void;
+  stopPicker(): void;
+  /** Current terminal width, when the display knows it. Wrapped options need it to move the cursor. */
+  getColumns?(): number | undefined;
+};
 
 // ── Picker class ──────────────────────────────────────────────────────────────
 
@@ -317,21 +322,57 @@ export class Picker {
         }
       };
 
-      // After a full redraw (cursor below last line), position cursor at end of Other: text
-      function positionTextCursor() {
-        // Move up from below-last-line to Other: row, then right past the visible prefix
-        // Visible prefix: "▶ "(2) + numStr(1) + ". "(2) + "Other: "(7) = 12 chars + textBuf
-        process.stdout.write(`\x1b[${count - otherIdx}A\r\x1b[${12 + textBuf.length}C`);
+      // A long option wraps over several terminal rows. Moving up by one row per
+      // option (or clearing one row per option) then lands inside the previous
+      // frame and leaves copies of the old lines behind, so track visual rows.
+      const columns = (): number => {
+        const width = this.display?.getColumns?.() ?? process.stdout.columns;
+        return width !== undefined && width > 0 ? width : 80;
+      };
+      const visibleLength = (text: string): number => text.replace(/\x1b\[[0-9;]*m/g, "").length;
+      const rowsOf = (text: string): number => Math.max(1, Math.ceil(visibleLength(text) / columns()));
+
+      let frameRows = 0;
+
+      /** Rows the lines after Other: take, so the cursor can leave its row. */
+      function rowsAfterOther(): number {
+        let rows = 0;
+        for (let i = otherIdx + 1; i < count; i++) rows += rowsOf(renderLine(i));
+        return rows;
       }
 
-      for (let i = 0; i < count; i++) {
-        process.stdout.write(renderLine(i) + "\r\n");
+      // After a full redraw (cursor below last line), position cursor at end of Other: text
+      function positionTextCursor() {
+        // Move up from below-last-line to the last row of Other:, then right past
+        // the visible prefix: "▶ "(2) + numStr(1) + ". "(2) + "Other: "(7) = 12
+        const column = (12 + textBuf.length) % columns();
+        process.stdout.write(`\x1b[${rowsAfterOther() + 1}A\r\x1b[${column}C`);
+      }
+
+      function writeAll() {
+        let rows = 0;
+        for (let i = 0; i < count; i++) {
+          const line = renderLine(i);
+          process.stdout.write(line + "\r\n");
+          rows += rowsOf(line);
+        }
+        frameRows = rows;
       }
 
       function redraw() {
-        process.stdout.write(`\x1b[${count}A\r`);
+        const previousRows = frameRows;
+        process.stdout.write(`\x1b[${previousRows}A\r`);
+        frameRows = 0;
         for (let i = 0; i < count; i++) {
-          process.stdout.write(renderLine(i) + "\x1b[K\r\n");
+          const line = renderLine(i);
+          // Clear the row first: a line may now be shorter than it was.
+          process.stdout.write("\x1b[2K" + line + "\r\n");
+          frameRows += rowsOf(line);
+        }
+        if (frameRows < previousRows) {
+          // The frame got shorter; blank the rows it no longer uses.
+          for (let i = frameRows; i < previousRows; i++) process.stdout.write("\x1b[2K\r\n");
+          process.stdout.write(`\x1b[${previousRows - frameRows}A`);
         }
         // When Other: is selected, position terminal cursor at end of text entry area
         if (idx === otherIdx) positionTextCursor();
@@ -340,7 +381,7 @@ export class Picker {
       function navigateTo(newIdx: number) {
         if (idx === otherIdx && textMode) {
           // Move cursor from Other: line back to below last line before redrawing
-          process.stdout.write(`\x1b[${count - otherIdx}B`);
+          process.stdout.write(`\x1b[${rowsAfterOther() + 1}B`);
           textMode = false;
           textBuf = "";
         }
@@ -348,6 +389,8 @@ export class Picker {
         if (idx === otherIdx) textMode = true;
         redraw();
       }
+
+      writeAll();
 
       function finish(result: PickQuestionResult) {
         done = true;
