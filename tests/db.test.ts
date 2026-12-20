@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { WebhookEvent } from "../src/foreman/models/webhook-event.js";
 import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
 import { queryActivityLog } from "../src/foreman/models/activity-log.js";
+import { Repo } from "../src/foreman/models/repo.js";
+import type { Task } from "../src/foreman/models/task.js";
 import { initDb } from "../src/foreman/clients/db-client.js";
 import { createTestSupabase } from "./helpers/db.js";
 
@@ -13,9 +15,9 @@ beforeEach(async () => {
     // Only delete rows this file owns — pipeline.test.ts runs in a parallel Vitest worker
     // and also writes to these tables; blanket deletes would delete its rows mid-test.
     // webhook_events: scope to null delivery_id rows and the literal "abc" used by the log test.
-    // foreman_messages: scope to worker_ids unique to this file ("wid", "db-w1").
+    // foreman_messages: scope to worker_ids unique to this file ("wid", "db-w1", "db-worker-b").
     supabase.from("webhook_events").delete().or("delivery_id.is.null,delivery_id.eq.abc"),
-    supabase.from("foreman_messages").delete().in("worker_id", ["wid", "db-w1"]),
+    supabase.from("foreman_messages").delete().in("worker_id", ["wid", "db-w1", "db-worker-b"]),
   ]);
 });
 
@@ -218,38 +220,53 @@ describe("queryActivityLog", () => {
     // Use a task_id not shared with pipeline.test.ts (which uses "42" and "55")
     // to avoid DB contamination when both test files run in parallel.
     const SORT_TASK_ID = "db-sort-999";
+    const repo = await Repo.findOrCreate("db-test/activity-sort");
     await supabase.from("webhook_events").insert({
-      event_name: "issues", action: "labeled", issue_number: 999,
+      event_name: "issues", action: "labeled", issue_number: 999, repo_id: repo.id,
       task_id: SORT_TASK_ID, worker_id: null, payload: {},
       received_at: "2026-03-27T01:00:00Z",
     });
     await supabase.from("foreman_messages").insert({
-      direction: "sent", worker_id: "db-w1", task_id: SORT_TASK_ID,
+      direction: "sent", worker_id: "db-w1", task_id: SORT_TASK_ID, repo_id: repo.id,
       msg_type: "task_assigned", payload: {},
       created_at: "2026-03-27T02:00:00Z",
     });
     await supabase.from("webhook_events").insert({
-      event_name: "issues", action: "unlabeled", issue_number: 999,
+      event_name: "issues", action: "unlabeled", issue_number: 999, repo_id: repo.id,
       task_id: SORT_TASK_ID, worker_id: null, payload: {},
       received_at: "2026-03-27T03:00:00Z",
     });
 
-    const entries = await queryActivityLog({ taskId: SORT_TASK_ID });
+    const entries = await queryActivityLog({ task: { repoId: repo.id, taskId: SORT_TASK_ID } as Task });
     expect(entries).toHaveLength(3);
     expect(entries[0].timestamp).toBe("2026-03-27T03:00:00+00:00");
     expect(entries[1].timestamp).toBe("2026-03-27T02:00:00+00:00");
     expect(entries[2].timestamp).toBe("2026-03-27T01:00:00+00:00");
   });
 
-  it("filters by taskId", async () => {
-    await WebhookEvent.log({
-      deliveryId: null, eventName: "issues", action: "labeled",
-      repoId: null, sender: null, issueNumber: 42,
-      prNumber: null, branch: null, taskId: "42", workerId: "worker-1", payload: {},
-    });
+  it("filters by task, scoped to the task's repo (issue #1320)", async () => {
+    const TASK_ID = "db-scoped-38";
+    const repoA = await Repo.findOrCreate("db-test/activity-a");
+    const repoB = await Repo.findOrCreate("db-test/activity-b");
+    await Promise.all([
+      WebhookEvent.log({
+        deliveryId: null, eventName: "issues", action: "labeled",
+        repoId: repoA.id, sender: null, issueNumber: 38,
+        prNumber: null, branch: null, taskId: TASK_ID, workerId: "db-worker-a", payload: {},
+      }),
+      WebhookEvent.log({
+        deliveryId: null, eventName: "issues", action: "labeled",
+        repoId: repoB.id, sender: null, issueNumber: 38,
+        prNumber: null, branch: null, taskId: TASK_ID, workerId: "db-worker-b", payload: {},
+      }),
+      ForemanMessage.log({
+        direction: "sent", workerId: "db-worker-b", taskId: TASK_ID, repoId: repoB.id,
+        msgType: "task_assigned", payload: {},
+      }),
+    ]);
 
-    const entries = await queryActivityLog({ taskId: "42" });
-    expect(entries[0].workerId).toBe("worker-1");
+    const entries = await queryActivityLog({ task: { repoId: repoA.id, taskId: TASK_ID } as Task });
+    expect(entries.map((e) => e.workerId)).toEqual(["db-worker-a"]);
   });
 
   it("filters by workerId and includes both kinds", async () => {

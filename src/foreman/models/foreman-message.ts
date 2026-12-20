@@ -1,5 +1,6 @@
 import type { Database, Json } from "../../database.types.js";
 import { ActiveRecord } from "./active-record.js";
+import type { Task } from "./task.js";
 import { log, fmtError } from "../../utils.js";
 
 type DbRow = Database["public"]["Tables"]["foreman_messages"]["Row"];
@@ -54,9 +55,10 @@ export class ForemanMessage extends ActiveRecord {
 
   // ── Queries ──────────────────────────────────────────────────────────────────
 
-  static async queryForTask(taskId: string, opts: { limit?: number; before?: string } = {}): Promise<ForemanMessage[]> {
+  static async queryForTask(task: Task, opts: { limit?: number; before?: string } = {}): Promise<ForemanMessage[]> {
     let query = ForemanMessage.select()
-      .eq("task_id", taskId)
+      .eq("repo_id", task.repoId)
+      .eq("task_id", task.taskId)
       .order("created_at", { ascending: false });
     if (opts.before) query = query.lt("created_at", opts.before);
     const { data } = await query.limit(opts.limit ?? 500);

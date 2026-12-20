@@ -68,6 +68,11 @@ export class Repo extends ActiveRecord {
     return this._installation;
   }
 
+  /** Find a task by its taskId. Task IDs are only unique within a repo, so always look them up via the repo. */
+  async getTask(taskId: string): Promise<Task | null> {
+    return Task.getByRepoTaskId(this.id, taskId);
+  }
+
   async getTaskByIssue(issueNumber: number): Promise<Task | null> {
     return Task.getByRepoIssue(this.id, issueNumber);
   }

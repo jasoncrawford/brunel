@@ -70,7 +70,7 @@ describe("TaskList", () => {
     act(() => {
       capturedHandler!({
         type: "snapshot",
-        tasks: [{ taskId: "42", issueNumber: 42, title: "Fix the bug", status: "complete" }],
+        tasks: [{ taskId: "42", issueNumber: 42, title: "Fix the bug", status: "complete", repo: "owner/repo" }],
         workers: [],
       });
     });
@@ -81,6 +81,28 @@ describe("TaskList", () => {
     // rows[0] = header, rows[1] = task row
     expect(rows[1].textContent).toContain("complete");
     expect(rows[1].textContent).not.toContain("assigned");
+  });
+
+  it("links tasks to repo-scoped task URLs", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([assignedTask]) }));
+    renderTaskList();
+    await waitFor(() => expect(screen.getByRole("link", { name: "#42" })).toHaveAttribute("href", "/repos/owner/repo/tasks/42"));
+  });
+
+  it("does not update status from a snapshot task with the same id in a different repo (issue #1320)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([assignedTask]) }));
+    renderTaskList();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeInTheDocument());
+
+    act(() => {
+      capturedHandler!({
+        type: "snapshot",
+        tasks: [{ taskId: "42", issueNumber: 42, title: "Other repo task", status: "complete", repo: "other/repo" }],
+        workers: [],
+      } as unknown as AdminMessage);
+    });
+
+    expect(screen.getAllByRole("row")[1].textContent).toContain("assigned");
   });
 
   it("does not change status when snapshot has no matching task", async () => {

@@ -181,9 +181,12 @@ describe("handleAssignedHello", () => {
 
       // Seed two webhook_events that arrived while the worker was disconnected.
       // id=10 is before the reconnect seqId; ids 11 and 12 are the missed ones.
-      await seedWebhookEvent({ id: 10, task_id: "10", event_name: "issue_comment" });
-      await seedWebhookEvent({ id: 11, task_id: "10", event_name: "issue_comment" });
-      await seedWebhookEvent({ id: 12, task_id: "10", event_name: "pull_request" });
+      const repoId = taskManager.repo.id;
+      await seedWebhookEvent({ id: 10, task_id: "10", repo_id: repoId, event_name: "issue_comment" });
+      await seedWebhookEvent({ id: 11, task_id: "10", repo_id: repoId, event_name: "issue_comment" });
+      await seedWebhookEvent({ id: 12, task_id: "10", repo_id: repoId, event_name: "pull_request" });
+      // Same taskId in a different repo — must not be replayed (issue #1320).
+      await seedWebhookEvent({ id: 13, task_id: "10", repo_id: repoId + 1000, event_name: "issue_comment" });
 
       const { wss, sendMsg } = makeDeps(taskManager);
       // Worker reconnects claiming it last saw seqId=10
@@ -355,8 +358,8 @@ describe("repo stored on Worker", () => {
 // The worker retries on reconnect and the operation succeeds once the DB recovers.
 
 describe("handleAssignedHello — error handling", () => {
-  it("sends foreman_error (non-fatal) when Task.get throws (DB read failure)", async () => {
-    vi.spyOn(Task, "get").mockRejectedValueOnce(new Error("DB connection lost"));
+  it("sends foreman_error (non-fatal) when Task.getByRepoTaskId throws (DB read failure)", async () => {
+    vi.spyOn(Task, "getByRepoTaskId").mockRejectedValueOnce(new Error("DB connection lost"));
 
     const { wss } = makeDeps(taskManager);
     vi.spyOn(utils, "log").mockImplementation(() => {});

@@ -92,6 +92,13 @@ describe("WorkerDetail", () => {
     await waitFor(() => expect(screen.getByText("#42")).toBeInTheDocument());
   });
 
+  it("links task ids to repo-scoped task URLs", async () => {
+    const withRepo: LogEntry = { ...msg1, repo: "owner/repo" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([withRepo]) }));
+    renderWorkerDetail("worker-abc-def-123");
+    await waitFor(() => expect(screen.getByRole("link", { name: "#42" })).toHaveAttribute("href", "/repos/owner/repo/tasks/42"));
+  });
+
   it("prepends new matching log_event messages from WebSocket", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: () => Promise.resolve([msg1]) }));
     renderWorkerDetail("worker-abc-def-123");

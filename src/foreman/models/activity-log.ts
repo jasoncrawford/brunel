@@ -2,6 +2,7 @@ import type { LogEntry } from "../../../shared/wire.js";
 import { WebhookEvent } from "./webhook-event.js";
 import { ForemanMessage } from "./foreman-message.js";
 import { Repo } from "./repo.js";
+import type { Task } from "./task.js";
 
 // ── Cross-table activity log query ─────────────────────────────────────────────
 // Merges webhook_events and foreman_messages by timestamp for the admin dashboard.
@@ -9,7 +10,7 @@ import { Repo } from "./repo.js";
 export interface QueryActivityLogOpts {
   limit?: number;
   before?: string;
-  taskId?: string;
+  task?: Task;
   workerId?: string;
   repoId?: number;
 }
@@ -19,10 +20,10 @@ export async function queryActivityLog(opts: QueryActivityLogOpts = {}): Promise
   let webhooks: WebhookEvent[];
   let messages: ForemanMessage[];
 
-  if (opts.taskId) {
+  if (opts.task) {
     [webhooks, messages] = await Promise.all([
-      WebhookEvent.queryForTask(opts.taskId, { limit, before: opts.before }),
-      ForemanMessage.queryForTask(opts.taskId, { limit, before: opts.before }),
+      WebhookEvent.queryForTask(opts.task, { limit, before: opts.before }),
+      ForemanMessage.queryForTask(opts.task, { limit, before: opts.before }),
     ]);
   } else if (opts.workerId) {
     [webhooks, messages] = await Promise.all([

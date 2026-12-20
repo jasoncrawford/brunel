@@ -4,7 +4,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
-import { fakeRepo, resetDb, createTestTaskManager } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
@@ -45,7 +45,7 @@ describe("reconcile()", () => {
     await foremanWss.reconcile();
 
     expect(taskManager.isBlockersLoaded(42)).toBe(false);
-    expect((await Task.get("42"))?.status).toBe("pending");
+    expect((await findTask("42"))?.status).toBe("pending");
     expect(fakeWs.send).not.toHaveBeenCalledWith(expect.stringContaining('"task_assigned"'));
   });
 
@@ -61,27 +61,27 @@ describe("reconcile()", () => {
     await new Promise((r) => setImmediate(r));
 
     expect(fakeWs.send).toHaveBeenCalledWith(expect.stringContaining('"task_assigned"'), expect.any(Function));
-    expect((await Task.get("42"))?.status).toBe("assigned");
+    expect((await findTask("42"))?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
   });
 
   it("does NOT remove an assigned task (reconcile never deletes)", async () => {
     await Task.upsert("9", 9, "owner/repo", "T", "b", []);
-    const t = await Task.get("9");
+    const t = await findTask("9");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
     await foremanWss.reconcile();
-    expect(await Task.get("9")).toBeDefined();
-    expect((await Task.get("9"))?.status).toBe("assigned");
+    expect(await findTask("9")).toBeDefined();
+    expect((await findTask("9"))?.status).toBe("assigned");
   });
 
   it("does NOT remove a complete task (reconcile never deletes)", async () => {
     await Task.upsert("9", 9, "owner/repo", "T", "b", []);
-    const t = await Task.get("9");
+    const t = await findTask("9");
     await t!.complete();
     await foremanWss.reconcile();
-    expect(await Task.get("9")).toBeDefined();
-    expect((await Task.get("9"))?.status).toBe("complete");
+    expect(await findTask("9")).toBeDefined();
+    expect((await findTask("9"))?.status).toBe("complete");
   });
 });
 
@@ -90,7 +90,7 @@ describe("issues/closed — task lifecycle", () => {
     taskManager.trackIssue(142);
     taskManager.markBlockersLoaded(142);
     await Task.upsert("142", 142, "owner/repo", "T", "b", []);
-    const t = await Task.get("142");
+    const t = await findTask("142");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
 
@@ -100,14 +100,14 @@ describe("issues/closed — task lifecycle", () => {
       repository: { full_name: "owner/repo" },
     });
 
-    expect((await Task.get("142"))?.status).toBe("closed");
+    expect((await findTask("142"))?.status).toBe("closed");
   });
 
   it("leaves a complete task complete when its issue is closed again", async () => {
     taskManager.trackIssue(143);
     taskManager.markBlockersLoaded(143);
     await Task.upsert("143", 143, "owner/repo", "T", "b", []);
-    const t = await Task.get("143");
+    const t = await findTask("143");
     await t!.complete();
 
     await foremanWss.webhookController.handleEvent("evt-1", "issues", {
@@ -116,7 +116,7 @@ describe("issues/closed — task lifecycle", () => {
       repository: { full_name: "owner/repo" },
     });
 
-    expect((await Task.get("143"))?.status).toBe("complete");
+    expect((await findTask("143"))?.status).toBe("complete");
   });
 
   it("deletes a pending task when its issue is closed and no worker is assigned", async () => {
@@ -130,14 +130,14 @@ describe("issues/closed — task lifecycle", () => {
       repository: { full_name: "owner/repo" },
     });
 
-    expect(await Task.get("144")).toBeNull();
+    expect(await findTask("144")).toBeNull();
   });
 
   it("marks an assigned task closed when its issue is closed (preserved for worker)", async () => {
     taskManager.trackIssue(145);
     taskManager.markBlockersLoaded(145);
     await Task.upsert("145", 145, "owner/repo", "T", "b", []);
-    const t = await Task.get("145");
+    const t = await findTask("145");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("worker-1", fakeWs, fakeRepo()));
 
@@ -147,7 +147,7 @@ describe("issues/closed — task lifecycle", () => {
       repository: { full_name: "owner/repo" },
     });
 
-    expect((await Task.get("145"))?.status).toBe("closed");
+    expect((await findTask("145"))?.status).toBe("closed");
   });
 
   it("calls task.close for a pending task when its issue is closed", async () => {
@@ -193,6 +193,6 @@ describe("startDepsLoad() error handling", () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
 
     expect(taskManager.isBlockersLoaded(42)).toBe(false);
-    expect((await Task.get("42"))?.status).toBe("pending");
+    expect((await findTask("42"))?.status).toBe("pending");
   });
 });

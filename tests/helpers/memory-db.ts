@@ -175,7 +175,8 @@ export function createMemoryTaskDb(): SupabaseClient<Database> {
           const conflictCol = opts?.onConflict;
           let row: Row;
           if (conflictCol !== undefined) {
-            const idx = table.findIndex(r => r[conflictCol] === rowData[conflictCol]);
+            const conflictCols = conflictCol.split(",").map(c => c.trim());
+            const idx = table.findIndex(r => conflictCols.every(c => r[c] === rowData[c]));
             if (idx >= 0) {
               const existing = table[idx];
               // Merge new data onto existing; always preserve the original created_at.

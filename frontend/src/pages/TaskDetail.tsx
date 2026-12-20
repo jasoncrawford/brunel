@@ -8,7 +8,9 @@ import { shortWorkerId } from "../../../shared/utils.ts";
 const PAGE_SIZE = 50;
 
 export default function TaskDetail() {
-  const { id } = useParams<{ id: string }>();
+  const { owner, repo: repoName, id } = useParams<{ owner: string; repo: string; id: string }>();
+  const repo = `${owner}/${repoName}`;
+  const apiBase = `/api/repos/${repo}/tasks/${id}`;
   usePageTitle(`Task #${id} \u2013 Brunel`);
   const [events, setEvents] = useState<LogEntry[]>([]);
   const [task, setTask] = useState<Task | null>(null);
@@ -20,8 +22,8 @@ export default function TaskDetail() {
     setLoading(true);
     try {
       const url = before
-        ? `/api/tasks/${id}/events?before=${encodeURIComponent(before)}`
-        : `/api/tasks/${id}/events`;
+        ? `${apiBase}/events?before=${encodeURIComponent(before)}`
+        : `${apiBase}/events`;
       const data = await fetch(url).then((r) => r.json() as Promise<LogEntry[]>);
       setEvents((prev) => {
         const seen = new Set(prev.map((e) => `${e.kind}-${e.id}`));
@@ -34,14 +36,14 @@ export default function TaskDetail() {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [apiBase]);
 
   useEffect(() => {
-    fetch(`/api/tasks/${id}`)
+    fetch(apiBase)
       .then((r) => r.json() as Promise<Task>)
       .then(setTask)
       .catch(console.error);
-  }, [id]);
+  }, [apiBase]);
 
   useEffect(() => {
     fetchPage();
@@ -49,12 +51,12 @@ export default function TaskDetail() {
 
   const handleMessage = useCallback((msg: AdminMessage) => {
     if (msg.type === "snapshot") {
-      const found = msg.tasks.find((t) => t.taskId === id);
+      const found = msg.tasks.find((t) => t.taskId === id && t.repo === repo);
       if (found) setTask(found);
-    } else if (msg.type === "log_event" && msg.entry.taskId === id) {
+    } else if (msg.type === "log_event" && msg.entry.taskId === id && msg.entry.repo === repo) {
       setEvents((prev) => [msg.entry, ...prev]);
     }
-  }, [id]);
+  }, [id, repo]);
 
   useAdminWs(handleMessage);
 
@@ -82,7 +84,7 @@ export default function TaskDetail() {
 
       {task?.repo && (
         <p style={{ fontFamily: "monospace", fontSize: "0.9em", color: "var(--muted-strong)" }}>
-          Repo: {task.repo}
+          Repo: <Link to={`/repos/${task.repo}`}>{task.repo}</Link>
         </p>
       )}
 

@@ -25,7 +25,7 @@ import { Task } from "../src/foreman/models/task.js";
 import { initDb } from "../src/foreman/clients/db-client.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { createTestSupabase } from "./helpers/db.js";
-import { createTestTaskManager } from "./helpers/task.js";
+import { createTestTaskManager, findTask } from "./helpers/task.js";
 
 // ── One-time setup ────────────────────────────────────────────────────────────
 
@@ -88,7 +88,7 @@ async function pollUntil<T>(
 
 /** Fetch the latest DB row for a task with derived status. */
 async function getDbTask(taskId: string) {
-  return Task.get(taskId);
+  return findTask(taskId);
 }
 
 // ── Webhook payload factories ─────────────────────────────────────────────────
@@ -333,7 +333,7 @@ describe("pipeline: happy path and queued-then-assigned", () => {
     });
 
     // 7. Store reflects complete status
-    expect((await Task.get("42"))?.status).toBe("complete");
+    expect((await findTask("42"))?.status).toBe("complete");
   });
 
   it("webhook with no worker → task pending in DB → worker connects → task assigned", async () => {

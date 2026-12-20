@@ -131,7 +131,7 @@ export class TaskManager extends EventEmitter {
   async getTaskForBranch(branch: string): Promise<Task | null> {
     const taskId = this.branchToTaskId.get(branch);
     if (taskId) {
-      return Task.get(taskId);
+      return Task.getByRepoTaskId(this.repo.id, taskId);
     }
     return null;
   }
@@ -172,7 +172,7 @@ export class TaskManager extends EventEmitter {
     return new Promise((resolve) => {
       this.assignLock = this.assignLock.then(async () => {
         try {
-          let task = await Task.get(taskId);
+          let task = await Task.getByRepoTaskId(this.repo.id, taskId);
           if (!task) {
             const imported = await this.importIssueForClaim(taskId, confirmImport);
             if (!imported) {
@@ -188,10 +188,6 @@ export class TaskManager extends EventEmitter {
               return;
             }
             task = imported.task;
-          }
-          if (task.repoId !== this.repo.id) {
-            resolve({ ok: false, error: `Task ${taskId} belongs to a different repo` });
-            return;
           }
           if (task.workerId && task.workerId !== worker.workerId) {
             const assignedWorker = Worker.fromRegistry(task.workerId);

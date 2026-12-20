@@ -109,6 +109,19 @@ export async function seedWorker(
   });
 }
 
+/**
+ * Test convenience: finds a task by taskId alone, for tests where taskIds are unique
+ * across repos. Throws if more than one repo has a task with this id. Production code
+ * must always scope task lookups by repo (Repo#getTask / Task.getByRepoTaskId).
+ */
+export async function findTask(taskId: string): Promise<Task | null> {
+  const { data, error } = await db.from("tasks").select("repo_id").eq("task_id", taskId);
+  if (error) throw error;
+  const rows = (data ?? []) as Array<{ repo_id: number }>;
+  if (rows.length > 1) throw new Error(`findTask: taskId ${taskId} exists in ${rows.length} repos — use Task.getByRepoTaskId`);
+  return rows.length ? Task.getByRepoTaskId(rows[0].repo_id, taskId) : null;
+}
+
 export async function seedTask(
   fields: Partial<DbRow> & { task_id: string; issue_number: number },
 ): Promise<Task> {
@@ -129,9 +142,9 @@ export async function seedTask(
     output_tokens: null,
     cost_usd: null,
     ...fields,
-  } as any, { onConflict: "task_id" }).select().maybeSingle();
+  } as any, { onConflict: "repo_id,task_id" }).select().maybeSingle();
   Task.events.emit("changed");
-  const task = await Task.get(fields.task_id);
+  const task = await Task.getByRepoTaskId(fields.repo_id ?? 0, fields.task_id);
   if (!task) throw new Error(`seedTask: failed to find task ${fields.task_id} after insert`);
   return task;
 }

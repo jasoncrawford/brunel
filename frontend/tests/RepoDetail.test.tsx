@@ -122,6 +122,26 @@ describe("RepoDetail", () => {
     });
   });
 
+  it("links tasks, workers' current tasks, and log entries to repo-scoped task URLs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn()
+        .mockResolvedValueOnce({ json: () => Promise.resolve(mockRepo) })
+        .mockResolvedValueOnce({ json: () => Promise.resolve([entry1]) })
+    );
+    renderRepoDetail();
+
+    act(() => {
+      capturedHandler!({ type: "snapshot", repos: [mockRepo], tasks: [mockTask], workers: [mockWorker] });
+    });
+
+    await waitFor(() => expect(screen.getByRole("link", { name: "#42" })).toHaveAttribute("href", "/repos/user/my-repo/tasks/99"));
+    for (const link of screen.getAllByRole("link", { name: "#99" })) {
+      expect(link).toHaveAttribute("href", "/repos/user/my-repo/tasks/99");
+    }
+    expect(screen.getAllByRole("link", { name: "#99" }).length).toBe(2);
+  });
+
   it("prepends matching log_event from same repo", async () => {
     vi.stubGlobal(
       "fetch",

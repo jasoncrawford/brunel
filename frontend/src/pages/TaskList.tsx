@@ -4,6 +4,8 @@ import { useAdminWs } from "../hooks/useAdminWs.ts";
 import { usePageTitle } from "../hooks/usePageTitle.ts";
 import type { AdminMessage, Task, TaskStatus } from "../types.ts";
 import { shortWorkerId } from "../../../shared/utils.ts";
+import TaskLink from "../TaskLink.tsx";
+import { taskKey } from "../paths.ts";
 
 export default function TaskList() {
   usePageTitle("Tasks \u2013 Brunel");
@@ -23,9 +25,9 @@ export default function TaskList() {
 
   const handleMessage = useCallback((msg: AdminMessage) => {
     if (msg.type === "snapshot") {
-      const statusMap = new Map(msg.tasks.map((t) => [t.taskId, t.status]));
+      const statusMap = new Map(msg.tasks.map((t) => [taskKey(t.repo, t.taskId), t.status]));
       setTasks((prev) => prev.map((row) => {
-        const newStatus = statusMap.get(row.taskId);
+        const newStatus = statusMap.get(taskKey(row.repo, row.taskId));
         return newStatus && newStatus !== row.status ? { ...row, status: newStatus } : row;
       }));
     }
@@ -79,8 +81,8 @@ export default function TaskList() {
           </thead>
           <tbody>
             {tasks.map((t) => (
-              <tr key={t.taskId}>
-                <td style={td}><Link to={`/tasks/${t.taskId}`}>#{t.issueNumber}</Link></td>
+              <tr key={taskKey(t.repo, t.taskId)}>
+                <td style={td}><TaskLink repo={t.repo} taskId={t.taskId}>#{t.issueNumber}</TaskLink></td>
                 <td style={td}>{t.repo ?? "—"}</td>
                 <td style={td}>{t.title}</td>
                 <td style={td}>{t.status}</td>

@@ -5,7 +5,7 @@
  * - POST /webhook: GitHub webhook ingestion
  * - GET /: health check
  * - GET /api/log: log query
- * - GET /api/tasks/:id/events: task events query
+ * - GET /api/repos/:owner/:repo/tasks/:id[/events]: repo-scoped task + events query
  * - GET /api/workers/:id/messages: worker messages query
  * - 404 fallback when no static dist/ exists
  */
@@ -202,17 +202,20 @@ describe("GET /api/log", () => {
   });
 });
 
-describe("GET /api/tasks/:id", () => {
+describe("GET /api/repos/:owner/:repo/tasks/:id", () => {
+  afterEach(() => resetDb());
+
   it("returns 404 when task does not exist", async () => {
     resetDb();
-    const { server: s } = makeTestServer();
-    const p = await startServer(s);
-    try {
-      const res = await request(p, "GET", "/api/tasks/nonexistent");
-      expect(res.status).toBe(404);
-    } finally {
-      await stopServer(s);
-    }
+    await createTestTaskManager();
+    const res = await request(port, "GET", "/api/repos/test/repo/tasks/nonexistent");
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 404 when repo does not exist", async () => {
+    resetDb();
+    const res = await request(port, "GET", "/api/repos/no/such-repo/tasks/1");
+    expect(res.status).toBe(404);
   });
 
   it("returns 200 with task data including stats for a completed task", async () => {
@@ -222,48 +225,75 @@ describe("GET /api/tasks/:id", () => {
     const t = await Task.upsert("http-t1", 9901, "test/repo", "Fix bug", "body", []);
     await t.complete({ inputTokens: 1000, outputTokens: 500, costUsd: 0.05 });
 
-    const { server: s } = makeTestServer();
-    const p = await startServer(s);
-    try {
-      const res = await request(p, "GET", "/api/tasks/http-t1");
-      expect(res.status).toBe(200);
-      const body = JSON.parse(res.body);
-      expect(body).toMatchObject({
-        taskId: "http-t1",
-        status: "complete",
-        inputTokens: 1000,
-        outputTokens: 500,
-        costUsd: 0.05,
-      });
-    } finally {
-      vi.restoreAllMocks();
-      await stopServer(s);
-    }
+    const res = await request(port, "GET", "/api/repos/test/repo/tasks/http-t1");
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body);
+    expect(body).toMatchObject({
+      taskId: "http-t1",
+      repo: "test/repo",
+      status: "complete",
+      inputTokens: 1000,
+      outputTokens: 500,
+      costUsd: 0.05,
+    });
+  });
+
+  it("returns the task from the requested repo when two repos share a task id (issue #1320)", async () => {
+    resetDb();
+    await createTestTaskManager("owner/repo-a");
+    await createTestTaskManager("owner/repo-b");
+    await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", []);
+    await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", []);
+
+    const resA = await request(port, "GET", "/api/repos/owner/repo-a/tasks/38");
+    const resB = await request(port, "GET", "/api/repos/owner/repo-b/tasks/38");
+    expect(JSON.parse(resA.body)).toMatchObject({ title: "Task A", repo: "owner/repo-a" });
+    expect(JSON.parse(resB.body)).toMatchObject({ title: "Task B", repo: "owner/repo-b" });
+  });
+
+  it("no longer serves the unscoped /api/tasks/:id route", async () => {
+    resetDb();
+    const res = await request(port, "GET", "/api/tasks/42");
+    expect(res.status).toBe(404);
   });
 });
 
-describe("GET /api/tasks/:id/events", () => {
+describe("GET /api/repos/:owner/:repo/tasks/:id/events", () => {
+  let task: Task;
+  afterEach(() => resetDb());
+  beforeEach(async () => {
+    resetDb();
+    await createTestTaskManager();
+    task = await Task.upsert("42", 42, "test/repo", "Task", "body", []);
+  });
+
+  it("returns 404 when the task does not exist in that repo", async () => {
+    await createTestTaskManager("other/repo");
+    const res = await request(port, "GET", "/api/repos/other/repo/tasks/42/events");
+    expect(res.status).toBe(404);
+  });
+
   it("returns 200 with an empty JSON array when queryActivityLog returns empty", async () => {
-    const res = await request(port, "GET", "/api/tasks/42/events");
+    const res = await request(port, "GET", "/api/repos/test/repo/tasks/42/events");
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)).toEqual([]);
   });
 
-  it("returns task events from queryActivityLog with limit 50", async () => {
+  it("returns task events from queryActivityLog with limit 50, scoped to the task's repo", async () => {
     const entries = [{ id: 1, taskId: "42" }];
     vi.mocked(queryActivityLog).mockResolvedValue(entries as never);
-    const res = await request(port, "GET", "/api/tasks/42/events");
+    const res = await request(port, "GET", "/api/repos/test/repo/tasks/42/events");
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)).toEqual(entries);
-    expect(queryActivityLog).toHaveBeenCalledWith({ taskId: "42", limit: 50 });
+    expect(queryActivityLog).toHaveBeenCalledWith({ task: expect.objectContaining({ taskId: "42", repoId: task.repoId }), limit: 50 });
   });
 
   it("passes before cursor to queryActivityLog for task events when provided", async () => {
     const before = "2024-06-01T12:00:00.000Z";
     vi.mocked(queryActivityLog).mockResolvedValue([]);
-    const res = await request(port, "GET", `/api/tasks/42/events?before=${encodeURIComponent(before)}`);
+    const res = await request(port, "GET", `/api/repos/test/repo/tasks/42/events?before=${encodeURIComponent(before)}`);
     expect(res.status).toBe(200);
-    expect(queryActivityLog).toHaveBeenCalledWith({ taskId: "42", limit: 50, before });
+    expect(queryActivityLog).toHaveBeenCalledWith({ task: expect.objectContaining({ taskId: "42" }), limit: 50, before });
   });
 });
 

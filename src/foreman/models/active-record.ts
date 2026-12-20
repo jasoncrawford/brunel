@@ -39,6 +39,15 @@ export abstract class ActiveRecord {
     return (this as any)[key];
   }
 
+  /**
+   * Narrows a query to this record's row. Defaults to matching the primary key column;
+   * override in subclasses with a composite key (e.g. Task is keyed by repo_id + task_id).
+   */
+  protected matchSelf(query: any): any {
+    const cls = this.constructor as typeof ActiveRecord;
+    return query.eq(cls.primaryKey, this.getPrimaryKeyValue());
+  }
+
   /** Base query builder — `db.from(tableName).select("*")`. */
   protected static select(): any {
     return (db.from as any)(this.tableName).select("*");
@@ -104,9 +113,7 @@ export abstract class ActiveRecord {
    */
   protected async update(changes: Record<string, unknown>): Promise<this> {
     const cls = this.constructor as typeof ActiveRecord;
-    const { data, error } = await (db.from as any)(cls.tableName)
-      .update(changes)
-      .eq(cls.primaryKey, this.getPrimaryKeyValue())
+    const { data, error } = await this.matchSelf((db.from as any)(cls.tableName).update(changes))
       .select()
       .single();
     if (error) throw error;
@@ -117,9 +124,7 @@ export abstract class ActiveRecord {
   /** Delete this record. Emits "changed" on the subclass's event emitter. Throws on error. */
   async delete(): Promise<void> {
     const cls = this.constructor as typeof ActiveRecord;
-    const { error } = await (db.from as any)(cls.tableName)
-      .delete()
-      .eq(cls.primaryKey, this.getPrimaryKeyValue());
+    const { error } = await this.matchSelf((db.from as any)(cls.tableName).delete());
     if (error) throw error;
     cls.events.emit("changed");
   }

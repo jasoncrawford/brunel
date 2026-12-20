@@ -167,6 +167,7 @@ export class Worker extends ActiveRecord {
             rows.map((row) =>
               (db.from as any)("tasks")
                 .select("task_id, worker_id, completed_at, issue_closed_at, pr_merged_at")
+                .eq("repo_id", row.repo_id)
                 .eq("task_id", row.current_task_id)
                 .maybeSingle(),
             ),
@@ -272,7 +273,7 @@ export class Worker extends ActiveRecord {
   async becomeReady(): Promise<void> {
     const taskId = this.currentTaskId;
     if (taskId) {
-      const task = await Task.get(taskId);
+      const task = await Task.getByRepoTaskId(this.repoId, taskId);
       if (task) await task.revert();
     }
     this.release();

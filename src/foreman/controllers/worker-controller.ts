@@ -87,7 +87,7 @@ export class WorkerController {
   private async replayMissedEvents(worker: Worker, task: Task, lastSeenEventSeqId: number): Promise<void> {
     let missed: import("../models/webhook-event.js").WebhookEvent[];
     try {
-      missed = await WebhookEvent.queryMissedFor(task.taskId, lastSeenEventSeqId);
+      missed = await WebhookEvent.queryMissedFor(task, lastSeenEventSeqId);
     } catch (err) {
       this._workerLog(worker.workerId, `ERROR querying missed events for #${task.issueNumber}: ${fmtError(err)}`);
       return;
@@ -197,7 +197,8 @@ export class WorkerController {
 
   async handleTaskComplete(workerId: string, _ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "task_complete" }>): Promise<void> {
     this._workerLog(workerId, `task_complete #${msg.taskId} (nextState=${msg.nextState ?? "ready"})`);
-    const task = await Task.get(msg.taskId);
+    const worker = Worker.fromRegistry(workerId);
+    const task = worker ? await Task.getByRepoTaskId(worker.repo.id, msg.taskId) : null;
     if (task && task.workerId !== workerId) {
       this._workerLog(workerId, `task_complete #${msg.taskId} ignored — owned by ${task.workerId ?? "nobody"}`);
       return;
@@ -210,7 +211,6 @@ export class WorkerController {
         return; // don't release — keeps task assigned so the failure is visible
       }
     }
-    const worker = Worker.fromRegistry(workerId);
     if (msg.nextState === "reserved") {
       worker?.releaseReserved();
     } else {
@@ -220,8 +220,9 @@ export class WorkerController {
 
   async handleWorkerGoodbye(workerId: string, _ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "worker_goodbye" }>): Promise<void> {
     this._workerLog(workerId, `worker_goodbye (task=${msg.taskId ?? "none"}, complete=${msg.task_complete ?? false})`);
-    if (msg.taskId) {
-      const task = await Task.get(msg.taskId);
+    const worker = Worker.fromRegistry(workerId);
+    if (msg.taskId && worker) {
+      const task = await Task.getByRepoTaskId(worker.repo.id, msg.taskId);
       if (task) {
         if (msg.task_complete) {
           this._workerLog(workerId, `completing task #${task.issueNumber} via worker_goodbye`);
@@ -236,24 +237,24 @@ export class WorkerController {
         }
       }
     }
-    Worker.fromRegistry(workerId)?.remove();
+    worker?.remove();
   }
 
   /**
    * Handles the "assigned" branch of a worker_hello — the worker is reconnecting
-   * and claims to be mid-task. Decides among seven cases:
+   * and claims to be mid-task. The taskId is looked up in the worker's own repo
+   * (task IDs are only unique within a repo). Decides among six cases:
    *
-   * 1. Unknown task (numeric taskId) → create placeholder, reclaim
+   * 1. Unknown task (numeric taskId) → create placeholder in the worker's repo, reclaim
    * 2. Unknown task (non-numeric taskId) → cancel
-   * 3. Task belongs to a different repo → cancel
-   * 4. Complete task, same worker → reclaim for finalization
-   * 5. Complete task, different worker → cancel
-   * 6. Live task, different worker → cancel
-   * 7. Otherwise (live task, same or no worker) → reclaim
+   * 3. Complete task, same worker → reclaim for finalization
+   * 4. Complete task, different worker → cancel
+   * 5. Live task, different worker → cancel
+   * 6. Otherwise (live task, same or no worker) → reclaim
    */
   async handleAssignedHello(workerId: string, claimedTaskId: string, ws: WebSocket, repo: Repo, lastSeenEventSeqId?: number, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
     try {
-      const existing = await Task.get(claimedTaskId);
+      const existing = await Task.getByRepoTaskId(repo.id, claimedTaskId);
       const worker = Worker.register(workerId, ws, repo, versionInfo);
 
       if (!existing) {
@@ -261,16 +262,13 @@ export class WorkerController {
         const issueNumber = parseInt(claimedTaskId, 10);
         let placeholderTask: Task | null = null;
         if (!isNaN(issueNumber)) {
-          placeholderTask = await Task.upsert(claimedTaskId, issueNumber, "", "", "", []);
+          placeholderTask = await Task.upsert(claimedTaskId, issueNumber, repo.fullName, "", "", []);
         }
         if (placeholderTask) {
           await this.reclaimWorker(worker, placeholderTask, lastSeenEventSeqId);
         } else {
           this.cancelWorker(worker, null);
         }
-      } else if (existing.repoId !== repo.id) {
-        this._workerLog(workerId, `hello busy task=#${claimedTaskId} — task belongs to repo ${existing.repo}, worker is from ${repo.fullName}`);
-        this.cancelWorker(worker, existing);
       } else if (existing.status === "complete") {
         if (existing.workerId && existing.workerId !== workerId) {
           this._workerLog(workerId, `hello busy task=#${claimedTaskId} — task complete but owned by another worker, cancelling`);

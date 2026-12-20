@@ -11,7 +11,7 @@ import { Task } from "../src/foreman/models/task.js";
 import { WebhookEvent } from "../src/foreman/models/webhook-event.js";
 import { Installation } from "../src/foreman/models/installation.js";
 import { Repo } from "../src/foreman/models/repo.js";
-import { fakeRepo, resetDb, createTestTaskManager, seedRepoWithInstallation } from "./helpers/task.js";
+import { fakeRepo, resetDb, createTestTaskManager, seedRepoWithInstallation, findTask } from "./helpers/task.js";
 import { loadDefaultConfig, getConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
@@ -154,7 +154,7 @@ describe("foreman WebSocket protocol", () => {
     assert(msg.type === "task_assigned");
     expect(msg.issue.number).toBe(1);
     expect(msg.taskId).toBe("1");
-    expect((await Task.get("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
   });
 
@@ -194,7 +194,7 @@ describe("foreman WebSocket protocol", () => {
     const busyCount = [w1Status, w2Status].filter((s) => s === "assigned").length;
     expect(busyCount).toBe(1);
 
-    const task = await Task.get("42");
+    const task = await findTask("42");
     expect(task?.status).toBe("assigned");
     expect(task?.workerId).toBeTruthy();
   });
@@ -217,7 +217,7 @@ describe("foreman WebSocket protocol", () => {
     const busyCount = [w1Status, w2Status].filter((s) => s === "assigned").length;
     expect(busyCount).toBe(1);
 
-    const task = await Task.get("99");
+    const task = await findTask("99");
     expect(task?.status).toBe("assigned");
     expect(task?.workerId).toBeTruthy();
   });
@@ -240,7 +240,7 @@ describe("foreman WebSocket protocol", () => {
     assert(msg.type === "task_assigned");
     expect(msg.issue.number).toBe(1001);
 
-    expect((await Task.get("1002"))?.status).toBe("complete");
+    expect((await findTask("1002"))?.status).toBe("complete");
   });
 
   it("task_complete with no further tasks sends no message", async () => {
@@ -267,7 +267,7 @@ describe("foreman WebSocket protocol", () => {
     send(ws, { type: "task_complete", workerId: "w1", taskId: "3001", stats: { inputTokens: 1000, outputTokens: 500, costUsd: 0.05 } });
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
 
-    const task = await Task.get("3001");
+    const task = await findTask("3001");
     expect(task?.inputTokens).toBe(1000);
     expect(task?.outputTokens).toBe(500);
     expect(task?.costUsd).toBe(0.05);
@@ -294,7 +294,7 @@ describe("foreman WebSocket protocol", () => {
     expect(raceResult).toBe("timeout"); // no task_assigned (would reset in-progress session)
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.currentTaskId).toBe("1");
-    expect((await Task.get("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.status).toBe("assigned");
   });
 
   it("routeEvent sends event_notification to assigned worker", async () => {
@@ -314,7 +314,7 @@ describe("foreman WebSocket protocol", () => {
   it("drops event silently when no worker is assigned — worker reads state fresh on assignment", async () => {
     await makeTask(taskManager, 1);
     await foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, repository: { full_name: "owner/repo" } });
-    const t = await Task.get("1");
+    const t = await findTask("1");
     expect(t?.workerId).toBeNull();
     expect(t?.status).toBe("pending");
   });
@@ -371,12 +371,12 @@ describe("foreman WebSocket protocol", () => {
     await nextMsg(ws); // task_assigned
     send(ws, { type: "task_complete", workerId: "w1", taskId: "1" });
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
-    expect((await Task.get("1"))?.status).toBe("complete");
+    expect((await findTask("1"))?.status).toBe("complete");
   });
 
   it("worker reconnects as busy with its own completed taskId is allowed to reclaim (finalization)", async () => {
     await makeTask(taskManager, 1);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     const w1 = Worker.register("w1", fakeWs, fakeRepo());
     await t!.assign(w1);
@@ -487,7 +487,7 @@ describe("hello_ack handshake", () => {
 
   it("allows worker to reclaim task even if complete (issue closed, same worker)", async () => {
     await makeTask(taskManager, 1);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.complete();
@@ -503,7 +503,7 @@ describe("hello_ack handshake", () => {
 
   it("cancels worker when task is assigned to a different worker", async () => {
     await makeTask(taskManager, 1);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.assign(Worker.register("w2", fakeWs, fakeRepo()));
@@ -518,7 +518,7 @@ describe("hello_ack handshake", () => {
 
   it("replays missed events from DB after hello_ack on reclaim (when lastSeenEventSeqId provided)", async () => {
     await makeTask(taskManager, 1);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs2 = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     { const w = Worker.register("w1", fakeWs2, fakeRepo()); await t!.assign(w); w.assign(t!); w.markDisconnected(); }
     vi.spyOn(WebhookEvent, "queryMissedFor").mockResolvedValue([
@@ -549,8 +549,8 @@ describe("hello_ack handshake", () => {
     send(wsB, { type: "task_complete", workerId: "worker-b", taskId: "1" });
     await new Promise((r) => setTimeout(r, 20));
 
-    expect((await Task.get("1"))?.status).toBe("assigned");
-    expect((await Task.get("1"))?.workerId).toBe("worker-a");
+    expect((await findTask("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.workerId).toBe("worker-a");
   });
 });
 
@@ -836,7 +836,7 @@ describe("disconnected worker state", () => {
     expect(entry).toBeDefined();
     expect(entry!.status).toBe("disconnected");
     expect(entry!.currentTaskId).toBe("1");
-    expect((await Task.get("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.status).toBe("assigned");
   });
 
   it("idle worker is removed from registry on close", async () => {
@@ -861,7 +861,7 @@ describe("disconnected worker state", () => {
 
     await foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
 
-    const t = await Task.get("1");
+    const t = await findTask("1");
     expect(t?.status).toBe("assigned");
   });
 
@@ -882,7 +882,7 @@ describe("disconnected worker state", () => {
     if (ack.type === "hello_ack") expect(ack.status).toBe("assigned");
 
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
-    expect((await Task.get("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.status).toBe("assigned");
     // missed events are replayed from DB via queryMissedFor on reconnect;
     // that path is covered by DB integration tests
   });
@@ -905,8 +905,8 @@ describe("disconnected worker state", () => {
     if (msg.type === "task_assigned") expect(msg.taskId).toBe("1");
 
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
-    expect((await Task.get("1"))?.status).toBe("assigned");
-    expect((await Task.get("1"))?.workerId).toBe("w1");
+    expect((await findTask("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.workerId).toBe("w1");
   });
 
   it("a different idle worker can pick up the reverted task when disconnected worker reconnects as idle", async () => {
@@ -930,7 +930,7 @@ describe("disconnected worker state", () => {
     await qA2.next(); // hello_ack
     const msg = await qA2.next();
     expect(msg.type).toBe("task_assigned");
-    expect((await Task.get("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.status).toBe("assigned");
   });
 });
 
@@ -945,7 +945,7 @@ describe("worker_goodbye", () => {
     await waitUntil(() => !Worker.fromRegistry("w1"));
 
     expect(Worker.fromRegistry("w1")).toBeUndefined();
-    expect((await Task.get("1"))?.status).toBe("pending");
+    expect((await findTask("1"))?.status).toBe("pending");
   });
 
   it("removes idle worker from registry when goodbye has no taskId", async () => {
@@ -980,8 +980,8 @@ describe("worker_goodbye", () => {
     if (msg.type === "task_assigned") expect(msg.taskId).toBe("1");
 
     expect(Worker.fromRegistry("worker-a")).toBeUndefined();
-    expect((await Task.get("1"))?.status).toBe("assigned");
-    expect((await Task.get("1"))?.workerId).toBe("worker-b");
+    expect((await findTask("1"))?.status).toBe("assigned");
+    expect((await findTask("1"))?.workerId).toBe("worker-b");
   });
 });
 
@@ -989,11 +989,11 @@ describe("worker_goodbye — revert persistence", () => {
   it("calls task.revert when goodbye carries a taskId", async () => {
     await makeTask(taskManager, 1);
     // Wait for the task to be created and get the spy-equipped task
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const spyRevert = vi.spyOn(t!, "revert");
 
-    // Also spy on Task.get to return our spy-equipped task
-    vi.spyOn(Task, "get").mockImplementation(async (id) => {
+    // Also spy on Task.getByRepoTaskId to return our spy-equipped task
+    vi.spyOn(Task, "getByRepoTaskId").mockImplementation(async (_repoId, id) => {
       if (id === "1") return t!;
       return null;
     });
@@ -1009,7 +1009,7 @@ describe("worker_goodbye — revert persistence", () => {
   });
 
   it("does not call task.revert when goodbye has no taskId", async () => {
-    const spyGet = vi.spyOn(Task, "get");
+    const spyGet = vi.spyOn(Task, "getByRepoTaskId");
 
     const ws = await connect();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
@@ -1018,7 +1018,7 @@ describe("worker_goodbye — revert persistence", () => {
     send(ws, { type: "worker_goodbye", workerId: "w1" });
     await waitUntil(() => Worker.fromRegistry("w1") === undefined);
 
-    // Task.get should not be called for goodbye without taskId
+    // Task.getByRepoTaskId should not be called for goodbye without taskId
     expect(spyGet).not.toHaveBeenCalled();
   });
 });
@@ -1034,7 +1034,7 @@ describe("worker_goodbye with task_complete: true", () => {
     await waitUntil(() => !Worker.fromRegistry("w1"));
 
     expect(Worker.fromRegistry("w1")).toBeUndefined();
-    expect((await Task.get("1"))?.status).toBe("complete");
+    expect((await findTask("1"))?.status).toBe("complete");
   });
 
   it("persists stats when task_complete: true with stats provided", async () => {
@@ -1046,7 +1046,7 @@ describe("worker_goodbye with task_complete: true", () => {
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1", task_complete: true, stats: { inputTokens: 100, outputTokens: 50, costUsd: 0.01 } });
     await waitUntil(() => !Worker.fromRegistry("w1"));
 
-    const task = await Task.get("1");
+    const task = await findTask("1");
     expect(task?.status).toBe("complete");
     expect(task?.inputTokens).toBe(100);
     expect(task?.outputTokens).toBe(50);
@@ -1076,9 +1076,9 @@ describe("worker_goodbye with task_complete: true", () => {
 
   it("calls task.complete when goodbye carries task_complete: true", async () => {
     await makeTask(taskManager, 1);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const spyComplete = vi.spyOn(t!, "complete");
-    vi.spyOn(Task, "get").mockImplementation(async (id) => {
+    vi.spyOn(Task, "getByRepoTaskId").mockImplementation(async (_repoId, id) => {
       if (id === "1") return t!;
       return null;
     });
@@ -1097,7 +1097,7 @@ describe("worker_goodbye with task_complete: true", () => {
 describe("issues/closed — close persistence", () => {
   it("calls task.close when an issue is closed while a worker is active", async () => {
     await Task.upsert("1", 1, "test/repo", "T", "b", []);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     const spyClose = vi.spyOn(t!, "close");
@@ -1116,7 +1116,7 @@ describe("issues/closed — close persistence", () => {
 describe("worker_hello — reclaim complete task for finalization work", () => {
   it("allows worker to reclaim complete task", async () => {
     await Task.upsert("1", 1, "owner/repo", "T", "b", []);
-    const t = await Task.get("1");
+    const t = await findTask("1");
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await t!.assign(Worker.register("w1", fakeWs, fakeRepo()));
     await t!.complete();

@@ -2,6 +2,7 @@ import type { Json } from "../../database.types.js";
 import type { DbRow } from "../clients/db-client.js";
 import * as Wire from "../../../shared/wire.js";
 import { ActiveRecord } from "./active-record.js";
+import type { Task } from "./task.js";
 import { log, fmtError } from "../../utils.js";
 import { trunc, fmtEvent, fmtEventDetails } from "../../../shared/formatters.js";
 
@@ -67,7 +68,7 @@ export class WebhookEvent extends ActiveRecord {
       branch: null,
       task_id: null,
       worker_id: null,
-      payload: payload as Json,
+      payload: payload as NonNullable<Json>,
       received_at: new Date().toISOString(),
     });
   }
@@ -122,9 +123,10 @@ export class WebhookEvent extends ActiveRecord {
   }
 
   /** Query events for a task that arrived after the given sequence id, ordered ascending. */
-  static async queryMissedFor(taskId: string, afterSeqId: number): Promise<WebhookEvent[]> {
+  static async queryMissedFor(task: Task, afterSeqId: number): Promise<WebhookEvent[]> {
     const { data } = await WebhookEvent.select()
-      .eq("task_id", taskId)
+      .eq("repo_id", task.repoId)
+      .eq("task_id", task.taskId)
       .gt("id", afterSeqId)
       .order("id", { ascending: true })
       .limit(500);
@@ -133,9 +135,10 @@ export class WebhookEvent extends ActiveRecord {
 
   // ── Queries ──────────────────────────────────────────────────────────────────
 
-  static async queryForTask(taskId: string, opts: { limit?: number; before?: string } = {}): Promise<WebhookEvent[]> {
+  static async queryForTask(task: Task, opts: { limit?: number; before?: string } = {}): Promise<WebhookEvent[]> {
     let query = WebhookEvent.select()
-      .eq("task_id", taskId)
+      .eq("repo_id", task.repoId)
+      .eq("task_id", task.taskId)
       .order("received_at", { ascending: false });
     if (opts.before) query = query.lt("received_at", opts.before);
     const { data } = await query.limit(opts.limit ?? 500);

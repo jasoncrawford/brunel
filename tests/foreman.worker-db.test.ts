@@ -149,7 +149,7 @@ describe("Worker DB persistence", () => {
   });
 
   it("allForDashboard includes disconnected workers with assigned tasks from DB", async () => {
-    await seedTask({ task_id: "db-w1-active", issue_number: 1001, worker_id: "w1" });
+    await seedTask({ task_id: "db-w1-active", issue_number: 1001, repo_id: 1, worker_id: "w1" });
     const repo = fakeRepo("owner/repo", 1, "new");
     const w = Worker.register("w1", fakeWs(), repo);
     const task = { taskId: "db-w1-active" } as any;
@@ -160,6 +160,19 @@ describe("Worker DB persistence", () => {
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).toContain("w1");
     expect(result.find((w) => w.workerId === "w1")?.currentTaskId).toBe("db-w1-active");
+  });
+
+  it("allForDashboard only matches the task in the worker's own repo (issue #1320)", async () => {
+    // Same taskId exists in another repo, assigned to w1 — but w1's own repo has no such task.
+    await seedTask({ task_id: "38", issue_number: 38, repo_id: 2, worker_id: "w1" });
+    const repo = fakeRepo("owner/repo", 1, "new");
+    const w = Worker.register("w1", fakeWs(), repo);
+    w.assign({ taskId: "38" } as any);
+    w.markDisconnected();
+    Worker._reset();
+    await new Promise((r) => setTimeout(r, 20));
+    const result = await Worker.allForDashboard();
+    expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
 
   it("allForDashboard does not include disconnected workers without tasks", async () => {

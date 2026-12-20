@@ -14,7 +14,7 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { Repo } from "../src/foreman/models/repo.js";
-import { resetDb, createTestTaskManager, seedTask, fakeRepo } from "./helpers/task.js";
+import { resetDb, createTestTaskManager, seedTask, fakeRepo, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { waitUntil } from "./helpers.js";
 
@@ -147,8 +147,8 @@ describe("Task.getByRepoPr cross-repo isolation", () => {
     await Task.upsert("t65a", 65, "owner/repo-a", "Task A", "body", []);
     await Task.upsert("t65b", 65, "owner/repo-b", "Task B", "body", []);
 
-    const ta = await Task.get("t65a");
-    const tb = await Task.get("t65b");
+    const ta = await findTask("t65a");
+    const tb = await findTask("t65b");
     await ta!.registerPr(77, null);
     await tb!.registerPr(77, null);
 
@@ -173,8 +173,8 @@ describe("Issue close/reopen isolation (TaskManager)", () => {
 
     await m1.closeIssue(70);
 
-    expect((await Task.get("t70a"))?.issueClosedAt).not.toBeNull();
-    expect((await Task.get("t70b"))?.issueClosedAt).toBeNull();
+    expect((await findTask("t70a"))?.issueClosedAt).not.toBeNull();
+    expect((await findTask("t70b"))?.issueClosedAt).toBeNull();
   });
 
   it("reopening issue in repo A does not affect repo B task", async () => {
@@ -185,17 +185,17 @@ describe("Issue close/reopen isolation (TaskManager)", () => {
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
     await Task.upsert("t71a", 71, "owner/repo-a", "Task A", "body", []);
     await Task.upsert("t71b", 71, "owner/repo-b", "Task B", "body", []);
-    const ta = await Task.get("t71a");
+    const ta = await findTask("t71a");
     await ta!.assign(Worker.register("wTmp", fakeWs, fakeRepo("owner/repo-a", m1.repo.id)));
 
     await m1.closeIssue(71);
-    expect((await Task.get("t71a"))?.issueClosedAt).not.toBeNull();
+    expect((await findTask("t71a"))?.issueClosedAt).not.toBeNull();
 
     await m1.reopenIssue(71);
-    expect((await Task.get("t71a"))?.issueClosedAt).toBeNull();
+    expect((await findTask("t71a"))?.issueClosedAt).toBeNull();
 
     // Repo B's task is unaffected throughout.
-    expect((await Task.get("t71b"))?.issueClosedAt).toBeNull();
+    expect((await findTask("t71b"))?.issueClosedAt).toBeNull();
   });
 });
 
@@ -326,8 +326,8 @@ describe("Webhook routing: issue-closed only affects the target repo", () => {
       repository: { full_name: "owner/repo-a" },
     });
 
-    expect((await Task.get("t60a"))?.issueClosedAt).not.toBeNull();
-    expect((await Task.get("t60b"))?.issueClosedAt).toBeNull();
+    expect((await findTask("t60a"))?.issueClosedAt).not.toBeNull();
+    expect((await findTask("t60b"))?.issueClosedAt).toBeNull();
   });
 });
 
@@ -372,7 +372,7 @@ describe("Full activation → assignment flow", () => {
     expect(assigned.issue.number).toBe(60); // repo-a's task
 
     // Repo-b's task must remain pending.
-    expect((await Task.get("t70b"))?.status).toBe("pending");
+    expect((await findTask("t70b"))?.status).toBe("pending");
   });
 });
 
@@ -414,8 +414,8 @@ describe("Multi-repo assignment isolation: two workers, two repos", () => {
     expect(msgB.issue.number).toBe(61);
 
     // Verify each task is assigned to the correct worker.
-    expect((await Task.get("t61a"))?.workerId).toBe("wA");
-    expect((await Task.get("t61b"))?.workerId).toBe("wB");
+    expect((await findTask("t61a"))?.workerId).toBe("wA");
+    expect((await findTask("t61b"))?.workerId).toBe("wB");
   });
 
   it("worker from repo-a does not receive tasks from repo-b", async () => {
@@ -438,7 +438,7 @@ describe("Multi-repo assignment isolation: two workers, two repos", () => {
     await waitUntil(() => Worker.fromRegistry("wA")?.status === "ready");
 
     // repo-b's task stays pending.
-    expect((await Task.get("t62b"))?.status).toBe("pending");
+    expect((await findTask("t62b"))?.status).toBe("pending");
     expect(Worker.fromRegistry("wA")?.status).toBe("ready");
   });
 });
@@ -469,6 +469,113 @@ describe("Negative: worker from repo-a cannot claim task from repo-b", () => {
     expect(ack.status).toBe("cancelled");
 
     // Task must not be assigned to the cross-repo worker.
-    expect((await Task.get("t63b"))?.workerId).toBeNull();
+    expect((await findTask("t63b"))?.workerId).toBeNull();
+  });
+});
+
+// ── Same task ID in two repos (GitHub issue #1320) ───────────────────────────
+// In production taskId === String(issueNumber), so two repos with the same
+// issue number share a taskId. Tasks must always be scoped by repo.
+
+describe("Same taskId in two repos (issue #1320)", () => {
+  it("Task.upsert keeps both repos' tasks distinct", async () => {
+    const m1 = await createTestTaskManager("owner/repo-a");
+    const m2 = await createTestTaskManager("owner/repo-b");
+
+    await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", []);
+    await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", []);
+
+    const a = await Task.getByRepoTaskId(m1.repo.id, "38");
+    const b = await Task.getByRepoTaskId(m2.repo.id, "38");
+    expect(a?.title).toBe("Task A");
+    expect(a?.repo).toBe("owner/repo-a");
+    expect(b?.title).toBe("Task B");
+    expect(b?.repo).toBe("owner/repo-b");
+  });
+
+  it("labeling an issue in repo-b does not steal repo-a's assigned task", async () => {
+    const m1 = await createTestTaskManager("owner/repo-a");
+    const m2 = await createTestTaskManager("owner/repo-b");
+
+    const a = await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", []);
+    await a.assign({ workerId: "wA" } as Worker);
+    await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", []);
+
+    const b = await Task.getByRepoTaskId(m2.repo.id, "38");
+    expect(b?.workerId).toBeNull();
+    expect(b?.status).toBe("pending");
+    expect((await Task.list({ repoId: m2.repo.id })).map((t) => t.title)).toEqual(["Task B"]);
+    expect((await Task.getByRepoTaskId(m1.repo.id, "38"))?.workerId).toBe("wA");
+  });
+
+  it("mutating one repo's task does not affect the other's", async () => {
+    const m1 = await createTestTaskManager("owner/repo-a");
+    const m2 = await createTestTaskManager("owner/repo-b");
+
+    const a = await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", []);
+    await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", []);
+    await a.close();
+
+    expect((await Task.getByRepoTaskId(m1.repo.id, "38"))?.status).toBe("closed");
+    expect((await Task.getByRepoTaskId(m2.repo.id, "38"))?.status).toBe("pending");
+  });
+
+  it("Task.get is not available (lookups must be repo-scoped)", async () => {
+    await expect(Task.get("38")).rejects.toThrow(/repo/);
+  });
+
+  it("claimTask in repo-b claims repo-b's task, not repo-a's", async () => {
+    const m1 = await createTestTaskManager("owner/repo-a");
+    const m2 = await createTestTaskManager("owner/repo-b");
+    await m2.repo.activate();
+
+    await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", ["brunel:ready"]);
+    await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", ["brunel:ready"]);
+
+    const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
+    const worker = Worker.register("wB", fakeWs, m2.repo);
+    const outcome = await m2.claimTask(worker, "38");
+
+    expect(outcome.ok).toBe(true);
+    expect((await Task.getByRepoTaskId(m2.repo.id, "38"))?.workerId).toBe("wB");
+    expect((await Task.getByRepoTaskId(m1.repo.id, "38"))?.workerId).toBeNull();
+  });
+
+  it("handleAssignedHello resolves the task in the worker's own repo", async () => {
+    const m1 = await createTestTaskManager("owner/repo-a");
+    const m2 = await createTestTaskManager("owner/repo-b");
+    await m2.repo.activate();
+
+    const a = await Task.upsert("38", 38, "owner/repo-a", "Task A", "body", ["brunel:ready"]);
+    await a.assign({ workerId: "wA" } as Worker);
+    const b = await Task.upsert("38", 38, "owner/repo-b", "Task B", "body", ["brunel:ready"]);
+    await b.assign({ workerId: "wB" } as Worker);
+
+    const foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
+    ({ wss } = foremanWss);
+    const sendMsg = vi.spyOn(foremanWss.workerController.messenger, "send").mockImplementation(() => false);
+
+    const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
+    await foremanWss.workerController.handleAssignedHello("wB", "38", fakeWs, m2.repo);
+
+    const ack = sendMsg.mock.calls.find(([, msg]) => (msg as { type: string }).type === "hello_ack")![1] as { status: string };
+    expect(ack.status).toBe("assigned");
+    expect((await Task.getByRepoTaskId(m1.repo.id, "38"))?.workerId).toBe("wA");
+  });
+
+  it("handleAssignedHello placeholder for an unknown task is created in the worker's repo", async () => {
+    const m2 = await createTestTaskManager("owner/repo-b");
+    await m2.repo.activate();
+
+    const foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
+    ({ wss } = foremanWss);
+    vi.spyOn(foremanWss.workerController.messenger, "send").mockImplementation(() => false);
+
+    const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
+    await foremanWss.workerController.handleAssignedHello("wB", "77", fakeWs, m2.repo);
+
+    const placeholder = await Task.getByRepoTaskId(m2.repo.id, "77");
+    expect(placeholder?.repo).toBe("owner/repo-b");
+    expect(placeholder?.workerId).toBe("wB");
   });
 });
