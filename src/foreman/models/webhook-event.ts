@@ -68,7 +68,7 @@ export class WebhookEvent extends ActiveRecord {
       branch: null,
       task_id: null,
       worker_id: null,
-      payload: payload as Json,
+      payload: payload as NonNullable<Json>,
       received_at: new Date().toISOString(),
     });
   }
