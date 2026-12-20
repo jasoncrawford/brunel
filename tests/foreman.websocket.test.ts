@@ -52,6 +52,21 @@ function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMessage> } 
   };
 }
 
+/**
+ * Send a `ready` worker_hello and consume both the hello_ack and the task_assigned
+ * that follows it. Returns the queue so callers can keep reading later messages.
+ */
+async function helloAndAwaitAssignment(
+  ws: WebSocket,
+  workerId = "w1",
+): Promise<{ next: () => Promise<Wire.ForemanMessage> }> {
+  const q = makeQueue(ws);
+  send(ws, { type: "worker_hello", repo: "owner/repo", workerId, status: "ready" });
+  expect((await q.next()).type).toBe("hello_ack");
+  expect((await q.next()).type).toBe("task_assigned");
+  return q;
+}
+
 function send(ws: WebSocket, msg: object) {
   ws.send(JSON.stringify(msg));
 }
@@ -246,11 +261,13 @@ describe("foreman WebSocket protocol", () => {
   it("task_complete with no further tasks sends no message", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    const q = await helloAndAwaitAssignment(ws);
     send(ws, { type: "task_complete", workerId: "w1", taskId: "1" });
+    // Wait for the foreman to process the completion before checking for stray messages.
+    await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
+    expect((await findTask("1"))?.status).toBe("complete");
     const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
+      q.next().then(() => "message" as const),
       new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
     ]);
     expect(raceResult).toBe("timeout");
@@ -300,10 +317,9 @@ describe("foreman WebSocket protocol", () => {
   it("routeEvent sends event_notification to assigned worker", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    const q = await helloAndAwaitAssignment(ws);
 
-    const reply = nextMsg(ws);
+    const reply = q.next();
     foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
     const msg = await reply;
     assert(msg.type === "event_notification");
@@ -367,8 +383,7 @@ describe("foreman WebSocket protocol", () => {
   it("task_complete releases worker to idle", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
     send(ws, { type: "task_complete", workerId: "w1", taskId: "1" });
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
     expect((await findTask("1"))?.status).toBe("complete");
@@ -826,8 +841,7 @@ describe("disconnected worker state", () => {
   it("worker with active task is marked disconnected (not removed) on close", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
 
     await closeClient(ws);
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "disconnected");
@@ -853,8 +867,7 @@ describe("disconnected worker state", () => {
   it("drops event (no queue) when assigned worker is disconnected — DB replay covers it on reconnect", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
 
     await closeClient(ws);
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "disconnected");
@@ -868,8 +881,7 @@ describe("disconnected worker state", () => {
   it("reconnecting worker (busy) from disconnected state reclaims the task", async () => {
     await makeTask(taskManager, 1);
     const ws1 = await connect();
-    send(ws1, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws1); // task_assigned
+    await helloAndAwaitAssignment(ws1);
 
     await closeClient(ws1);
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "disconnected");
@@ -938,8 +950,7 @@ describe("worker_goodbye", () => {
   it("removes worker from registry and reverts task to pending", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
 
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1" });
     await waitUntil(() => !Worker.fromRegistry("w1"));
@@ -1027,8 +1038,7 @@ describe("worker_goodbye with task_complete: true", () => {
   it("marks the task complete instead of reverting it to pending", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
 
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1", task_complete: true });
     await waitUntil(() => !Worker.fromRegistry("w1"));
@@ -1040,8 +1050,7 @@ describe("worker_goodbye with task_complete: true", () => {
   it("persists stats when task_complete: true with stats provided", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await nextMsg(ws); // task_assigned
+    await helloAndAwaitAssignment(ws);
 
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1", task_complete: true, stats: { inputTokens: 100, outputTokens: 50, costUsd: 0.01 } });
     await waitUntil(() => !Worker.fromRegistry("w1"));
