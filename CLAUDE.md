@@ -132,7 +132,7 @@ git tag vX.Y.Z && git push --tags
 Supabase (hosted Postgres). Migrations live in `supabase/migrations/`. After adding a migration, `src/database.types.ts` is regenerated automatically by CI (`.github/workflows/regen-db-types.yml`) and committed back to the PR branch. To regenerate locally:
 
 ```
-supabase gen types typescript --local > src/database.types.ts
+supabase gen types typescript > src/database.types.ts   # Supabase CLI v3: local stack by default
 ```
 
 Most tests run without Supabase. DB tests (`db.*.test.ts`, `pipeline.test.ts`) require `supabase start`.

@@ -28,7 +28,8 @@ jobs:
         run: supabase start
 
       - name: Regenerate database types
-        run: supabase gen types typescript --local > src/database.types.ts
+        # Supabase CLI v3 targets the local stack by default (--local is deprecated)
+        run: supabase gen types typescript > src/database.types.ts
 
       - name: Commit updated types if changed
         run: |
