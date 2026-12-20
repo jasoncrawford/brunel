@@ -15,9 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The CLI version comes from the `supabase` devDependency so Dependabot
+      # manages upgrades; reading the lockfile avoids needing `npm ci` here.
+      - id: supabase-version
+        run: echo "version=$(jq -r '.packages["node_modules/supabase"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
+
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
-          version: latest
+          version: ${{ steps.supabase-version.outputs.version }}
 
       # Supabase CLI v3: `db push` targets the local stack unless --remote is
       # passed. --remote=<ref> resolves the project via the Management API
