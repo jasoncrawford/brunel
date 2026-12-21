@@ -139,7 +139,7 @@ npx supabase gen types typescript > src/database.types.ts   # Supabase CLI v3: l
 
 Most tests run without Supabase. DB tests (`db.*.test.ts`, `pipeline.test.ts`) require `npx supabase start`.
 
-**Supabase CLI version** is pinned by the `supabase` devDependency. Workflows read the exact version from `package-lock.json` and pass it to `supabase/setup-cli`, so Dependabot upgrades the CLI the same way it upgrades other packages. Never use `version: latest` (`tests/workflows.supabase-cli.test.ts` enforces this). Run `npx supabase` locally to use the same version as CI.
+**Supabase CLI version** is pinned by the `supabase` devDependency. Workflows install it via the local composite action `.github/actions/setup-supabase-cli`, which reads the exact version from `package-lock.json` and passes it to `supabase/setup-cli`, so Dependabot upgrades the CLI the same way it upgrades other packages. Never use `version: latest` (`tests/workflows.supabase-cli.test.ts` enforces this). Run `npx supabase` locally to use the same version as CI.
 
 ## Type system
 

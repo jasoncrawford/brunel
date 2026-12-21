@@ -16,14 +16,7 @@ jobs:
         with:
           node-version: 22
 
-      # The CLI version comes from the `supabase` devDependency so Dependabot
-      # manages upgrades; reading the lockfile avoids needing `npm ci` here.
-      - id: supabase-version
-        run: echo "version=$(jq -r '.packages["node_modules/supabase"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
-
-      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
-        with:
-          version: ${{ steps.supabase-version.outputs.version }}
+      - uses: ./.github/actions/setup-supabase-cli
 
       - run: npm ci
 
