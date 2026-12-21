@@ -249,18 +249,21 @@ export class WorkerController {
   async handleWorkerGoodbye(workerId: string, _ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "worker_goodbye" }>): Promise<void> {
     this._workerLog(workerId, `worker_goodbye (task=${msg.taskId ?? "none"}, complete=${msg.task_complete ?? false})`);
     const worker = Worker.fromRegistry(workerId);
-    if (msg.taskId && worker) {
-      const task = await Task.getByRepoTaskId(worker.repo.id, msg.taskId);
+    // A goodbye without a taskId can still leave a task behind: the foreman may
+    // have assigned one that the worker hadn't received yet when it said goodbye.
+    const taskId = msg.taskId ?? worker?.currentTaskId;
+    if (taskId && worker) {
+      const task = await Task.getByRepoTaskId(worker.repo.id, taskId);
       if (task) {
-        if (msg.task_complete) {
+        if (msg.task_complete && msg.taskId) {
           this._workerLog(workerId, `completing task #${task.issueNumber} via worker_goodbye`);
           await task.complete(msg.stats).catch((err: unknown) =>
-            log(`ERROR Failed to complete task #${msg.taskId}: ${fmtError(err)}`)
+            log(`ERROR Failed to complete task #${taskId}: ${fmtError(err)}`)
           );
         } else {
           this._workerLog(workerId, `reverting task #${task.issueNumber} to pending (worker_goodbye)`);
           await task.revert().catch((err: unknown) =>
-            log(`ERROR Failed to revert task #${msg.taskId} to pending: ${fmtError(err)}`)
+            log(`ERROR Failed to revert task #${taskId} to pending: ${fmtError(err)}`)
           );
         }
       }
@@ -283,7 +286,8 @@ export class WorkerController {
   async handleAssignedHello(workerId: string, claimedTaskId: string, ws: WebSocket, repo: Repo, lastSeenEventSeqId?: number, connectionInfo?: ConnectionInfo): Promise<void> {
     try {
       const existing = await Task.getByRepoTaskId(repo.id, claimedTaskId);
-      const worker = Worker.register(workerId, ws, repo, connectionInfo);
+      const worker = this._register(workerId, ws, repo, connectionInfo);
+      if (!worker) return;
 
       if (!existing) {
         this._workerLog(workerId, `hello busy task=#${claimedTaskId} — unknown task, respecting busy status`);
@@ -323,7 +327,7 @@ export class WorkerController {
   /**
    * Shared registration logic for workers connecting fresh (no task).
    * Reverts any stale prior assignment, registers the worker.
-   * Returns the registered Worker, or null if an error was sent to ws.
+   * Returns the registered Worker, or null if an error was sent to ws or the socket has closed.
    */
   private async _registerFresh(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<Worker | null> {
     // DB error here is transient — recoverable: worker retries on reconnect.
@@ -340,6 +344,21 @@ export class WorkerController {
         this.messenger.sendError(ws, `Failed to revert prior task to pending: ${fmtError(err)}`, false, workerId, repo.id, priorTask.taskId);
         return null; // don't register — task stays assigned, worker retries on reconnect
       }
+    }
+    return this._register(workerId, ws, repo, connectionInfo);
+  }
+
+  /**
+   * Registers the worker on `ws`, unless the socket closed while the hello was
+   * being processed. The hello path awaits network calls before registering;
+   * if the connection dropped meanwhile, its close event has already fired and
+   * nothing would ever unregister the worker, leaving a dead worker in the
+   * registry that can be assigned tasks. Returns null in that case.
+   */
+  private _register(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Worker | null {
+    if (ws.readyState !== WebSocket.OPEN) {
+      this._workerLog(workerId, "socket closed during hello — not registering");
+      return null;
     }
     return Worker.register(workerId, ws, repo, connectionInfo);
   }
@@ -379,7 +398,8 @@ export class WorkerController {
       const task = await Task.getByWorker(workerId);
       if (task && task.status !== "complete") {
         this._workerLog(workerId, `revive: reclaiming active task #${task.issueNumber}`);
-        const worker = Worker.register(workerId, ws, repo, connectionInfo);
+        const worker = this._register(workerId, ws, repo, connectionInfo);
+        if (!worker) return;
         await this.reclaimWorker(worker, task);
         // reclaimWorker sends hello_ack { status: "assigned" }.
         // Also send task_assigned so the reviving worker learns its task details.

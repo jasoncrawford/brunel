@@ -66,8 +66,18 @@ export class ForemanWss {
       isAlive.set(ws, true);
       ws.on("pong", () => isAlive.set(ws, true));
 
+      // Handle this connection's messages and its close one at a time, in
+      // arrival order. Handlers await network/DB calls, so without this a
+      // worker_goodbye (or the close) could be processed while the preceding
+      // worker_hello is still in flight — before the worker is registered —
+      // and the hello would then register a worker that's already gone.
+      let queue: Promise<void> = Promise.resolve();
+      const enqueue = (fn: () => Promise<void>) => {
+        queue = queue.then(fn).catch((err: unknown) => log(`ERROR handling worker connection event: ${fmtError(err)}`));
+      };
+
       ws.on("message", (data) => {
-        void (async () => {
+        enqueue(() => (async () => {
           let msg: Wire.WorkerMessage;
           try { msg = JSON.parse(data.toString()); } catch { return; }
 
@@ -102,10 +112,10 @@ export class ForemanWss {
         })().catch(err => {
           log(`ERROR handling worker message: ${fmtError(err)}`);
           messenger.sendError(ws, `Internal error: ${fmtError(err)}`, false, workerId || null, Worker.fromRegistry(workerId)?.repo.id ?? null);
-        });
+        }));
       });
 
-      ws.on("close", (code, reason) => {
+      ws.on("close", (code, reason) => enqueue(async () => {
         if (workerId) {
           const currentWorker = Worker.fromRegistry(workerId);
           if (currentWorker && !currentWorker.isCurrentSocket(ws)) return;
@@ -136,7 +146,7 @@ export class ForemanWss {
             currentWorker?.remove();
           }
         }
-      });
+      }));
     });
 
     server.on("upgrade", (req, socket, head) => {
