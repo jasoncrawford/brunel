@@ -40,45 +40,52 @@ afterEach(() => {
 // back-and-forth blink described in the bug report.
 
 describe("startBar() – no ghost interval on repeated calls", () => {
-  // Each tick erases the bar once and redraws it once. A ghost interval adds a
-  // second erase/redraw (or draws stale text): visible as a blink.
-  const erasedFrames = (frames: string[], text: string) => frames.filter(f => !f.includes(text)).length;
+  // A ghost interval draws stale text between the live interval's frames:
+  // visible as a blink. Each getText below counts its calls so that every
+  // tick has new text to draw.
+  const ticking = (label: string) => { let n = 0; return () => `${label}-${n++}`; };
 
   it("only shows the second getText after startBar() is called twice without stopBar()", () => {
-    display.startBar(() => "text-A");
+    display.startBar(ticking("text-A"));
 
     // Second call without stopBar() — should replace the first interval, not add a second.
-    display.startBar(() => "text-B");
+    display.startBar(ticking("text-B"));
 
     const frames = framesOfOneTick();
 
     expect(frames.some(f => f.includes("text-A"))).toBe(false);
-    expect(erasedFrames(frames, "text-B")).toBe(1);
-    expect(term.lines()).toEqual(["", "text-B"]);
+    expect(frames.every(f => f.includes("text-B"))).toBe(true);
+    expect(term.lines()).toEqual(["", "text-B-1"]);
   });
 
   it("stopBar() followed by startBar() still works correctly", () => {
-    display.startBar(() => "text-A");
+    display.startBar(ticking("text-A"));
     display.stopBar();
-    display.startBar(() => "text-B");
+    display.startBar(ticking("text-B"));
 
     const frames = framesOfOneTick();
 
     expect(frames.some(f => f.includes("text-A"))).toBe(false);
-    expect(erasedFrames(frames, "text-B")).toBe(1);
-    expect(term.lines()).toEqual(["", "text-B"]);
+    expect(frames.every(f => f.includes("text-B"))).toBe(true);
+    expect(term.lines()).toEqual(["", "text-B-1"]);
   });
 
   it("three startBar() calls in a row produce only the last getText text", () => {
-    display.startBar(() => "text-A");
-    display.startBar(() => "text-B");
-    display.startBar(() => "text-C");
+    display.startBar(ticking("text-A"));
+    display.startBar(ticking("text-B"));
+    display.startBar(ticking("text-C"));
 
     const frames = framesOfOneTick();
 
     expect(frames.some(f => f.includes("text-A") || f.includes("text-B"))).toBe(false);
-    expect(erasedFrames(frames, "text-C")).toBe(1);
-    expect(term.lines()).toEqual(["", "text-C"]);
+    expect(frames.every(f => f.includes("text-C"))).toBe(true);
+    expect(term.lines()).toEqual(["", "text-C-1"]);
+  });
+
+  it("a tick whose text hasn't changed writes nothing", () => {
+    display.startBar(() => "same text");
+    const frames = framesOfOneTick();
+    expect(frames).toEqual([]);
   });
 });
 

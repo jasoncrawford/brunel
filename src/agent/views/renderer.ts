@@ -571,7 +571,7 @@ export class Renderer {
    * Called by Display whenever it (re)draws the bar at the current width.
    */
   fmtStatusBar(status: AgentStatus, width: number): string {
-    // Dim sage-green bg + bright-white text. No trailing reset: drawRaw() appends
+    // Dim sage-green bg + bright-white text. No trailing reset: the live region appends
     // \x1b[K (fills remaining width with the same bg) then \x1b[0m.
     const styledBar = (content: string) => `\x1b[48;5;22m\x1b[97m${content}`;
 
