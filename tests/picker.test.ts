@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { Picker, PickerCancelledError } from "../src/agent/views/picker.js";
+import { Picker, PickerCancelledError, PickerAbortedError } from "../src/agent/views/picker.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
@@ -638,5 +638,120 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
     process.stdin.emit("data", "\x1b");
     await promise;
     expect(term.text()).toBe("");
+  });
+});
+
+// ── Abort signal (issue #1342) ────────────────────────────────────────────────
+//
+// When the SDK gives up on a PreToolUse hook (timeout), it aborts the hook's
+// signal. The picker must then tear itself down — remove its stdin listener,
+// erase its menu, and restore the status bar — instead of lingering invisibly
+// and swallowing keystrokes typed later at the prompt.
+
+describe("Picker: abort signal tears the picker down (issue #1342)", () => {
+  const COLS = 40;
+  let term: VirtualTerminal;
+  let writes: string[];
+  let originalColumns: number | undefined;
+
+  beforeEach(() => {
+    term = new VirtualTerminal(COLS);
+    writes = [];
+    originalColumns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: COLS, configurable: true, writable: true });
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      writes.push(String(chunk));
+      term.write(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+    Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true, writable: true });
+  });
+
+  const long = "a fairly long description that will certainly wrap across several rows of a narrow terminal";
+  const newDisplay = () => ({ startPicker: vi.fn(), stopPicker: vi.fn() });
+
+  type Case = { name: string; start: (p: Picker, signal: AbortSignal) => Promise<unknown> };
+  const cases: Case[] = [
+    { name: "pick() without config", start: (p, signal) => p.pick(["Allow", "Deny"], undefined, signal) },
+    { name: "pick() with config", start: (p, signal) => p.pick(["A", "B", "C"], { escapable: true }, signal) },
+    { name: "pickMultiple()", start: (p, signal) => p.pickMultiple(["A", `B — ${long}`], undefined, signal) },
+    { name: "pickQuestion()", start: (p, signal) => p.pickQuestion([{ label: "Yes", description: long }], signal) },
+  ];
+
+  for (const { name, start } of cases) {
+    it(`${name}: abort rejects with PickerAbortedError, removes the stdin listener, erases the menu, and calls stopPicker`, async () => {
+      const display = newDisplay();
+      const before = process.stdin.listenerCount("data");
+      const ac = new AbortController();
+
+      const promise = start(new Picker(display), ac.signal);
+      expect(process.stdin.listenerCount("data")).toBe(before + 1);
+      expect(term.text()).not.toBe("");
+
+      ac.abort();
+      await expect(promise).rejects.toBeInstanceOf(PickerAbortedError);
+
+      expect(process.stdin.listenerCount("data")).toBe(before);
+      expect(display.stopPicker).toHaveBeenCalledTimes(1);
+      expect(term.text()).toBe("");
+    });
+
+    it(`${name}: stdin data after abort produces no output`, async () => {
+      const ac = new AbortController();
+      const promise = start(new Picker(newDisplay()), ac.signal);
+      ac.abort();
+      await promise.catch(() => {});
+      writes.length = 0;
+
+      process.stdin.emit("data", "1");
+      process.stdin.emit("data", "2");
+      process.stdin.emit("data", "\r");
+
+      expect(writes).toEqual([]);
+    });
+
+    it(`${name}: an already-aborted signal rejects without rendering or listening`, async () => {
+      const display = newDisplay();
+      const before = process.stdin.listenerCount("data");
+      const ac = new AbortController();
+      ac.abort();
+
+      await expect(start(new Picker(display), ac.signal)).rejects.toBeInstanceOf(PickerAbortedError);
+
+      expect(process.stdin.listenerCount("data")).toBe(before);
+      expect(display.startPicker).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+    });
+  }
+
+  it("pickQuestion() in Other: text mode: abort erases the whole menu", async () => {
+    const ac = new AbortController();
+    const promise = new Picker().pickQuestion([{ label: "Yes", description: long }], ac.signal);
+    process.stdin.emit("data", "\x1b[B"); // down → "Other:" (text mode; cursor parked on that row)
+    process.stdin.emit("data", "typed answer");
+
+    ac.abort();
+    await promise.catch(() => {});
+
+    expect(term.text()).toBe("");
+  });
+
+  it("completing normally removes the abort listener (later abort is a no-op)", async () => {
+    const display = newDisplay();
+    const ac = new AbortController();
+    const promise = new Picker(display).pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "answer", value: "Yes" });
+    writes.length = 0;
+
+    ac.abort();
+
+    expect(writes).toEqual([]);
+    expect(display.stopPicker).toHaveBeenCalledTimes(1);
   });
 });

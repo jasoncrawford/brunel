@@ -5,7 +5,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { CanUseTool, HookCallback, HookCallbackMatcher, HookEvent, PermissionResult, PostToolUseFailureHookInput, PostToolUseHookInput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { c } from "../views/style.js";
 import type { Display } from "../views/display.js";
-import { Picker, PickerCancelledError } from "../views/picker.js";
+import { Picker, PickerAbortedError, PickerCancelledError } from "../views/picker.js";
 import type { PickQuestionResult } from "../views/picker.js";
 import { Settings } from "../models/settings.js";
 import type { ModelInfo } from "../models/settings.js";
@@ -21,6 +21,13 @@ const PLUGIN_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 // ── Log file ──────────────────────────────────────────────────────────────────
 
 const LOG_FILE = "repl.log";
+
+/**
+ * How long the SDK waits on the AskUserQuestion PreToolUse hook before giving up
+ * (HookCallbackMatcher.timeout, in seconds). The default (~10 min) is too short for
+ * a human who steps away; 24h stays well under setTimeout's ~24.8-day ceiling.
+ */
+const ASK_USER_QUESTION_TIMEOUT_SECS = 24 * 60 * 60;
 
 export function logFull(label: string, data: unknown) {
   const entry =
@@ -153,16 +160,17 @@ export class AgentController {
     // hooks still fire when permissionMode is "bypassPermissions" — canUseTool does not
     // (the SDK auto-approves every tool before consulting it, which is also why canUseTool
     // is omitted entirely below in that mode, to avoid its CLAUDE_SDK_CAN_USE_TOOL_SHADOWED warning).
-    const askUserQuestionHook: HookCallback = async (input) => {
+    const askUserQuestionHook: HookCallback = async (input, _toolUseID, { signal }) => {
       const { tool_input } = input as PreToolUseHookInput;
-      const result = await this.handleAskUserQuestion(tool_input as Record<string, unknown>, getStatusText);
+      const result = await this.handleAskUserQuestion(tool_input as Record<string, unknown>, getStatusText, signal);
       if (result.behavior === "allow") {
         return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: result.updatedInput } };
       }
       return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: result.message } };
     };
 
-    const canUseTool: CanUseTool = async (toolName, input) => this.handleToolPermission(toolName, input, getStatusText);
+    const canUseTool: CanUseTool = async (toolName, input, { signal }) =>
+      this.handleToolPermission(toolName, input, getStatusText, signal);
 
     // Use caller-provided AbortController (worker mode) or create our own (REPL mode).
     const ac = abortController ?? new AbortController();
@@ -182,7 +190,7 @@ export class AgentController {
         permissionMode: this.settings.permissionMode,
         includePartialMessages: true,
         hooks: {
-          PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook] }],
+          PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook], timeout: ASK_USER_QUESTION_TIMEOUT_SECS }],
           ...(gh && githubAuthHooks(gh)),
         },
         ...(env && { env }),
@@ -301,6 +309,7 @@ export class AgentController {
   private async handleAskUserQuestion(
     input: Record<string, unknown>,
     getStatusText: () => string,
+    signal?: AbortSignal,
   ): Promise<PermissionResult> {
     const { display } = this;
     display.stopBar();
@@ -312,10 +321,10 @@ export class AgentController {
         display.print(c.yellow(`\n? ${q.question}`));
         if (q.multiSelect) {
           const lines = q.options.map((o: QuestionOption) => o.description ? `${o.label} — ${o.description}` : o.label);
-          const idxs = await this.picker.pickMultiple(lines);
+          const idxs = await this.picker.pickMultiple(lines, undefined, signal);
           answers[q.question] = idxs.map((i: number) => q.options[i].label).join(", ");
         } else {
-          const result: PickQuestionResult = await this.picker.pickQuestion(q.options);
+          const result: PickQuestionResult = await this.picker.pickQuestion(q.options, signal);
           if (result.type === "discuss") {
             display.startBar(getStatusText);
             return { behavior: "deny", message: "The user would like to discuss more before answering. Prompt them to begin the discussion." };
@@ -329,6 +338,13 @@ export class AgentController {
         this.currentAbortController?.abort();
         return { behavior: "deny", message: "User cancelled" };
       }
+      if (err instanceof PickerAbortedError) {
+        // The SDK stopped waiting on this hook (e.g. timeout) and has already moved on,
+        // so don't abort the query — just tidy up and skip any remaining questions.
+        display.print(c.darkGray("question timed out — the agent will continue without an answer"));
+        display.startBar(getStatusText);
+        return { behavior: "deny", message: "Question timed out" };
+      }
       throw err;
     }
 
@@ -340,11 +356,20 @@ export class AgentController {
     toolName: string,
     input: Record<string, unknown>,
     getStatusText: () => string,
+    signal?: AbortSignal,
   ): Promise<PermissionResult> {
     const { display } = this;
     display.stopBar();
     display.print(c.amber(`\n⚠ ${toolName}(${display.fmtArgs(input)})`));
-    const idx = await this.picker.pick(["Allow", "Deny"]);
+    let idx: number;
+    try {
+      idx = await this.picker.pick(["Allow", "Deny"], undefined, signal);
+    } catch (err) {
+      if (!(err instanceof PickerAbortedError)) throw err;
+      // The SDK withdrew the permission request; it has already moved on.
+      display.startBar(getStatusText);
+      return { behavior: "deny", message: "Permission request withdrawn" };
+    }
     display.startBar(getStatusText);
     if (idx === -1) {
       // ^C pressed — abort the running query
