@@ -12,6 +12,28 @@ export class PickerCancelledError extends Error {
   }
 }
 
+/**
+ * Thrown when a picker's abort signal fires before the user answers — e.g. the
+ * SDK gave up waiting on the PreToolUse hook that opened it. The picker has
+ * already removed its stdin listener, erased its menu, and restored the bar.
+ */
+export class PickerAbortedError extends Error {
+  constructor() {
+    super("Picker aborted");
+    this.name = "PickerAbortedError";
+  }
+}
+
+/**
+ * Subscribes to `signal` for the lifetime of one picker. Returns an unsubscribe
+ * function that every completion path must call so a later abort is a no-op.
+ */
+function onAbort(signal: AbortSignal | undefined, handler: () => void): () => void {
+  if (!signal) return () => {};
+  signal.addEventListener("abort", handler, { once: true });
+  return () => signal.removeEventListener("abort", handler);
+}
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export type PickConfig = {
@@ -161,15 +183,19 @@ export class Picker {
    *
    * Without config: returns the selected index (number).
    * With config: returns a PickResult (supports escape, text entry, current marker).
+   *
+   * If `signal` aborts before the user answers, the menu is torn down and the
+   * promise rejects with PickerAbortedError (same for pickMultiple/pickQuestion).
    */
-  pick(options: string[]): Promise<number>;
-  pick(options: string[], config: PickConfig): Promise<PickResult>;
-  pick(options: string[], config?: PickConfig): Promise<number | PickResult> {
+  pick(options: string[], config?: undefined, signal?: AbortSignal): Promise<number>;
+  pick(options: string[], config: PickConfig, signal?: AbortSignal): Promise<PickResult>;
+  pick(options: string[], config?: PickConfig, signal?: AbortSignal): Promise<number | PickResult> {
     const currentIdx = config?.currentIdx ?? -1;
     const escapable = config?.escapable ?? false;
     const lastIsTextEntry = config?.lastIsTextEntry ?? false;
     const hasConfig = config != null;
     const { display } = this;
+    if (signal?.aborted) return Promise.reject(new PickerAbortedError());
 
     this.onStart?.();
     display?.startPicker();
@@ -213,12 +239,24 @@ export class Picker {
         menu.erase();
       }
 
-      function finish(result: number | PickResult) {
+      function teardown() {
         done = true;
+        unsubscribeAbort();
         process.stdin.removeListener("data", onData);
         display?.stopPicker();
+      }
+
+      function finish(result: number | PickResult) {
+        teardown();
         resolve(result);
       }
+
+      const unsubscribeAbort = onAbort(signal, () => {
+        if (done) return;
+        eraseMenu();
+        teardown();
+        reject(new PickerAbortedError());
+      });
 
       function onData(raw: string) {
         if (done) return;
@@ -281,8 +319,9 @@ export class Picker {
    * Up/down arrows move the cursor; Space toggles selection; Enter confirms.
    * Ctrl-C exits the process.
    */
-  pickMultiple(options: string[], promptStr?: string): Promise<number[]> {
+  pickMultiple(options: string[], promptStr?: string, signal?: AbortSignal): Promise<number[]> {
     const { display } = this;
+    if (signal?.aborted) return Promise.reject(new PickerAbortedError());
     this.onStart?.();
     display?.startPicker();
 
@@ -304,6 +343,24 @@ export class Picker {
 
       redraw();
 
+      function eraseMenu() {
+        menu.erase();
+      }
+
+      function teardown() {
+        done = true;
+        unsubscribeAbort();
+        process.stdin.removeListener("data", onData);
+        display?.stopPicker();
+      }
+
+      const unsubscribeAbort = onAbort(signal, () => {
+        if (done) return;
+        eraseMenu();
+        teardown();
+        reject(new PickerAbortedError());
+      });
+
       function onData(raw: string) {
         if (done) return;
         let data = raw;
@@ -319,14 +376,11 @@ export class Picker {
             else selected.add(idx);
             redraw();
           } else if (ch === "\r" || ch === "\n") {
-            done = true;
-            process.stdin.removeListener("data", onData);
-            display?.stopPicker();
+            teardown();
             resolve([...selected].sort((a, b) => a - b));
+            return;
           } else if (ch === "\x03") {
-            done = true;
-            process.stdin.removeListener("data", onData);
-            display?.stopPicker();
+            teardown();
             reject(new PickerCancelledError());
             return;
           }
@@ -346,8 +400,10 @@ export class Picker {
    */
   pickQuestion(
     options: Array<{ label: string; description: string }>,
+    signal?: AbortSignal,
   ): Promise<PickQuestionResult> {
     const { display } = this;
+    if (signal?.aborted) return Promise.reject(new PickerAbortedError());
     this.onStart?.();
     display?.startPicker();
 
@@ -408,12 +464,28 @@ export class Picker {
         redraw();
       }
 
-      function finish(result: PickQuestionResult) {
+      function eraseMenu() {
+        menu.erase();
+      }
+
+      function teardown() {
         done = true;
+        unsubscribeAbort();
         process.stdin.removeListener("data", onData);
         display?.stopPicker();
+      }
+
+      function finish(result: PickQuestionResult) {
+        teardown();
         resolve(result);
       }
+
+      const unsubscribeAbort = onAbort(signal, () => {
+        if (done) return;
+        eraseMenu();
+        teardown();
+        reject(new PickerAbortedError());
+      });
 
       function onData(raw: string) {
         if (done) return;
@@ -437,9 +509,7 @@ export class Picker {
                 redraw();
               }
             } else if (ch === "\x03") {
-              done = true;
-              process.stdin.removeListener("data", onData);
-              display?.stopPicker();
+              teardown();
               reject(new PickerCancelledError());
               return;
             } else if (ch.charCodeAt(0) >= 32) {
@@ -461,9 +531,7 @@ export class Picker {
               }
               return;
             } else if (ch === "\x03") {
-              done = true;
-              process.stdin.removeListener("data", onData);
-              display?.stopPicker();
+              teardown();
               reject(new PickerCancelledError());
               return;
             } else if (ch >= "1" && ch <= "9") {
