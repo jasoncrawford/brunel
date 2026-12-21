@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import * as Wire from "../../../shared/wire.js";
 import { WorkerMessenger } from "./worker-messenger.js";
+import { ForemanMessage } from "../models/foreman-message.js";
 import { Task } from "../models/task.js";
 import { Worker, type ConnectionInfo } from "../models/worker.js";
 import { Repo } from "../models/repo.js";
@@ -26,6 +27,38 @@ export class WorkerController {
     this.config = config;
     this.messenger = messenger;
     TaskManager.events.on("deps_loaded", this._onDepsLoaded);
+    messenger.onUndeliverable((worker, reason) => this.workerGone(worker, { reason }));
+  }
+
+  /**
+   * The one "worker is gone" routine: called on the socket's close event, on any
+   * failed send, and by the ping timer's sweep for any registered worker whose
+   * socket isn't open. Keeps the worker (as disconnected) if it holds a task,
+   * removes it otherwise, and logs worker_disconnected. Idempotent, and a no-op
+   * while the worker's socket is open.
+   */
+  workerGone(worker: Worker, { code, reason }: { code?: number; reason?: string } = {}): void {
+    const taskId = worker.currentTaskId ?? null;
+    if (!worker.markGone()) return;
+    const detail = [code !== undefined && `code ${code}`, reason].filter(Boolean).join(": ");
+    this._workerLog(worker.workerId, `disconnected${detail ? ` (${detail})` : ""}`);
+    const payload = { code: code ?? null, reason: reason ?? null };
+    void ForemanMessage.log({
+      direction: "received",
+      workerId: worker.workerId,
+      taskId,
+      repoId: worker.repo.id,
+      msgType: "worker_disconnected",
+      payload,
+    });
+    this.messenger.broadcastLogEvent({
+      kind: "message",
+      timestamp: new Date().toISOString(),
+      taskId,
+      workerId: worker.workerId,
+      repo: worker.repo.fullName,
+      summary: ForemanMessage.buildSummary("received", "worker_disconnected", taskId, payload),
+    });
   }
 
   private readonly _onDepsLoaded = (taskManager: TaskManager): void => {
@@ -85,9 +118,10 @@ export class WorkerController {
    * worker can warn the human.
    *
    * If task_assigned can't be sent (the worker's socket isn't open), the worker
-   * never learns of the task: revert it so it can be reassigned, and drop the
-   * worker from the registry as if its socket had closed. Returns whether the
-   * assignment was delivered.
+   * never learns of the task. The failed send has already run the generic
+   * workerGone routine, which keeps a task-holding worker as disconnected; as a
+   * deliberate exception, revert the task so it can be reassigned, and drop the
+   * worker. Returns whether the assignment was delivered.
    */
   private async sendTaskAssigned(worker: Worker, task: Task, taskManager: TaskManager = worker.repo.taskManager): Promise<boolean> {
     const baseSeqId = await WebhookEvent.currentMaxId();

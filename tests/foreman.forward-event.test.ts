@@ -231,9 +231,11 @@ describe("forwardEvent — worker unavailable", () => {
       worker_id: "worker-1",
       assigned_at: new Date().toISOString(),
     });
-    const w = Worker.register("worker-1", fakeWs(), fakeRepo());
+    const wWs = fakeWs();
+    const w = Worker.register("worker-1", wWs, fakeRepo());
     w.assign(task);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     const { wss, sendMsg } = makeWss();
 
     wss.forwardEvent(task, makeEvent(), "#42");

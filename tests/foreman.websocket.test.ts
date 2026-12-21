@@ -535,7 +535,7 @@ describe("hello_ack handshake", () => {
     await makeTask(taskManager, 1);
     const t = await findTask("1");
     const fakeWs2 = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
-    { const w = Worker.register("w1", fakeWs2, fakeRepo()); await t!.assign(w); w.assign(t!); w.markDisconnected(); }
+    { const w = Worker.register("w1", fakeWs2, fakeRepo()); await t!.assign(w); w.assign(t!); fakeWs2.readyState = 3; w.markGone(); }
     vi.spyOn(WebhookEvent, "queryMissedFor").mockResolvedValue([
       WebhookEvent.fromIncoming("evt-1", "issue_comment", {}),
     ]);
@@ -786,7 +786,7 @@ describe("worker disconnect DB logging", () => {
       ws.once("close", resolve);
       ws.close();
     });
-    await waitUntil(() => !Worker.fromRegistry("w-disc-1") || Worker.fromRegistry("w-disc-1")?.status === "disconnected");
+    await waitUntil(() => logSpy.mock.calls.some((c) => c[0].msgType === "worker_disconnected"));
 
     const calls = logSpy.mock.calls;
     const disconnectCall = calls.find((c) => c[0].msgType === "worker_disconnected");
@@ -826,7 +826,7 @@ describe("worker disconnect DB logging", () => {
       ws.once("close", resolve);
       ws.close();
     });
-    await waitUntil(() => Worker.fromRegistry("w-disc-2")?.status === "disconnected");
+    await waitUntil(() => logSpy.mock.calls.some((c) => c[0].msgType === "worker_disconnected"));
 
     const calls = logSpy.mock.calls;
     const disconnectCall = calls.find((c) => c[0].msgType === "worker_disconnected");
@@ -844,7 +844,8 @@ describe("disconnected worker state", () => {
     await helloAndAwaitAssignment(ws);
 
     await closeClient(ws);
-    await waitUntil(() => Worker.fromRegistry("w1")?.status === "disconnected");
+    // Wait for the close handler, not just the status (which reads "disconnected" as soon as the socket closes).
+    await waitUntil(() => !!Worker.fromRegistry("w1")?.disconnectedAt);
 
     const entry = Worker.fromRegistry("w1");
     expect(entry).toBeDefined();
