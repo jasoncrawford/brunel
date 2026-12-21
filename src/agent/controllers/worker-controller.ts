@@ -990,12 +990,6 @@ export class WorkerController extends EventEmitter {
   }
 
   /**
-   * Apply all idle-state invariants. Every code path that enters the waiting state
-   * must call this. Safe in any connection state — does not touch the message buffer.
-   * transitionToIdle() wraps this for reconnect paths that also need transitionToRegistered().
-   * promptAfterTaskComplete() calls this directly since the connection is already registered.
-   */
-  /**
    * Record that the foreman holds this worker out of auto-assignment. Reconnects
    * then say "reserved" in worker_hello, since the foreman doesn't remember it.
    * Cleared by sendWorkerReady() or a task assignment.
@@ -1005,6 +999,12 @@ export class WorkerController extends EventEmitter {
     this.agentStatus.update({ workerReady: false });
   }
 
+  /**
+   * Apply all idle-state invariants. Every code path that enters the waiting state
+   * must call this. Safe in any connection state — does not touch the message buffer.
+   * transitionToIdle() wraps this for reconnect paths that also need transitionToRegistered().
+   * promptAfterTaskComplete() calls this directly since the connection is already registered.
+   */
   private _setIdleState(): void {
     // No task, so no reason to act as the bot (e.g. the task was abandoned).
     if (!this.currentTaskId) void this.clearGithubAuth();
