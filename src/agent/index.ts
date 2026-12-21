@@ -454,11 +454,14 @@ export class BrunelAgent {
       }
 
       // ^C on empty buffer — behaviour depends on worker state:
+      // - starting (hello_ack not yet received): cancel the start
       // - waiting (active, no task, not reserved): reserve instead of stopping
       // - reserved or active with task: stop (with confirmation if task active)
       // State 3 with a running query never reaches here — SIGINT handler handles that path.
       if (userInput === "__ctrl_c__") {
-        if (workerController.isActive) {
+        if (workerController.isStarting) {
+          await workerController.cancelStart();
+        } else if (workerController.isActive) {
           if (!workerController.hasTask() && !workerController.isReserved) {
             workerController.reserve();
           } else {
