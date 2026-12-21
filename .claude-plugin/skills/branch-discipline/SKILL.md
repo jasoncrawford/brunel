@@ -85,7 +85,31 @@ Push fixes to the same branch — the PR updates automatically. See `receiving-c
 
 ## Multiple Workstreams
 
-Each piece of work gets its own branch, based on current main. Don't stack branches. If main moves forward, rebase before merging.
+Each piece of work gets its own branch, based on current main. Don't stack branches, except as a GitHub stacked PR for dependent changes (below). If main moves forward, rebase before merging.
+
+## Dependent Changes
+
+Never leave two PRs open against main where one must merge before the other, with nothing enforcing that order. It is easy to merge them in the wrong order, and the user has to remember a rule the tooling doesn't know.
+
+If a change seems to need two ordered PRs (for example, a project rule that a database migration ships before the code that uses it), **ask the user before splitting**. Offer:
+- **One PR**, if the risk of shipping together is small (say what the risk is), or
+- **A stacked PR**, using GitHub's native stacked PRs (no setup needed). The bottom PR targets main, and each PR above targets the branch below it, so they can only merge bottom-up. CI and branch protection for every PR in the stack are evaluated against main. When the bottom PR merges, GitHub retargets and rebases the next one onto main.
+
+### Creating and maintaining a stack
+
+- CLI: `gh extension install github/gh-stack` (needs gh 2.90+), then `gh stack init` → commit → `gh stack add <branch>` → commit → `gh stack submit`. `gh stack link` turns existing branches/PRs into a stack.
+- Without the extension: create the bottom PR against main, then the next PR against the bottom PR's branch (on the web or with `gh pr create --base <bottom-branch>`). Then confirm GitHub shows them as a stack (stack icon / stack map on the PR). If it doesn't, link them with `gh stack link`, or tell the user so they can — an unlinked PR targeting another branch does not get CI against main or automatic rebasing.
+- Stacks require linear history between their branches. If anything pushes to a lower branch (including a CI bot, such as a workflow that commits regenerated types), rebase the stack: the **Rebase stack** button on the PR, or `gh stack rebase && gh stack push`. Approvals survive if the diff doesn't change.
+
+### Merging a stack whose order matters for deployment
+
+A stack enforces **order**, not a **gap in time**. Merging a PR merges every PR below it in the same atomic operation, so clicking merge on the top PR lands everything at once. For a migration-first stack:
+
+1. Merge **only the bottom PR** (the migration).
+2. Wait for the deploy/migrate workflow triggered by that merge to succeed.
+3. Only then merge the next PR.
+
+Tell the user this explicitly when you open the stack, and say it in the upper PR's description (e.g. "Do not merge until the migration in #N has been applied to production").
 
 ## What Belongs on a Branch
 
