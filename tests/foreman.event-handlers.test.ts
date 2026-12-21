@@ -103,7 +103,7 @@ describe("routePullRequestEvent — opened", () => {
   it("calls handlePrOpenedEvent and returns the linked task", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.handlePrOpenedEvent.mockResolvedValue(task);
+    vi.mocked(taskManager.handlePrOpenedEvent).mockResolvedValue(task);
     const result = await wss.routePullRequestEvent(
       {
         action: "opened",
@@ -122,7 +122,7 @@ describe("routePullRequestEvent — opened", () => {
 
   it("returns null task when handlePrOpenedEvent finds no linked issue", async () => {
     const { wss, taskManager } = await makeDeps();
-    taskManager.handlePrOpenedEvent.mockResolvedValue(null);
+    vi.mocked(taskManager.handlePrOpenedEvent).mockResolvedValue(null);
     const result = await wss.routePullRequestEvent(
       { action: "opened", pull_request: { number: 99, body: "no link here", head: { ref: "branch" } }, repository: { full_name: "owner/repo" } },
       makeEvent(),
@@ -135,7 +135,7 @@ describe("routePullRequestEvent — closed without merge", () => {
   it("calls handlePrClosedEvent and returns the task", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, pr_number: 99, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.handlePrClosedEvent.mockResolvedValue(task);
+    vi.mocked(taskManager.handlePrClosedEvent).mockResolvedValue(task);
     const result = await wss.routePullRequestEvent(
       { action: "closed", pull_request: { number: 99, merged: false }, repository: { full_name: "owner/repo" } },
       makeEvent(),
@@ -146,7 +146,7 @@ describe("routePullRequestEvent — closed without merge", () => {
 
   it("returns null task when no task owns the PR", async () => {
     const { wss, taskManager } = await makeDeps();
-    taskManager.handlePrClosedEvent.mockResolvedValue(null);
+    vi.mocked(taskManager.handlePrClosedEvent).mockResolvedValue(null);
     const result = await wss.routePullRequestEvent(
       { action: "closed", pull_request: { number: 99, merged: false }, repository: { full_name: "owner/repo" } },
       makeEvent(),
@@ -159,7 +159,7 @@ describe("routePullRequestEvent — closed with merge", () => {
   it("calls handlePrClosedEvent with merged=true and returns the task", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, pr_number: 99, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.handlePrClosedEvent.mockResolvedValue(task);
+    vi.mocked(taskManager.handlePrClosedEvent).mockResolvedValue(task);
     const result = await wss.routePullRequestEvent(
       { action: "closed", pull_request: { number: 99, merged: true }, repository: { full_name: "owner/repo" } },
       makeEvent(),
@@ -234,7 +234,7 @@ describe("routeCheckRunEvent / routeCheckSuiteEvent — via PR number", () => {
   it("returns the task when getTaskForCheckEvent finds it by PR (check_run)", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, pr_number: 99, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.getTaskForCheckEvent.mockResolvedValue({ task, ref: "PR #99" });
+    vi.mocked(taskManager.getTaskForCheckEvent).mockResolvedValue({ task, ref: "PR #99" });
     const result = await wss.routeCheckRunEvent(
       { check_run: { pull_requests: [{ number: 99 }] }, repository: { full_name: "owner/repo" } },
       makeEvent("check_run"),
@@ -246,7 +246,7 @@ describe("routeCheckRunEvent / routeCheckSuiteEvent — via PR number", () => {
   it("returns the task when getTaskForCheckEvent finds it by PR (check_suite)", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, pr_number: 99, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.getTaskForCheckEvent.mockResolvedValue({ task, ref: "PR #99" });
+    vi.mocked(taskManager.getTaskForCheckEvent).mockResolvedValue({ task, ref: "PR #99" });
     const result = await wss.routeCheckSuiteEvent(
       { check_suite: { pull_requests: [{ number: 99 }] }, repository: { full_name: "owner/repo" } },
       makeEvent("check_suite"),
@@ -260,7 +260,7 @@ describe("routeCheckRunEvent / routeCheckSuiteEvent — via branch name", () => 
   it("passes head_branch to getTaskForCheckEvent for check_run", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.getTaskForCheckEvent.mockResolvedValue({ task, ref: "branch feature-branch" });
+    vi.mocked(taskManager.getTaskForCheckEvent).mockResolvedValue({ task, ref: "branch feature-branch" });
     const result = await wss.routeCheckRunEvent(
       { check_run: { pull_requests: [], check_suite: { head_branch: "feature-branch" } }, repository: { full_name: "owner/repo" } },
       makeEvent("check_run"),
@@ -272,7 +272,7 @@ describe("routeCheckRunEvent / routeCheckSuiteEvent — via branch name", () => 
   it("passes head_branch to getTaskForCheckEvent for check_suite", async () => {
     const task = await seedTask({ task_id: "42", issue_number: 42, repo_id: testRepoId, worker_id: "worker-1", assigned_at: new Date().toISOString() });
     const { wss, taskManager } = await makeDeps();
-    taskManager.getTaskForCheckEvent.mockResolvedValue({ task, ref: "branch feature-branch" });
+    vi.mocked(taskManager.getTaskForCheckEvent).mockResolvedValue({ task, ref: "branch feature-branch" });
     const result = await wss.routeCheckSuiteEvent(
       { check_suite: { pull_requests: [], head_branch: "feature-branch" }, repository: { full_name: "owner/repo" } },
       makeEvent("check_suite"),
@@ -297,7 +297,7 @@ describe("routeIssuesEvent — enqueue on labeled", () => {
   it("calls handleIssueLabeledEvent and returns the enqueued task", async () => {
     const task = Task.fromTest({ task_id: "42", issue_number: 42, repo_id: testRepoId });
     const { wss, taskManager } = await makeDeps();
-    taskManager.handleIssueLabeledEvent.mockResolvedValue(task);
+    vi.mocked(taskManager.handleIssueLabeledEvent).mockResolvedValue(task);
     const issue = { number: 42, title: "Do something", body: "details", state: "open", labels: [{ name: "brunel:ready" }] };
     const result = await wss.routeIssuesEvent(
       { action: "labeled", label: { name: "brunel:ready" }, repository: { full_name: "owner/repo" }, issue },
@@ -312,7 +312,7 @@ describe("routeIssuesEvent — enqueue on labeled", () => {
 
   it("returns null task when handleIssueLabeledEvent returns null (e.g. closed issue)", async () => {
     const { wss, taskManager } = await makeDeps();
-    taskManager.handleIssueLabeledEvent.mockResolvedValue(null);
+    vi.mocked(taskManager.handleIssueLabeledEvent).mockResolvedValue(null);
     const issue = { number: 42, title: "Do something", body: "", state: "closed", labels: [{ name: "brunel:ready" }] };
     const result = await wss.routeIssuesEvent(
       { action: "labeled", label: { name: "brunel:ready" }, repository: { full_name: "owner/repo" }, issue },
@@ -338,7 +338,7 @@ describe("routeIssuesEvent — enqueue on opened", () => {
   it("calls handleIssueLabeledEvent when opened with the task label already attached", async () => {
     const task = Task.fromTest({ task_id: "42", issue_number: 42, repo_id: testRepoId });
     const { wss, taskManager } = await makeDeps();
-    taskManager.handleIssueLabeledEvent.mockResolvedValue(task);
+    vi.mocked(taskManager.handleIssueLabeledEvent).mockResolvedValue(task);
     const issue = { number: 42, title: "Do something", body: "details", state: "open", labels: [{ name: "brunel:ready" }] };
     const result = await wss.routeIssuesEvent(
       { action: "opened", repository: { full_name: "owner/repo" }, issue },

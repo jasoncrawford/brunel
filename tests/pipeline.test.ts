@@ -243,13 +243,13 @@ async function buildForeman(): Promise<{
       const clients = openClients.splice(0);
       const alive = clients.filter((c) => c.readyState !== WebSocket.CLOSED);
       if (alive.length === 0) {
-        wss.close(() => httpServer.close(resolve));
+        wss.close(() => httpServer.close(() => resolve()));
         return;
       }
       let pending = alive.length;
       for (const c of alive) {
         c.once("close", () => {
-          if (--pending === 0) wss.close(() => httpServer.close(resolve));
+          if (--pending === 0) wss.close(() => httpServer.close(() => resolve()));
         });
         c.close();
       }

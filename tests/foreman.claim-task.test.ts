@@ -4,7 +4,7 @@
  * Verifies all claim outcomes: task not found, unassigned, assigned to
  * disconnected worker (allowed), and assigned to connected worker (rejected).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { WorkerController } from "../src/foreman/controllers/worker-controller.js";
 import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js";
 import { Worker } from "../src/foreman/models/worker.js";
@@ -30,7 +30,7 @@ function makeWss() {
   return { wss, sendMsg };
 }
 
-function sentMsgOfType(sendMsg: ReturnType<typeof vi.spyOn>, type: string) {
+function sentMsgOfType(sendMsg: MockInstance<WorkerMessenger["send"]>, type: string) {
   const call = sendMsg.mock.calls.find(([, msg]) => (msg as { type: string }).type === type);
   return call ? (call[1] as Record<string, unknown>) : undefined;
 }
@@ -374,7 +374,7 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
 
   it("imports the issue as a task and claims it when confirmImport is true", async () => {
     vi.spyOn(GithubClient.prototype, "fetchIssue").mockResolvedValue({
-      number: 42, title: "Some untracked issue", body: "desc", labels: ["enhancement"], state: "open",
+      number: 42, title: "Some untracked issue", body: "desc", labels: [{ name: "enhancement" }], state: "open",
     });
     const worker = Worker.register("w1", fakeWs(), taskManager.repo);
 

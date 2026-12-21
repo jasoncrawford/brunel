@@ -14,7 +14,7 @@ import type { BrunelConfig } from "../../config.js";
 type AdminWssLike = Pick<AdminWss, "broadcastLogEvent">;
 
 type ForemanWssOptions = {
-  config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "githubApiUrl" | "workerSecret" | "pingIntervalMs">;
+  config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "workerSecret" | "pingIntervalMs">;
   server: http.Server;
   /** Webhooks registry for routing events. If omitted, a default instance is created. */
   webhooks?: InstanceType<typeof Webhooks>;

@@ -8,7 +8,6 @@
  * guard — so any case where the worker has moved on is caught.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { Webhooks } from "@octokit/webhooks";
 import { WebhookController } from "../src/foreman/controllers/webhook-controller.js";
 import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -32,7 +31,6 @@ function makeEvent(name = "issue_comment"): WebhookEvent {
 function makeWss(_taskManager?: any): { wss: WebhookController; sendMsg: ReturnType<typeof vi.fn> } {
   const messenger = new WorkerMessenger({});
   const wss = new WebhookController({
-    webhooks: new Webhooks({ secret: "test-secret" }),
     config: { taskLabel: "brunel:ready" },
     messenger,
     assignWork: async () => {},

@@ -81,6 +81,7 @@ describe("ForemanMessage.log", () => {
       direction: "sent",
       workerId: "wid",
       taskId: "999",
+      repoId: null,
       msgType: "task_assigned",
       payload: { type: "task_assigned" },
     });
@@ -277,7 +278,7 @@ describe("queryActivityLog", () => {
         prNumber: null, branch: null, taskId: "db-filter-42", workerId: "db-w1", payload: {},
       }),
       ForemanMessage.log({
-        direction: "sent", workerId: "db-w1", taskId: "db-filter-42",
+        direction: "sent", workerId: "db-w1", taskId: "db-filter-42", repoId: null,
         msgType: "task_assigned", payload: {},
       }),
     ]);

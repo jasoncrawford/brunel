@@ -33,9 +33,9 @@ const BASE = {
   output_tokens: null,
   cost_usd: null,
   created_at: "2026-01-01T00:00:00Z",
-};
+} satisfies Database["public"]["Tables"]["tasks"]["Insert"];
 
-async function seed(overrides: Partial<typeof BASE> & { task_id: string }) {
+async function seed(overrides: Partial<Database["public"]["Tables"]["tasks"]["Insert"]> & { task_id: string }) {
   await db.from("tasks").upsert({ ...BASE, ...overrides }, { onConflict: "repo_id,task_id" });
 }
 

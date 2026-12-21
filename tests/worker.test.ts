@@ -7,7 +7,7 @@ import { Display } from "../src/agent/views/display.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
-import { spyOnNextMessageHandled } from "./helpers/worker.js";
+import { spyOnNextMessageHandled, makeMockDisplay, type MockDisplay, makeMockWsFactory, type MockWsFactory } from "./helpers/worker.js";
 import { getConfig } from "../src/config.js";
 
 function makeMockPicker(fn: (opts: string[]) => Promise<number | { type: "text"; text: string }>): Picker {
@@ -68,7 +68,7 @@ function blockUntilAborted(): ReturnType<typeof vi.fn> {
 }
 
 function sentMessageTypes(ws: FakeWs, from = 0): string[] {
-  return ws.send.mock.calls.slice(from).map(([data]: [string]) => JSON.parse(data).type as string);
+  return ws.send.mock.calls.slice(from).map(([data]) => JSON.parse(data).type as string);
 }
 
 /** Collect the handlers a WorkerController registers, keyed by command name. */
@@ -105,22 +105,16 @@ function fmtStatus(status: AgentStatus): string {
 // ── Test harness ──────────────────────────────────────────────────────────────
 
 let fakeWs: FakeWs;
-let wsFactory: ReturnType<typeof vi.fn>;
+let wsFactory: MockWsFactory;
 let sb: AgentStatus;
-let display: {
-  print: ReturnType<typeof vi.fn>;
-  printForemanMessage: ReturnType<typeof vi.fn>;
-};
+let display: MockDisplay;
 let session: WorkerController;
 
 beforeEach(async () => {
   fakeWs = new FakeWs();
-  wsFactory = vi.fn().mockReturnValue(fakeWs);
+  wsFactory = makeMockWsFactory().mockReturnValue(fakeWs);
   sb = new AgentStatus({ agentId: AGENT_ID });
-  display = {
-    print: vi.fn(),
-    printForemanMessage: vi.fn(),
-  };
+  display = makeMockDisplay();
   vi.spyOn(sb, "setOnToolResult");
   vi.spyOn(sb, "update");
   session = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory });
@@ -662,7 +656,7 @@ describe("reconnect", () => {
     expect(wsFactory).toHaveBeenCalledTimes(2);
 
     // Simulate successful reconnect — hello_ack resets attempts to 0
-    sendMsg(ws2, { type: "hello_ack", status: "ready" });
+    sendMsg(ws2, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     // Now disconnect again — should use attempt 0 delay (500ms), not attempt 1 (1000ms)
     ws2.emit("close", 1006, Buffer.from(""));
@@ -863,7 +857,7 @@ describe("connection status bar", () => {
 
   it("shows Connected in status text after hello_ack", () => {
     fakeWs.emit("open");
-    sendMsg(fakeWs, { type: "hello_ack", status: "ready" });
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     expect(fmtStatus(sb)).toContain("Connected");
   });
 
@@ -883,7 +877,7 @@ describe("connection status bar", () => {
     // refreshBranch() is async; wait for it to call agentStatus.update({ branch: ... }).
     // vi.waitFor only retries on throw, so use expect() inside to get retry-on-failure.
     await vi.waitFor(() => {
-      expect((sb.update as ReturnType<typeof vi.spyOn>).mock.calls.some(([p]) => "branch" in p)).toBe(true);
+      expect(vi.mocked(sb.update).mock.calls.some(([p]) => "branch" in p)).toBe(true);
     });
   });
 
@@ -1079,7 +1073,7 @@ describe("hello_ack handshake — buffering", () => {
       expect(newWs.send).not.toHaveBeenCalled();
 
       // Send hello_ack → buffer should be flushed
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "assigned" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "assigned", repoStatus: "active" });
       expect(newWs.send).toHaveBeenCalledOnce();
       const sent = JSON.parse(newWs.send.mock.calls[0][0]);
       expect(sent).toEqual({ type: "task_complete", workerId: AGENT_ID, taskId: "42", nextState: "reserved" });
@@ -1105,7 +1099,7 @@ describe("hello_ack handshake — buffering", () => {
       expect(newWs.send).not.toHaveBeenCalled();
 
       // Send hello_ack cancelled → buffer discarded, task state cleared
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       expect(newWs.send).not.toHaveBeenCalled();
 
       // Verify task state cleared: subsequent completeCurrentTask sends nothing
@@ -1128,7 +1122,7 @@ describe("hello_ack handshake — buffering", () => {
       newWs.emit("open");
 
       display.print.mockClear();
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
 
       const printed = display.print.mock.calls.map(args => stripAnsi(String(args[0]))).join("\n");
       expect(printed).toContain("cancelled");
@@ -1160,7 +1154,7 @@ describe("hello_ack handshake — buffering", () => {
       const workspace = makeMockWorkspace();
       const { ws, ctrl } = await startWithTask(workspace);
 
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       expect(ctrl.isReserved).toBe(true);
       expect(ctrl.hasPendingPrepare).toBe(true);
       expect(sentMessageTypes(ws)).toEqual(["worker_reserved"]);
@@ -1179,7 +1173,7 @@ describe("hello_ack handshake — buffering", () => {
       (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
       (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
 
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       display.print.mockClear();
       await ctrl.runPendingPrepare();
 
@@ -1187,7 +1181,7 @@ describe("hello_ack handshake — buffering", () => {
       expect(workspace.prepare).not.toHaveBeenCalled();
       expect(sentMessageTypes(ws)).not.toContain("worker_ready");
       expect(ctrl.isReserved).toBe(true);
-      const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+      const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
       expect(printed).toContain("workspace isn't ready");
     });
 
@@ -1196,7 +1190,7 @@ describe("hello_ack handshake — buffering", () => {
       const { ws, ctrl } = await startWithTask(workspace);
       (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
 
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       const ac = new AbortController();
       const preparing = ctrl.runPendingPrepare(ac.signal);
       await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
@@ -1211,7 +1205,7 @@ describe("hello_ack handshake — buffering", () => {
       const workspace = makeMockWorkspace();
       const { ws, ctrl } = await startWithTask(workspace);
 
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue(2) });
       expect(ctrl.hasPendingPrompts()).toBe(true);
       expect(ctrl.takeNextPrompt()).toBeUndefined();
@@ -1227,7 +1221,7 @@ describe("hello_ack handshake — buffering", () => {
       const { ws, ctrl } = await startWithTask(workspace);
       (workspace.prepare as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("fetch failed"));
 
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue(2) });
       await ctrl.runPendingPrepare();
 
@@ -1250,7 +1244,7 @@ describe("hello_ack handshake — buffering", () => {
       // Simulate reconnect and receive cancelled ack while query is still running
       const newWs = reconnectWithNewWs();
       newWs.emit("open");
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
 
       // The running query's AbortController must be aborted
       expect(ac.signal.aborted).toBe(true);
@@ -1278,7 +1272,7 @@ describe("hello_ack handshake — buffering", () => {
       expect(newWs.send).not.toHaveBeenCalled();
 
       // hello_ack idle — task was reverted on foreman side; but worker flushes anyway
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
       expect(newWs.send).toHaveBeenCalledOnce();
       const sent = JSON.parse(newWs.send.mock.calls[0][0]);
       expect(sent.type).toBe("task_complete");
@@ -1289,7 +1283,7 @@ describe("hello_ack handshake — buffering", () => {
   });
 
   it("hello_ack is passed to display.printForemanMessage", () => {
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     expect(display.printForemanMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: "hello_ack", workerId: AGENT_ID, status: "ready" })
     );
@@ -1299,14 +1293,14 @@ describe("hello_ack handshake — buffering", () => {
     vi.useFakeTimers();
     try {
       // First: establish idle state via hello_ack ready on the initial connection
-      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
       // Now reconnect while idle
       const newWs = reconnectWithNewWs();
       newWs.emit("open");
 
       display.print.mockClear();
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
       const printed = display.print.mock.calls.map(args => stripAnsi(String(args[0]))).join("\n");
       expect(printed).not.toContain("Waiting for tasks");
@@ -1320,7 +1314,7 @@ describe("hello_ack handshake — buffering", () => {
     vi.useFakeTimers();
     try {
       // Initial handshake, then assign and complete a task, then select "wait for next task" (which calls sendWorkerReady)
-      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
       const issue = makeIssue();
       sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue });
       session.takeNextPrompt();
@@ -1332,7 +1326,7 @@ describe("hello_ack handshake — buffering", () => {
       newWs.emit("open");
 
       display.print.mockClear();
-      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+      sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
       const printed = display.print.mock.calls.map(args => stripAnsi(String(args[0]))).join("\n");
       expect(printed).not.toContain("Waiting for tasks");
@@ -1704,7 +1698,7 @@ describe("stop() with active task", () => {
       wsFactory: vi.fn().mockReturnValue(ws),
     }); // first option = "No, keep working" = cancel
     await s.start();
-    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue() });
     s.takeNextPrompt();
 
@@ -1720,7 +1714,7 @@ describe("stop() with active task", () => {
       wsFactory: vi.fn().mockReturnValue(ws),
     }); // second option = "Yes, quit anyway" = quit
     await s.start();
-    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue() });
     s.takeNextPrompt();
 
@@ -1860,14 +1854,14 @@ describe("workspace slash commands in WorkerController", () => {
   });
 
   it("/workspace:create prints 'already exists' when workspace is pre-created", async () => {
-    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const localDisplay = makeMockDisplay();
     const workspace = makeWorkspace();
     const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
     await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg4 = new CommandRegistry();
     wc.registerCommands(wsReg4.scoped("workspace"));
     await wsReg4.execute("workspace:create", "");
-    const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = localDisplay.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("Workspace already exists");
   });
 });
@@ -1885,7 +1879,7 @@ describe("start(): ^C during workspace creation", () => {
   }
 
   it("cancels creation and returns without connecting to the foreman", async () => {
-    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const localDisplay = makeMockDisplay();
     const localWsFactory = vi.fn(() => new FakeWs() as unknown as import("ws").WebSocket);
     const workspace = makeSlowWorkspace();
     const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
@@ -1902,7 +1896,7 @@ describe("start(): ^C during workspace creation", () => {
     expect(localWsFactory).not.toHaveBeenCalled();
     expect(ctrl.isActive).toBe(false);
     expect(chdirSpy).not.toHaveBeenCalled();
-    const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = localDisplay.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("Workspace creation cancelled");
     expect(printed).toContain("Worker mode not started");
   });
@@ -1965,7 +1959,7 @@ describe("completing a task with a workspace", () => {
     expect(sentMessageTypes(ws)).not.toContain("worker_ready");
     expect(ctrl.hasTask()).toBe(false);
     expect(ctrl.isReserved).toBe(true);
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Workspace reset failed: fetch failed");
     expect(printed).toContain("workspace isn't ready");
 
@@ -2093,7 +2087,7 @@ describe("completing a task with a workspace", () => {
 
     expect(ctrl.isActive).toBe(false);
     expect(sentMessageTypes(ws)).not.toContain("worker_ready");
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).not.toContain("Waiting for tasks");
   });
 
@@ -2161,7 +2155,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
   it("option 0 (wait for next task): prints 'Waiting for tasks'", async () => {
     const { sess } = await makeSession(async () => 0);
     await sess.completeCurrentTask();
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l));
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? ""));
     expect(printed.some(l => l.includes("Waiting for tasks"))).toBe(true);
   });
 
@@ -2170,13 +2164,6 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const result = await sess.completeCurrentTask();
     expect(result).toBe("task-complete");
     expect(sess.isActive).toBe(false);
-  });
-
-  it("option 3 (exit): does NOT call afterTask (workspace will be destroyed)", async () => {
-    const afterTask = vi.fn().mockResolvedValue(undefined);
-    const { sess } = await makeSession(async () => 3, { afterTask });
-    await sess.completeCurrentTask();
-    expect(afterTask).not.toHaveBeenCalled();
   });
 
   it("option 3 (exit): stops worker mode and returns 'exit'", async () => {
@@ -2202,7 +2189,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const { sess, ws } = await makeSession(async () => 0);
     ws.send.mockClear();
     await sess.completeCurrentTask();
-    const msgs = ws.send.mock.calls.map(([s]: [string]) => JSON.parse(s));
+    const msgs = ws.send.mock.calls.map(([s]) => JSON.parse(s));
     const complete = msgs.find((m: { type: string }) => m.type === "task_complete");
     expect(complete?.nextState).toBe("reserved");
   });
@@ -2211,7 +2198,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const { sess, ws } = await makeSession(async () => 0);
     ws.send.mockClear();
     await sess.completeCurrentTask();
-    const msgs = ws.send.mock.calls.map(([s]: [string]) => JSON.parse(s));
+    const msgs = ws.send.mock.calls.map(([s]) => JSON.parse(s));
     expect(msgs.some((m: { type: string }) => m.type === "worker_ready")).toBe(true);
   });
 
@@ -2219,7 +2206,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const { sess, ws } = await makeSession(async () => 2);
     ws.send.mockClear();
     await sess.completeCurrentTask();
-    const msgs = ws.send.mock.calls.map(([s]: [string]) => JSON.parse(s));
+    const msgs = ws.send.mock.calls.map(([s]) => JSON.parse(s));
     expect(msgs.some((m: { type: string }) => m.type === "worker_ready")).toBe(false);
   });
 
@@ -2227,7 +2214,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const { sess, ws } = await makeSession(async () => ({ type: "text" as const, text: "task-123" }));
     ws.send.mockClear();
     await sess.completeCurrentTask();
-    const msgs = ws.send.mock.calls.map(([s]: [string]) => JSON.parse(s));
+    const msgs = ws.send.mock.calls.map(([s]) => JSON.parse(s));
     expect(msgs.some((m: { type: string; taskId?: string }) => m.type === "claim_task" && m.taskId === "task-123")).toBe(true);
   });
 
@@ -2247,7 +2234,7 @@ describe("completeCurrentTask: post-completion prompt", () => {
     const { sess, ws } = await makeSession(async () => ({ type: "text" as const, text: "task-123" }));
     ws.send.mockClear();
     await sess.completeCurrentTask();
-    const msgs = ws.send.mock.calls.map(([s]: [string]) => JSON.parse(s));
+    const msgs = ws.send.mock.calls.map(([s]) => JSON.parse(s));
     expect(msgs.some((m: { type: string }) => m.type === "worker_ready")).toBe(false);
   });
 
@@ -2341,7 +2328,7 @@ describe("stop — complete-and-quit", () => {
     fakeWs.send.mockClear();
     await session.stop();
 
-    const msgs = fakeWs.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const msgs = fakeWs.send.mock.calls.map(([d]) => JSON.parse(d));
     const goodbye = msgs.find((m: { type: string }) => m.type === "worker_goodbye");
     const taskComplete = msgs.find((m: { type: string }) => m.type === "task_complete");
 
@@ -2360,7 +2347,7 @@ describe("stop — complete-and-quit", () => {
     fakeWs.send.mockClear();
     await session.stop();
 
-    const msgs = fakeWs.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const msgs = fakeWs.send.mock.calls.map(([d]) => JSON.parse(d));
     const goodbye = msgs.find((m: { type: string }) => m.type === "worker_goodbye");
     expect(goodbye.stats).toEqual({ inputTokens: 1000, outputTokens: 500, costUsd: 0.05 });
   });
@@ -2373,16 +2360,13 @@ describe("stop — complete-and-quit", () => {
     fakeWs.send.mockClear();
     await session.stop();
 
-    const msgs = fakeWs.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const msgs = fakeWs.send.mock.calls.map(([d]) => JSON.parse(d));
     const goodbye = msgs.find((m: { type: string }) => m.type === "worker_goodbye");
     expect(goodbye.stats).toBeUndefined();
   });
 
-  it("complete-and-quit: skips afterTask (workspace is about to be destroyed anyway)", async () => {
-    // afterTask (workspace reset) is not called during complete-and-quit because
-    // the workspace will be destroyed when the process exits — resetting first is wasteful.
-    const afterTask = vi.fn().mockRejectedValue(new CancelledError());
-    const s = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
+  it("complete-and-quit: sends worker_goodbye and stops worker mode", async () => {
+    const s = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory });
     await s.start();
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue: makeIssue() });
     s.takeNextPrompt();
@@ -2391,10 +2375,9 @@ describe("stop — complete-and-quit", () => {
     fakeWs.send.mockClear();
     await s.stop();
 
-    const msgs = fakeWs.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const msgs = fakeWs.send.mock.calls.map(([d]) => JSON.parse(d));
     expect(msgs.find((m: { type: string }) => m.type === "worker_goodbye")).toBeDefined();
     expect(s.isActive).toBe(false);
-    expect(afterTask).not.toHaveBeenCalled();
   });
 });
 
@@ -2416,7 +2399,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     expect(ws.ping).not.toHaveBeenCalled();
     vi.advanceTimersByTime(25000);
@@ -2427,7 +2410,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // first ping sent, isAlive set to false
     ws.emit("pong");               // pong received, isAlive reset to true
@@ -2440,7 +2423,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // first ping sent, isAlive set to false
     ws.emit("ping");               // foreman's heartbeat ping resets isAlive to true
@@ -2453,7 +2436,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // first ping sent, isAlive set to false
     // no pong emitted
@@ -2466,7 +2449,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws, s } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     expect(fmtStatus(s.agentStatus)).toContain("Connected");
 
     vi.advanceTimersByTime(25000); // ping sent
@@ -2479,7 +2462,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws, factory } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // ping sent
     vi.advanceTimersByTime(25000); // no pong → terminate
@@ -2492,7 +2475,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // first ping sent
     expect(ws.ping).toHaveBeenCalledOnce();
@@ -2513,7 +2496,7 @@ describe("heartbeat", () => {
     vi.useFakeTimers();
     const { ws } = await makeHeartbeatSession();
     ws.emit("open");
-    sendMsg(ws, { type: "hello_ack", status: "ready" });
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
 
     vi.advanceTimersByTime(25000); // first ping sent
 
@@ -2608,7 +2591,7 @@ describe("confirmTaskQuit", () => {
   const openTask: TaskConfirmInfo = { taskNumber: 42, workerId: "test-worker", issueClosed: false };
   const closedTask: TaskConfirmInfo = { taskNumber: 42, workerId: "test-worker", issueClosed: true };
   const noopAgentStatus = new AgentStatus({ agentId: "test" });
-  const noopDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+  const noopDisplay = makeMockDisplay();
 
   beforeEach(() => { noopDisplay.print.mockReset(); noopDisplay.printForemanMessage.mockReset(); });
 
@@ -2628,11 +2611,11 @@ describe("confirmTaskQuit", () => {
 
   it("open issue: prompt mentions task number and worker id", async () => {
     const printAgentStatus = new AgentStatus({ agentId: "test" });
-    const printDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const printDisplay = makeMockDisplay();
     const mockPick = vi.fn().mockResolvedValue(0);
     const sess = new WorkerController(printAgentStatus, printDisplay, makeMockPicker(mockPick), undefined, "");
     await sess.confirmTaskQuit(openTask);
-    const printed = printDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = printDisplay.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("#42");
     expect(printed).toContain("test-worker");
   });
@@ -2660,11 +2643,11 @@ describe("confirmTaskQuit", () => {
 
   it("closed issue: prompt mentions task number", async () => {
     const printAgentStatus = new AgentStatus({ agentId: "test" });
-    const printDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const printDisplay = makeMockDisplay();
     const mockPick = vi.fn().mockResolvedValue(0);
     const sess = new WorkerController(printAgentStatus, printDisplay, makeMockPicker(mockPick), undefined, "");
     await sess.confirmTaskQuit(closedTask);
-    const printed = printDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = printDisplay.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("#42");
   });
 
@@ -2716,7 +2699,7 @@ describe("repo activation flow", () => {
     const ws = new FakeWs();
     const factory = vi.fn().mockReturnValue(ws);
     const sessAg = new AgentStatus({ agentId: AGENT_ID });
-    const disp = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const disp = makeMockDisplay();
     const sess = new WorkerController(sessAg, disp, makeMockPicker(pickFn), undefined, repo, { wsFactory: factory });
     await sess.start();
     return { sess, ws, disp };
@@ -2737,7 +2720,7 @@ describe("repo activation flow", () => {
     const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
     await ackHandled();
-    const sent = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const sent = ws.send.mock.calls.map(([d]) => JSON.parse(d));
     const activateMsg = sent.find((m) => m.type === "activate_repo");
     expect(activateMsg).toBeDefined();
     expect(activateMsg.workerId).toBe(AGENT_ID);
@@ -2772,7 +2755,7 @@ describe("repo activation flow", () => {
     const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
     await ackHandled();
-    const sent = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
+    const sent = ws.send.mock.calls.map(([d]) => JSON.parse(d));
     const activateMsg = sent.find((m) => m.type === "activate_repo");
     expect(activateMsg).toBeUndefined();
   });
@@ -2811,8 +2794,8 @@ describe("repo activation flow", () => {
     const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
     await ackHandled();
-    const printedLines = disp.print.mock.calls.map(([l]: [string]) => l);
-    expect(printedLines.some((l) => l.includes("acme/my-project"))).toBe(true);
+    const printedLines = disp.print.mock.calls.map(([l]) => l);
+    expect(printedLines.some((l) => l?.includes("acme/my-project"))).toBe(true);
   });
 
   it("emits prompts_ready after repo_activated so the main loop can re-start stdin listening", async () => {
@@ -2848,21 +2831,21 @@ function makeSessionWithPickResult(pickResult: number): { s: WorkerController; w
 describe("transitionToIdle — Waiting for tasks message", () => {
   it("prints 'Waiting for tasks...' on the first hello_ack ready after starting worker mode", () => {
     display.print.mockClear();
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Waiting for tasks");
   });
 
   it("prints 'Waiting for tasks...' again after stopping and restarting worker mode", async () => {
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
     await session.stop();
     const newWs = new FakeWs();
     wsFactory.mockReturnValue(newWs);
     await session.start();
     newWs.emit("open");
     display.print.mockClear();
-    sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Waiting for tasks");
   });
 
@@ -2871,8 +2854,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue });
     session.takeNextPrompt();
     display.print.mockClear();
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "assigned" });
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "assigned", repoStatus: "active" });
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).not.toContain("Waiting for tasks");
   });
 
@@ -2881,8 +2864,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue });
     session.takeNextPrompt();
     display.print.mockClear();
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Waiting for tasks");
   });
 
@@ -2897,7 +2880,7 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     const activatedHandled = spyOnNextMessageHandled(s);
     sendMsg(ws, { type: "repo_activated", workerId: AGENT_ID });
     await activatedHandled();
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Waiting for tasks");
   });
 
@@ -2914,8 +2897,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
       sendMsg(ws, { type: "task_assigned", taskId: "42", issue: makeIssue() });
       s.takeNextPrompt();
       display.print.mockClear();
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-      const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
+      const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
       expect(printed).not.toContain("Waiting for tasks");
     } finally {
       chdirSpy.mockRestore();
@@ -2927,8 +2910,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue });
     session.takeNextPrompt();
     display.print.mockClear();
-    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     // Default foremanUrl is wss://brunel.dev → https://brunel.dev
     expect(printed).toContain("https://brunel.dev/repos/owner/repo");
   });
@@ -2946,9 +2929,9 @@ describe("transitionToIdle — Waiting for tasks message", () => {
       sendMsg(ws, { type: "task_assigned", taskId: "42", issue: makeIssue() });
       s.takeNextPrompt();
       display.print.mockClear();
-      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
       await s.runPendingPrepare();
-      const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+      const printed = display.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
       expect(printed).toContain("Waiting for tasks");
     } finally {
       chdirSpy.mockRestore();
@@ -3718,7 +3701,7 @@ describe("/worker:claim: ^C during the workspace reset after completing", () => 
   it("leaves the task complete, sends no claim, and keeps the worker reserved", async () => {
     const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
     try {
-      const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const localDisplay = makeMockDisplay();
       const workspace = makeMockWorkspace();
       const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
       // Picker: "Yes, complete first" is the first option.
@@ -3742,7 +3725,7 @@ describe("/worker:claim: ^C during the workspace reset after completing", () => 
       expect(types).not.toContain("claim_task");
       expect(ctrl.hasTask()).toBe(false);
       expect(ctrl.isReserved).toBe(true);
-      const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      const printed = localDisplay.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
       expect(printed).toContain("Workspace reset cancelled");
     } finally {
       chdirSpy.mockRestore();

@@ -68,7 +68,7 @@ describe("Worker", () => {
   it("send serializes message and calls ws.send", () => {
     const ws = fakeWs();
     const w = Worker.register("w1", ws, fakeRepo());
-    const msg: Wire.ForemanMessage = { type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r" } };
+    const msg: Wire.ForemanMessage = { type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r", status: "assigned" } };
     w.send(msg);
     expect(ws.send).toHaveBeenCalledWith(JSON.stringify(msg), expect.any(Function));
   });
@@ -76,7 +76,7 @@ describe("Worker", () => {
   it("send returns true when OPEN", () => {
     const ws = fakeWs();
     const w = Worker.register("w1", ws, fakeRepo());
-    const result = w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r" } });
+    const result = w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r", status: "assigned" } });
     expect(result).toBe(true);
   });
 
@@ -110,7 +110,7 @@ describe("Worker", () => {
       const ws = fakeWs();
       ws.readyState = 3; // CLOSED
       const w = Worker.register("w1", ws, fakeRepo());
-      w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r" } });
+      w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r", status: "assigned" } });
       expect(ws.send).not.toHaveBeenCalled();
     });
 
@@ -118,7 +118,7 @@ describe("Worker", () => {
       const ws = fakeWs();
       ws.readyState = 3;
       const w = Worker.register("w1", ws, fakeRepo());
-      const result = w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r" } });
+      const result = w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r", status: "assigned" } });
       expect(result).toBe(false);
     });
 

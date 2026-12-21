@@ -12,6 +12,7 @@ import { CommandRegistry } from "../src/agent/controllers/command-controller.js"
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
+import { makeMockDisplay, type MockDisplay, makeMockWsFactory, type MockWsFactory } from "./helpers/worker.js";
 
 function makeMockPicker(fn: (opts: string[]) => Promise<number>): Picker {
   return {
@@ -82,15 +83,15 @@ function sentTaskComplete(ws: FakeWs): Record<string, unknown> | undefined {
   return undefined;
 }
 
-function printedMessages(display: { print: ReturnType<typeof vi.fn> }): string[] {
+function printedMessages(display: MockDisplay): string[] {
   return display.print.mock.calls.map((a) => stripAnsi(String(a[0])));
 }
 
 // ── Test harness ──────────────────────────────────────────────────────────────
 
 let fakeWs: FakeWs;
-let wsFactory: ReturnType<typeof vi.fn>;
-let display: { print: ReturnType<typeof vi.fn>; printForemanMessage: ReturnType<typeof vi.fn> };
+let wsFactory: MockWsFactory;
+let display: MockDisplay;
 let session: WorkerController;
 let registry: CommandRegistry;
 
@@ -115,8 +116,8 @@ async function getStartHandler(s: WorkerController): Promise<(args: string) => P
 
 beforeEach(() => {
   fakeWs = new FakeWs();
-  wsFactory = vi.fn().mockReturnValue(fakeWs);
-  display = { print: vi.fn(), printForemanMessage: vi.fn() };
+  wsFactory = makeMockWsFactory().mockReturnValue(fakeWs);
+  display = makeMockDisplay();
   session = makeSession();
   registry = new CommandRegistry();
   session.registerCommands(registry.scoped("worker"));

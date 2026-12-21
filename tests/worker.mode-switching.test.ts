@@ -133,7 +133,7 @@ afterEach(() => {
  * Cleans up the persistent bar to avoid resize-listener accumulation.
  */
 async function runAgent(workerMode: boolean, agentOverride?: BrunelAgent): Promise<BrunelAgent> {
-  const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+  const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
     throw new Error("__process_exit__");
   }) as unknown as ReturnType<typeof vi.spyOn>;
   const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});

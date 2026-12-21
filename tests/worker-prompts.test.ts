@@ -15,7 +15,7 @@ describe("buildInitialPrompt", () => {
       labels: ["bug"],
       repoUrl: "https://github.com/x/y",
       status: "assigned",
-    });
+    }, false);
     expect(p).toContain("#42");
     expect(p).toContain("Fix bug");
     expect(p).toContain("It crashes");
@@ -31,7 +31,7 @@ describe("buildInitialPrompt", () => {
       labels: [],
       repoUrl: "https://github.com/x/y",
       status: "assigned",
-    });
+    }, false);
     expect(p).toContain("no description");
   });
 
@@ -43,7 +43,7 @@ describe("buildInitialPrompt", () => {
       labels: [],
       repoUrl: "https://github.com/x/y",
       status: "assigned",
-    });
+    }, false);
     expect(p).toContain("no description");
   });
 
@@ -55,7 +55,7 @@ describe("buildInitialPrompt", () => {
       labels: [],
       repoUrl: "https://github.com/x/y",
       status: "assigned",
-    });
+    }, false);
     expect(p).toContain("(none)");
   });
 
@@ -100,7 +100,7 @@ describe("buildInitialPrompt", () => {
       number: 1, title: "T",
       body: "First paragraph.\r\n\r\nSecond paragraph.",
       labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
-    });
+    }, false);
     expect(p).toContain("Second paragraph.");
     expect(p).not.toContain("\r");
   });
@@ -112,7 +112,7 @@ describe("buildInitialPrompt", () => {
         { author: "alice", body: "We decided to go with option B.", createdAt: "2024-01-01T00:00:00Z" },
         { author: "bob", body: "Sounds good to me.", createdAt: "2024-01-02T00:00:00Z" },
       ],
-    });
+    }, false);
     expect(p).toContain("alice");
     expect(p).toContain("We decided to go with option B.");
     expect(p).toContain("bob");
@@ -123,14 +123,14 @@ describe("buildInitialPrompt", () => {
     const p = buildInitialPrompt({
       number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
       comments: [],
-    });
+    }, false);
     expect(p).not.toContain("Comments on the issue");
   });
 
   it("omits the comments section when comments is undefined", () => {
     const p = buildInitialPrompt({
       number: 1, title: "T", body: "body", labels: [], repoUrl: "https://github.com/x/y", status: "assigned",
-    });
+    }, false);
     expect(p).not.toContain("Comments on the issue");
   });
 
@@ -140,7 +140,7 @@ describe("buildInitialPrompt", () => {
       comments: [
         { author: "alice", body: "First line.\r\nSecond line.", createdAt: "2024-01-01T00:00:00Z" },
       ],
-    });
+    }, false);
     expect(p).toContain("Second line.");
     expect(p).not.toContain("\r");
   });

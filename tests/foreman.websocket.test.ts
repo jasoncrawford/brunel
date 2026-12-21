@@ -87,13 +87,13 @@ afterEach(() => {
     const clients = openClients.splice(0);
     const alive = clients.filter((c) => c.readyState !== WebSocket.CLOSED);
     if (alive.length === 0) {
-      wss.close(() => httpServer.close(resolve));
+      wss.close(() => httpServer.close(() => resolve()));
       return;
     }
     let pending = alive.length;
     for (const c of alive) {
       c.once("close", () => {
-        if (--pending === 0) wss.close(() => httpServer.close(resolve));
+        if (--pending === 0) wss.close(() => httpServer.close(() => resolve()));
       });
       c.close();
     }
@@ -620,7 +620,7 @@ describe("worker secret enforcement", () => {
       expect(Worker.fromRegistry("w1")).toBeUndefined();
     } finally {
       await closeClient(ws);
-      await new Promise<void>((r) => secretWss.close(() => server.close(r)));
+      await new Promise<void>((r) => secretWss.close(() => server.close(() => r())));
     }
   });
 
@@ -637,7 +637,7 @@ describe("worker secret enforcement", () => {
         await closeClient(ws);
       }
     } finally {
-      await new Promise<void>((r) => secretWss.close(() => server.close(r)));
+      await new Promise<void>((r) => secretWss.close(() => server.close(() => r())));
     }
   });
 
@@ -692,7 +692,7 @@ describe("worker WebSocket connection", () => {
     expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
 
     ws.close();
-    await new Promise<void>((resolve) => wss.close(() => server.close(resolve)));
+    await new Promise<void>((resolve) => wss.close(() => server.close(() => resolve())));
   });
 
   it("foreman rejects connections not at /worker path (regression guard)", async () => {
@@ -711,13 +711,13 @@ describe("worker WebSocket connection", () => {
       })
     ).rejects.toThrow();
 
-    await new Promise<void>((resolve) => wss.close(() => server.close(resolve)));
+    await new Promise<void>((resolve) => wss.close(() => server.close(() => resolve())));
   });
 });
 
 describe("worker disconnect DB logging", () => {
   it("calls ForemanMessage.log with worker_disconnected when a registered worker disconnects", async () => {
-    const logSpy = vi.spyOn(ForemanMessage, "log").mockReturnValue(undefined);
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
 
     const server = http.createServer();
     const localTm = await createTestTaskManager();
@@ -746,11 +746,11 @@ describe("worker disconnect DB logging", () => {
     });
     expect(typeof disconnectCall![0].payload.code).toBe("number");
 
-    await new Promise<void>((r) => testWss.close(() => server.close(r)));
+    await new Promise<void>((r) => testWss.close(() => server.close(() => r())));
   });
 
   it("includes the current taskId in the disconnect event when worker had an active task", async () => {
-    const logSpy = vi.spyOn(ForemanMessage, "log").mockReturnValue(undefined);
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
 
     await Task.upsert("42", 42, "owner/repo", "Some task", "Body", []);
     taskManager.trackIssue(42);
@@ -780,7 +780,7 @@ describe("worker disconnect DB logging", () => {
     expect(disconnectCall).toBeDefined();
     expect(disconnectCall![0].taskId).toBe("42");
 
-    await new Promise<void>((r) => testWss.close(() => server.close(r)));
+    await new Promise<void>((r) => testWss.close(() => server.close(() => r())));
   });
 });
 
@@ -1184,7 +1184,7 @@ describe("keepalive ping", () => {
 
     ws.close();
     await new Promise<void>((resolve) => ws.once("close", resolve));
-    await new Promise<void>((resolve) => testWss.close(() => srv.close(resolve)));
+    await new Promise<void>((resolve) => testWss.close(() => srv.close(() => resolve())));
   });
 });
 
@@ -1238,7 +1238,7 @@ describe("graceful shutdown", () => {
   });
 
   it("logs worker_disconnected with code 1001 when shutdown closes a registered worker", async () => {
-    const logSpy = vi.spyOn(ForemanMessage, "log").mockReturnValue(undefined);
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
     const srv = http.createServer();
     const localTm = await createTestTaskManager();
     const localForemanWss = new ForemanWss({ server: srv, config: defaultCfg });
@@ -1262,7 +1262,7 @@ describe("graceful shutdown", () => {
     });
     expect(disconnectCall![0].payload.code).toBe(1001);
 
-    await new Promise<void>((r) => testWss.close(() => srv.close(r)));
+    await new Promise<void>((r) => testWss.close(() => srv.close(() => r())));
   });
 
   it("terminates zombie connections that stop responding to pings", async () => {
@@ -1296,7 +1296,7 @@ describe("graceful shutdown", () => {
     const closed = new Promise<void>((r) => rawSocket.once("close", r));
     await closed;
 
-    await new Promise<void>((r) => localForemanWss.wss.close(() => srv.close(r)));
+    await new Promise<void>((r) => localForemanWss.wss.close(() => srv.close(() => r())));
   }, 2000);
 
   it("keeps connections alive when pongs are received", async () => {
@@ -1332,7 +1332,7 @@ describe("graceful shutdown", () => {
 
     liveWs.close();
     await new Promise<void>((r) => liveWs.once("close", r));
-    await new Promise<void>((r) => localForemanWss.wss.close(() => srv.close(r)));
+    await new Promise<void>((r) => localForemanWss.wss.close(() => srv.close(() => r())));
   });
 });
 
@@ -1439,7 +1439,7 @@ describe("GitHub token auth in worker_hello", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       await closeClient(ws);
-      await new Promise<void>((r) => secretWss.close(() => srv.close(r)));
+      await new Promise<void>((r) => secretWss.close(() => srv.close(() => r())));
     }
   });
 
@@ -1464,7 +1464,7 @@ describe("GitHub token auth in worker_hello", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       await closeClient(ws);
-      await new Promise<void>((r) => appWss.close(() => srv.close(r)));
+      await new Promise<void>((r) => appWss.close(() => srv.close(() => r())));
     }
   });
 
@@ -1519,7 +1519,7 @@ describe("GitHub token auth in worker_hello", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       await closeClient(ws);
-      await new Promise<void>((r) => secretWss.close(() => srv.close(r)));
+      await new Promise<void>((r) => secretWss.close(() => srv.close(() => r())));
     }
   });
 
