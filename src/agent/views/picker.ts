@@ -46,6 +46,74 @@ export type PickQuestionResult =
 /** Minimal display interface needed to clear/restore the status bar around picker menus. */
 export type PickerDisplay = { startPicker(): void; stopPicker(): void };
 
+// ── MenuArea ──────────────────────────────────────────────────────────────────
+
+/**
+ * Owns the block of terminal rows a picker menu occupies, so it can be redrawn
+ * or erased in place. Lines longer than the terminal width wrap onto several
+ * physical rows; MenuArea measures each line and tracks the cursor in physical
+ * rows, so cursor movement stays correct however the lines wrap (issue #1331).
+ *
+ * Assumes nothing below the menu needs preserving (the status bar is cleared
+ * by display.startPicker() while a picker is active), so redraws erase to the
+ * end of the screen — this also clears leftover rows when a redraw is shorter.
+ */
+class MenuArea {
+  private lines: string[] = [];
+  private heights: number[] = [];
+  /** Cursor position, in physical rows below the top of the menu. */
+  private cursorRow = 0;
+
+  /** Draws the menu (first call) or redraws it in place; leaves the cursor below the last line. */
+  draw(lines: string[]): void {
+    let out = this.lines.length > 0 ? this.toTop() + "\x1b[J" : "";
+    for (const line of lines) out += line + "\x1b[K\r\n";
+    process.stdout.write(out);
+    const cols = MenuArea.columns();
+    this.lines = lines;
+    this.heights = lines.map(line => Math.max(1, Math.ceil(MenuArea.visibleWidth(line) / cols)));
+    this.cursorRow = this.heights.reduce((a, b) => a + b, 0);
+  }
+
+  /** Erases the menu, leaving the cursor where the menu started. */
+  erase(): void {
+    process.stdout.write(this.toTop() + "\x1b[J");
+    this.lines = [];
+    this.heights = [];
+    this.cursorRow = 0;
+  }
+
+  /** Moves the cursor to just after the last visible character of line `i` (for inline text entry). */
+  cursorToEndOf(i: number): void {
+    const cols = MenuArea.columns();
+    const width = MenuArea.visibleWidth(this.lines[i]);
+    let row = Math.floor(width / cols);
+    let col = width % cols;
+    // A line that exactly fills its last row: rest the cursor on the final column.
+    if (row >= this.heights[i]) { row = this.heights[i] - 1; col = cols - 1; }
+    const target = this.heights.slice(0, i).reduce((a, b) => a + b, 0) + row;
+    const delta = target - this.cursorRow;
+    let out = delta < 0 ? `\x1b[${-delta}A` : delta > 0 ? `\x1b[${delta}B` : "";
+    out += "\r";
+    if (col > 0) out += `\x1b[${col}C`;
+    process.stdout.write(out);
+    this.cursorRow = target;
+  }
+
+  private toTop(): string {
+    return (this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : "") + "\r";
+  }
+
+  private static columns(): number {
+    const cols = process.stdout.columns;
+    return cols && cols > 0 ? cols : Infinity;
+  }
+
+  private static visibleWidth(str: string): number {
+    return [...str.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")].length;
+  }
+}
+
 // ── Picker class ──────────────────────────────────────────────────────────────
 
 /**
@@ -105,26 +173,18 @@ export class Picker {
         return Picker.pickerLine(text, i === idx, marker);
       };
 
-      for (let i = 0; i < count; i++) {
-        process.stdout.write(renderLine(i) + "\r\n");
-      }
-
-      function positionTextCursor() {
-        // Move up from below last line to text-entry row; position after "▶ " (3 cols) + prefix + textBuf
-        process.stdout.write(`\x1b[${count - otherIdx}A\r\x1b[${3 + textEntryPrefix.length + textBuf.length}C`);
-      }
+      const menu = new MenuArea();
+      const lines = () => Array.from({ length: count }, (_, i) => renderLine(i));
 
       function redraw() {
-        process.stdout.write(`\x1b[${count}A\r`);
-        for (let i = 0; i < count; i++) {
-          process.stdout.write(renderLine(i) + "\x1b[K\r\n");
-        }
-        if (idx === otherIdx && textMode) positionTextCursor();
+        menu.draw(lines());
+        if (idx === otherIdx && textMode) menu.cursorToEndOf(otherIdx);
       }
+
+      redraw();
 
       function navigateTo(newIdx: number) {
         if (idx === otherIdx && textMode) {
-          process.stdout.write(`\x1b[${count - otherIdx}B`);
           textMode = false;
           textBuf = "";
         }
@@ -134,10 +194,7 @@ export class Picker {
       }
 
       function eraseMenu() {
-        if (textMode) process.stdout.write(`\x1b[${count - otherIdx}B`);
-        process.stdout.write(`\x1b[${count}A\r`);
-        for (let i = 0; i < count; i++) process.stdout.write("\x1b[K\r\n");
-        process.stdout.write(`\x1b[${count}A\r`);
+        menu.erase();
       }
 
       function finish(result: number | PickResult) {
@@ -165,7 +222,7 @@ export class Picker {
         for (const ch of data) {
           if (textMode) {
             if (ch === "\r" || ch === "\n") {
-              process.stdout.write("\r\n");
+              menu.draw(lines()); // park the cursor below the menu
               finish({ type: "other", text: textBuf });
               return;
             } else if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
@@ -219,19 +276,17 @@ export class Picker {
       const count = options.length;
       const selected = new Set<number>();
 
-      if (promptStr) process.stdout.write(promptStr + "\n");
-      for (let i = 0; i < count; i++) {
-        const check = selected.has(i) ? "◉" : "○";
-        process.stdout.write(Picker.pickerLine(`${check} ${options[i]}`, i === idx) + "\n");
+      if (promptStr) process.stdout.write(promptStr + "\r\n");
+
+      const menu = new MenuArea();
+      function redraw() {
+        menu.draw(options.map((opt, i) => {
+          const check = selected.has(i) ? "◉" : "○";
+          return Picker.pickerLine(`${check} ${opt}`, i === idx);
+        }));
       }
 
-      function redraw() {
-        process.stdout.write(`\x1b[${count}A\r`);
-        for (let i = 0; i < count; i++) {
-          const check = selected.has(i) ? "◉" : "○";
-          process.stdout.write(Picker.pickerLine(`${check} ${options[i]}`, i === idx) + "\x1b[K\r\n");
-        }
-      }
+      redraw();
 
       function onData(raw: string) {
         if (done) return;
@@ -317,30 +372,18 @@ export class Picker {
         }
       };
 
-      // After a full redraw (cursor below last line), position cursor at end of Other: text
-      function positionTextCursor() {
-        // Move up from below-last-line to Other: row, then right past the visible prefix
-        // Visible prefix: "▶ "(2) + numStr(1) + ". "(2) + "Other: "(7) = 12 chars + textBuf
-        process.stdout.write(`\x1b[${count - otherIdx}A\r\x1b[${12 + textBuf.length}C`);
-      }
-
-      for (let i = 0; i < count; i++) {
-        process.stdout.write(renderLine(i) + "\r\n");
-      }
+      const menu = new MenuArea();
 
       function redraw() {
-        process.stdout.write(`\x1b[${count}A\r`);
-        for (let i = 0; i < count; i++) {
-          process.stdout.write(renderLine(i) + "\x1b[K\r\n");
-        }
-        // When Other: is selected, position terminal cursor at end of text entry area
-        if (idx === otherIdx) positionTextCursor();
+        menu.draw(all.map((_, i) => renderLine(i)));
+        // When Other: is selected, put the terminal cursor at the end of the text entry
+        if (idx === otherIdx) menu.cursorToEndOf(otherIdx);
       }
+
+      redraw();
 
       function navigateTo(newIdx: number) {
         if (idx === otherIdx && textMode) {
-          // Move cursor from Other: line back to below last line before redrawing
-          process.stdout.write(`\x1b[${count - otherIdx}B`);
           textMode = false;
           textBuf = "";
         }
@@ -365,8 +408,9 @@ export class Picker {
         data = data.replace(/\x1b./gs, "");
         for (const ch of data) {
           if (textMode) {
-            // Inline text entry for Other: — write chars directly (cursor already positioned)
+            // Inline text entry for Other: — each edit redraws, so a wrapping answer stays tracked
             if (ch === "\r" || ch === "\n") {
+              menu.draw(all.map((_, i) => renderLine(i))); // park the cursor below the menu
               finish({ type: "other", text: textBuf });
               return;
             } else if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
@@ -374,7 +418,7 @@ export class Picker {
             else if (ch === "\x7f" || ch === "\x08") {
               if (textBuf.length > 0) {
                 textBuf = textBuf.slice(0, -1);
-                process.stdout.write("\x08 \x08");
+                redraw();
               }
             } else if (ch === "\x03") {
               done = true;
@@ -384,7 +428,7 @@ export class Picker {
               return;
             } else if (ch.charCodeAt(0) >= 32) {
               textBuf += ch;
-              process.stdout.write(ch);
+              redraw();
             }
           } else {
             if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
@@ -394,6 +438,7 @@ export class Picker {
                 finish({ type: "discuss" });
               } else if (idx === otherIdx) {
                 // Already in textMode; Enter submits (textBuf is empty if they just navigated here)
+                menu.draw(all.map((_, i) => renderLine(i))); // park the cursor below the menu
                 finish({ type: "other", text: textBuf });
               } else {
                 finish({ type: "answer", value: options[idx].label });
@@ -471,21 +516,16 @@ export class Picker {
         return selected ? `▶ ${label}  ${displays[i]}` : s.dim(full);
       };
 
-      for (let row = 0; row < totalRows; row++) {
-        process.stdout.write(renderLine(row, false) + "\r\n");
-      }
+      const menu = new MenuArea();
 
       function redraw(finished = false) {
-        process.stdout.write(`\x1b[${totalRows}A\r`);
-        for (let row = 0; row < totalRows; row++) {
-          process.stdout.write(renderLine(row, finished) + "\x1b[K\r\n");
-        }
+        menu.draw(Array.from({ length: totalRows }, (_, row) => renderLine(row, finished)));
       }
 
+      redraw();
+
       function eraseMenu() {
-        process.stdout.write(`\x1b[${totalRows}A\r`);
-        for (let row = 0; row < totalRows; row++) process.stdout.write("\x1b[K\r\n");
-        process.stdout.write(`\x1b[${totalRows}A\r`);
+        menu.erase();
       }
 
       function cycle(direction: 1 | -1) {

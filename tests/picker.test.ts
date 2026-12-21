@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { Picker, PickerCancelledError } from "../src/agent/views/picker.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
+import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // ── Bar management ────────────────────────────────────────────────────────────
 //
@@ -286,7 +287,7 @@ describe("Picker: textEntryPrefix option (issue #1007)", () => {
     });
     const picker = new Picker();
 
-    const prefix = "Claim a specific task: "; // 23 chars → cursor col = 3 + 23 = 26
+    const prefix = "Claim a specific task: "; // 23 chars → cursor col = 2 ("▶ ") + 23 = 25
     const promise = picker.pick(
       ["Option A", "Claim a specific task:", "Option C"],
       { textEntryIndex: 1, textEntryPrefix: prefix },
@@ -296,8 +297,8 @@ describe("Picker: textEntryPrefix option (issue #1007)", () => {
     await promise;
 
     const all = written.join("");
-    // Cursor should move right by 3 (▶ space) + 23 (prefix) = 26 columns
-    expect(all).toContain("\x1b[26C");
+    // Cursor should move right by 2 ("▶ ") + 23 (prefix) = 25 columns
+    expect(all).toContain("\x1b[25C");
     // Must NOT use the old hard-coded 10 value for this prefix
     expect(all).not.toContain("\x1b[10C");
   });
@@ -390,5 +391,197 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
     await promise;
 
     expect(display.stopPicker).toHaveBeenCalled();
+  });
+});
+
+// ── Wrapped rows (issue #1331) ────────────────────────────────────────────────
+//
+// The bug: redraws moved the cursor up by the number of *options*, not the
+// number of *terminal rows* they occupy. Options long enough to wrap left stale
+// copies on screen every time the selection moved.
+
+describe("Picker: options that wrap across multiple terminal rows (issue #1331)", () => {
+  const COLS = 40;
+  let term: VirtualTerminal;
+  let originalColumns: number | undefined;
+
+  const UP = "\x1b[A";
+  const DOWN = "\x1b[B";
+  const long = (name: string) =>
+    `${name} has a fairly long description that will certainly wrap across several rows of a narrow terminal.`;
+
+  beforeEach(() => {
+    term = new VirtualTerminal(COLS);
+    originalColumns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: COLS, configurable: true, writable: true });
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      term.write(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+    Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true, writable: true });
+  });
+
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+  it("pickQuestion(): arrowing up and down leaves exactly one copy of each option", async () => {
+    const picker = new Picker();
+    const opts = [
+      { label: "Ella", description: long("Ella") },
+      { label: "Billie", description: long("Billie") },
+      { label: "Sarah", description: long("Sarah") },
+    ];
+    const promise = picker.pickQuestion(opts);
+    for (const key of [DOWN, DOWN, UP, DOWN, DOWN, UP, UP, UP]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "1. Ella")).toBe(1);
+    expect(count(screen, "2. Billie")).toBe(1);
+    expect(count(screen, "3. Sarah")).toBe(1);
+    expect(count(screen, "4. Other:")).toBe(1);
+    expect(count(screen, "5. Let's discuss")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+    // Last key press landed back on option 1 (Ella), from Other: via Sarah, Billie.
+    expect(term.lines()[0]).toMatch(/^▶ 1\. Ella/);
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "answer", value: "Ella" });
+  });
+
+  it("pickQuestion(): typing into Other: below wrapped options writes on the Other: row", async () => {
+    const picker = new Picker();
+    const opts = [
+      { label: "Ella", description: long("Ella") },
+      { label: "Billie", description: long("Billie") },
+    ];
+    const promise = picker.pickQuestion(opts);
+    process.stdin.emit("data", "3"); // jump to Other:
+    process.stdin.emit("data", "hi");
+    process.stdin.emit("data", UP); // leave text mode
+    process.stdin.emit("data", DOWN); // and come back
+
+    const screen = term.text();
+    expect(count(screen, "1. Ella")).toBe(1);
+    expect(count(screen, "2. Billie")).toBe(1);
+    expect(count(screen, "Other:")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+
+    process.stdin.emit("data", "yo");
+    expect(term.lines()).toContain("▶ 3. Other: yo");
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "yo" });
+
+    // Submitting parks the cursor below the menu, so later output doesn't overwrite it
+    process.stdout.write("NEXT");
+    const lines = term.lines();
+    expect(lines[lines.length - 1]).toBe("NEXT");
+    expect(term.text()).toContain("4. Let's discuss");
+  });
+
+  it("pickQuestion(): typing an Other: answer long enough to wrap does not duplicate rows", async () => {
+    const picker = new Picker();
+    const promise = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN); // Other:
+    const answer = "an answer that is long enough to wrap past the edge of the terminal";
+    for (const ch of answer) process.stdin.emit("data", ch);
+    process.stdin.emit("data", DOWN); // Let's discuss
+    process.stdin.emit("data", UP); // back to Other: (text cleared)
+    process.stdin.emit("data", UP); // Yes
+
+    const screen = term.text();
+    expect(count(screen, "1. Yes")).toBe(1);
+    expect(count(screen, "Other:")).toBe(1);
+    expect(count(screen, "Let's discuss")).toBe(1);
+    expect(screen).not.toContain("edge of");
+    expect(term.lines()).toHaveLength(3);
+
+    process.stdin.emit("data", "\r");
+    await promise;
+  });
+
+  it("pick(): arrowing leaves exactly one copy of each wrapped option", async () => {
+    const picker = new Picker();
+    const promise = picker.pick([long("Alpha"), long("Beta"), long("Gamma")]);
+    for (const key of [DOWN, DOWN, DOWN, UP]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "Alpha has")).toBe(1);
+    expect(count(screen, "Beta has")).toBe(1);
+    expect(count(screen, "Gamma has")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe(2);
+  });
+
+  it("pick(): text entry row above wrapped options keeps typed text on its own row", async () => {
+    const picker = new Picker();
+    const promise = picker.pick(
+      ["Short", "Other:", long("Alpha"), long("Beta")],
+      { textEntryIndex: 1 },
+    );
+    process.stdin.emit("data", DOWN); // text entry
+    process.stdin.emit("data", "x");
+    process.stdin.emit("data", DOWN); // Alpha
+    process.stdin.emit("data", UP); // back to text entry
+    process.stdin.emit("data", "ok");
+
+    const screen = term.text();
+    expect(count(screen, "Alpha has")).toBe(1);
+    expect(count(screen, "Beta has")).toBe(1);
+    expect(count(screen, "Other:")).toBe(1);
+    expect(term.lines()[1]).toBe("▶ Other: ok");
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "ok" });
+  });
+
+  it("pick(): Escape erases all wrapped rows", async () => {
+    const picker = new Picker();
+    const promise = picker.pick([long("Alpha"), long("Beta")], { escapable: true });
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", "\x1b");
+    await expect(promise).resolves.toEqual({ type: "cancelled" });
+    expect(term.text()).toBe("");
+  });
+
+  it("pickMultiple(): arrowing and toggling leaves exactly one copy of each wrapped option", async () => {
+    const picker = new Picker();
+    const promise = picker.pickMultiple([long("Alpha"), long("Beta")]);
+    for (const key of [DOWN, " ", UP, DOWN]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "Alpha has")).toBe(1);
+    expect(count(screen, "Beta has")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual([1]);
+  });
+
+  it("pickSettingsMenu(): arrowing leaves exactly one copy of each wrapped row", async () => {
+    const picker = new Picker();
+    const promise = picker.pickSettingsMenu(
+      [
+        { label: "model", display: long("Model") },
+        { label: "effort", display: long("Effort") },
+      ],
+      () => {},
+    );
+    for (const key of [DOWN, DOWN, UP]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "Model has")).toBe(1);
+    expect(count(screen, "Effort has")).toBe(1);
+    expect(count(screen, "Arrows to choose")).toBe(1);
+
+    process.stdin.emit("data", "\x1b");
+    await promise;
+    expect(term.text()).toBe("");
   });
 });
