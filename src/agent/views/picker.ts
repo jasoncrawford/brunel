@@ -82,46 +82,97 @@ export type PickerDisplay = { startPicker(): void; stopPicker(): void };
  * Assumes nothing below the menu needs preserving (the status bar is cleared
  * by display.startPicker() while a picker is active), so redraws erase to the
  * end of the screen — this also clears leftover rows when a redraw is shorter.
+ *
+ * Redraws itself when the terminal is resized (issue #1343). Terminals differ
+ * on resize: most reflow wrapped lines to the new width, some (xterm) leave the
+ * rows where they were. The cursor's distance from the top of the menu is
+ * therefore taken as the larger of the two, so the erase always covers the old
+ * menu — at worst it also erases a few rows of earlier output above it.
+ * Call close() when the picker finishes to stop listening for resizes.
  */
 class MenuArea {
   private lines: string[] = [];
-  private heights: number[] = [];
-  /** Cursor position, in physical rows below the top of the menu. */
-  private cursorRow = 0;
+  /** Width the lines were last drawn at. */
+  private drawnCols = Infinity;
+  /** Line whose end the cursor sits at (inline text entry), or null when it is below the menu. */
+  private cursorLine: number | null = null;
+  private listening = false;
+  private readonly onResize = () => this.redrawAfterResize();
 
   /** Draws the menu (first call) or redraws it in place; leaves the cursor below the last line. */
   draw(lines: string[]): void {
-    let out = this.lines.length > 0 ? this.toTop() + "\x1b[J" : "";
+    let out = this.lines.length > 0 ? MenuArea.up(this.cursorRowAt(this.drawnCols)) + "\x1b[J" : "";
     for (const line of lines) out += line + "\x1b[K\r\n";
     process.stdout.write(out);
-    const cols = MenuArea.columns();
     this.lines = lines;
-    this.heights = lines.map(line => MenuArea.layout(line, cols).rows);
-    this.cursorRow = this.heights.reduce((a, b) => a + b, 0);
+    this.drawnCols = MenuArea.columns();
+    this.cursorLine = null;
+    if (!this.listening) {
+      process.stdout.on("resize", this.onResize);
+      this.listening = true;
+    }
   }
 
   /** Erases the menu, leaving the cursor where the menu started. */
   erase(): void {
-    process.stdout.write(this.toTop() + "\x1b[J");
+    process.stdout.write(MenuArea.up(this.cursorRowAt(this.drawnCols)) + "\x1b[J");
     this.lines = [];
-    this.heights = [];
-    this.cursorRow = 0;
+    this.cursorLine = null;
+    this.close();
+  }
+
+  /** Stops listening for terminal resizes. Call when the picker finishes. */
+  close(): void {
+    if (!this.listening) return;
+    process.stdout.off("resize", this.onResize);
+    this.listening = false;
   }
 
   /** Moves the cursor to just after the last visible character of line `i` (for inline text entry). */
   cursorToEndOf(i: number): void {
-    const { endRow: row, endCol: col } = MenuArea.layout(this.lines[i], MenuArea.columns());
-    const target = this.heights.slice(0, i).reduce((a, b) => a + b, 0) + row;
-    const delta = target - this.cursorRow;
+    const cols = this.drawnCols;
+    const current = this.cursorRowAt(cols);
+    const target = this.endOfLinePos(i, cols);
+    const delta = target.row - current;
     let out = delta < 0 ? `\x1b[${-delta}A` : delta > 0 ? `\x1b[${delta}B` : "";
     out += "\r";
-    if (col > 0) out += `\x1b[${col}C`;
+    if (target.col > 0) out += `\x1b[${target.col}C`;
     process.stdout.write(out);
-    this.cursorRow = target;
+    this.cursorLine = i;
   }
 
-  private toTop(): string {
-    return (this.cursorRow > 0 ? `\x1b[${this.cursorRow}A` : "") + "\r";
+  private redrawAfterResize(): void {
+    if (this.lines.length === 0) return;
+    const cursorLine = this.cursorLine;
+    // Rows between the cursor and the menu top: as drawn (terminal didn't
+    // reflow) or re-wrapped at the new width (terminal reflowed). Use the larger.
+    const up = Math.max(this.cursorRowAt(this.drawnCols), this.cursorRowAt(MenuArea.columns()));
+    process.stdout.write(MenuArea.up(up) + "\x1b[J");
+    const lines = this.lines;
+    this.lines = [];
+    this.draw(lines);
+    if (cursorLine !== null) this.cursorToEndOf(cursorLine);
+  }
+
+  /** Physical rows from the top of the menu to the cursor, if the lines were wrapped at `cols`. */
+  private cursorRowAt(cols: number): number {
+    if (this.cursorLine === null) return this.heightsAt(cols).reduce((a, b) => a + b, 0);
+    return this.endOfLinePos(this.cursorLine, cols).row;
+  }
+
+  private heightsAt(cols: number): number[] {
+    return this.lines.map(line => MenuArea.layout(line, cols).rows);
+  }
+
+  /** Screen position (relative to the menu top) just after the last visible character of line `i`. */
+  private endOfLinePos(i: number, cols: number): { row: number; col: number } {
+    const above = this.heightsAt(cols).slice(0, i).reduce((a, b) => a + b, 0);
+    const { endRow, endCol } = MenuArea.layout(this.lines[i], cols);
+    return { row: above + endRow, col: endCol };
+  }
+
+  private static up(rows: number): string {
+    return (rows > 0 ? `\x1b[${rows}A` : "") + "\r";
   }
 
   private static columns(): number {
@@ -242,6 +293,7 @@ export class Picker {
       function teardown() {
         done = true;
         unsubscribeAbort();
+        menu.close();
         process.stdin.removeListener("data", onData);
         display?.stopPicker();
       }
@@ -282,12 +334,13 @@ export class Picker {
             } else if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
             else if (ch === "\x11")   { navigateTo((idx + 1) % count); }
             else if (ch === "\x7f" || ch === "\x08") {
-              if (textBuf.length > 0) { textBuf = textBuf.slice(0, -1); process.stdout.write("\x08 \x08"); }
+              // Redraw on each edit (rather than echoing) so wrapped text and resizes stay tracked
+              if (textBuf.length > 0) { textBuf = textBuf.slice(0, -1); redraw(); }
             } else if (ch === "\x03") {
               eraseMenu();
               if (hasConfig) { finish({ type: "cancelled" }); } else { finish(-1); }
               return;
-            } else if (ch.charCodeAt(0) >= 32) { textBuf += ch; process.stdout.write(ch); }
+            } else if (ch.charCodeAt(0) >= 32) { textBuf += ch; redraw(); }
           } else {
             if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
             else if (ch === "\x11") { navigateTo((idx + 1) % count); }
@@ -331,14 +384,14 @@ export class Picker {
       const count = options.length;
       const selected = new Set<number>();
 
-      if (promptStr) process.stdout.write(promptStr + "\r\n");
-
       const menu = new MenuArea();
       function redraw() {
-        menu.draw(options.map((opt, i) => {
+        const lines = options.map((opt, i) => {
           const check = selected.has(i) ? "◉" : "○";
           return Picker.pickerLine(`${check} ${opt}`, i === idx);
-        }));
+        });
+        // The prompt is part of the menu block so a resize redraw keeps it with the options
+        menu.draw(promptStr ? [promptStr, ...lines] : lines);
       }
 
       redraw();
@@ -350,6 +403,7 @@ export class Picker {
       function teardown() {
         done = true;
         unsubscribeAbort();
+        menu.close();
         process.stdin.removeListener("data", onData);
         display?.stopPicker();
       }
@@ -471,6 +525,7 @@ export class Picker {
       function teardown() {
         done = true;
         unsubscribeAbort();
+        menu.close();
         process.stdin.removeListener("data", onData);
         display?.stopPicker();
       }
@@ -628,6 +683,7 @@ export class Picker {
         done = true;
         process.stdin.removeListener("data", onData);
         if (erase) { eraseMenu(); } else { redraw(true); }
+        menu.close();
         display?.stopPicker();
         resolve({ type: "cancelled" });
       }

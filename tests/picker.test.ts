@@ -701,6 +701,17 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
       expect(term.text()).toBe("");
     });
 
+    it(`${name}: abort removes the resize listener`, async () => {
+      const before = process.stdout.listenerCount("resize");
+      const ac = new AbortController();
+      const promise = start(new Picker(newDisplay()), ac.signal);
+      expect(process.stdout.listenerCount("resize")).toBe(before + 1);
+
+      ac.abort();
+      await expect(promise).rejects.toBeInstanceOf(PickerAbortedError);
+      expect(process.stdout.listenerCount("resize")).toBe(before);
+    });
+
     it(`${name}: stdin data after abort produces no output`, async () => {
       const ac = new AbortController();
       const promise = start(new Picker(newDisplay()), ac.signal);
@@ -753,5 +764,181 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
 
     expect(writes).toEqual([]);
     expect(display.stopPicker).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── Terminal resize (issue #1343) ─────────────────────────────────────────────
+//
+// The bug: MenuArea measured wrapped row counts at the width in effect when the
+// menu was drawn. After a resize the terminal reflows (or truncates) those rows,
+// so the next redraw moved the cursor up the wrong distance, duplicating or
+// leaving stale menu lines. Pickers now redraw on resize, erasing generously.
+
+describe("Picker: terminal resize (issue #1343)", () => {
+  let term: VirtualTerminal;
+  let originalColumns: number | undefined;
+  let baselineResizeListeners: number;
+
+  const UP = "\x1b[A";
+  const DOWN = "\x1b[B";
+  const long = (name: string) =>
+    `${name} has a fairly long description that will certainly wrap across several rows of a narrow terminal.`;
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+  function setColumns(cols: number) {
+    Object.defineProperty(process.stdout, "columns", { value: cols, configurable: true, writable: true });
+  }
+
+  function start(cols: number) {
+    term = new VirtualTerminal(cols);
+    setColumns(cols);
+  }
+
+  function resize(cols: number, mode: "reflow" | "truncate") {
+    term.resize(cols, mode);
+    setColumns(cols);
+    process.stdout.emit("resize");
+  }
+
+  beforeEach(() => {
+    originalColumns = process.stdout.columns;
+    baselineResizeListeners = process.stdout.listenerCount("resize");
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      term.write(String(chunk));
+      return true;
+    });
+  });
+
+  afterEach(() => {
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+    Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true, writable: true });
+  });
+
+  const cases: Array<[string, number, number, "reflow" | "truncate"]> = [
+    ["narrower, reflowing terminal", 80, 30, "reflow"],
+    ["wider, reflowing terminal", 30, 100, "reflow"],
+    ["narrower, truncating terminal", 80, 30, "truncate"],
+    ["wider, truncating terminal", 30, 100, "truncate"],
+  ];
+
+  for (const [name, from, to, mode] of cases) {
+    it(`pickQuestion(): ${name} leaves one copy of each option`, async () => {
+      start(from);
+      const picker = new Picker();
+      const opts = [
+        { label: "Ella", description: long("Ella") },
+        { label: "Billie", description: long("Billie") },
+        { label: "Sarah", description: long("Sarah") },
+      ];
+      const promise = picker.pickQuestion(opts);
+      process.stdin.emit("data", DOWN);
+      resize(to, mode);
+      // Every option shows exactly once right after the resize…
+      let screen = term.text();
+      for (const label of ["1. Ella", "2. Billie", "3. Sarah", "4. Other:", "5. Let's discuss"]) {
+        expect(count(screen, label)).toBe(1);
+      }
+      expect(count(screen, "▶")).toBe(1);
+      expect(term.lines()[0]).toMatch(/^ {2}1\. Ella/);
+
+      // …and after further redraws at the new width.
+      for (const key of [DOWN, UP, UP]) process.stdin.emit("data", key);
+      screen = term.text();
+      for (const label of ["1. Ella", "2. Billie", "3. Sarah", "4. Other:", "5. Let's discuss"]) {
+        expect(count(screen, label)).toBe(1);
+      }
+      expect(count(screen, "▶")).toBe(1);
+      expect(term.lines()[0]).toMatch(/^▶ 1\. Ella/);
+
+      process.stdin.emit("data", "\r");
+      await expect(promise).resolves.toEqual({ type: "answer", value: "Ella" });
+    });
+
+    it(`pick(): ${name} keeps typed text-entry on its own row`, async () => {
+      start(from);
+      const picker = new Picker();
+      const promise = picker.pick([long("Alpha"), "Other:", long("Beta")], { textEntryIndex: 1 });
+      process.stdin.emit("data", DOWN);
+      process.stdin.emit("data", "hello");
+      resize(to, mode);
+      process.stdin.emit("data", " there");
+
+      const screen = term.text();
+      expect(count(screen, "Alpha has")).toBe(1);
+      expect(count(screen, "Beta has")).toBe(1);
+      expect(count(screen, "Other:")).toBe(1);
+      expect(term.lines()).toContain("▶ Other: hello there");
+
+      process.stdin.emit("data", "\r");
+      await expect(promise).resolves.toEqual({ type: "other", text: "hello there" });
+    });
+  }
+
+  it("reflowing terminal, narrower: content printed above the menu survives", async () => {
+    start(80);
+    process.stdout.write("Which singer?\r\n");
+    const picker = new Picker();
+    const promise = picker.pickQuestion([{ label: "Ella", description: long("Ella") }]);
+    resize(30, "reflow");
+    expect(term.lines()[0]).toBe("Which singer?");
+    expect(count(term.text(), "1. Ella")).toBe(1);
+    process.stdin.emit("data", "\r");
+    await promise;
+  });
+
+  it("pickMultiple() and pickSettingsMenu() redraw cleanly on resize", async () => {
+    start(80);
+    const picker = new Picker();
+    const multi = picker.pickMultiple([long("Alpha"), long("Beta")], "Pick some:");
+    resize(30, "reflow");
+    process.stdin.emit("data", DOWN);
+    let screen = term.text();
+    expect(count(screen, "Pick some:")).toBe(1);
+    expect(count(screen, "Alpha has")).toBe(1);
+    expect(count(screen, "Beta has")).toBe(1);
+    process.stdin.emit("data", "\r");
+    await multi;
+
+    start(80);
+    const settings = picker.pickSettingsMenu(
+      [{ label: "model", display: long("Model") }, { label: "effort", display: long("Effort") }],
+      () => {},
+    );
+    resize(30, "reflow");
+    process.stdin.emit("data", DOWN);
+    screen = term.text();
+    expect(count(screen, "Model has")).toBe(1);
+    expect(count(screen, "Effort has")).toBe(1);
+    expect(count(screen, "Arrows to choose")).toBe(1);
+    process.stdin.emit("data", "\x1b");
+    await settings;
+    expect(term.text()).toBe("");
+  });
+
+  it("options with wide characters redraw cleanly after narrowing", async () => {
+    start(80);
+    const picker = new Picker();
+    const wide = "漢字のオプションはとても長い説明があり狭い端末では折り返されます";
+    const promise = picker.pickQuestion([{ label: "Kanji", description: wide }, { label: "Kana", description: wide }]);
+    resize(25, "reflow");
+    process.stdin.emit("data", DOWN);
+    const flat = term.lines().join("");
+    expect(count(flat, "1. Kanji")).toBe(1);
+    expect(count(flat, "2. Kana")).toBe(1);
+    expect(count(flat, wide)).toBe(2);
+    expect(count(flat, "▶")).toBe(1);
+    process.stdin.emit("data", "\r");
+    await promise;
+  });
+
+  it("stops listening for resize once the picker finishes", async () => {
+    start(80);
+    const picker = new Picker();
+    const promise = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    expect(process.stdout.listenerCount("resize")).toBe(baselineResizeListeners + 1);
+    process.stdin.emit("data", "\r");
+    await promise;
+    expect(process.stdout.listenerCount("resize")).toBe(baselineResizeListeners);
   });
 });
