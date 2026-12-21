@@ -770,6 +770,19 @@ describe("handleWorkerReserved", () => {
     const { wss } = makeDeps(taskManager);
     await expect(wss.handleWorkerReserved("unknown-worker")).resolves.toBeUndefined();
   });
+
+  it("ignores worker_reserved from a worker that holds a task (it was assigned before the message arrived)", async () => {
+    const { wss } = makeDeps(taskManager);
+    await wss.handleReadyHello("w1", fakeWs(), taskManager.repo);
+    await seedTask({ task_id: "88", issue_number: 88, repo_id: taskManager.repo.id });
+    const task = (await Task.getByRepoTaskId(taskManager.repo.id, "88"))!;
+    Worker.fromRegistry("w1")!.assign(task);
+
+    await wss.handleWorkerReserved("w1");
+
+    expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
+    expect(Worker.fromRegistry("w1")?.currentTaskId).toBe("88");
+  });
 });
 
 // ── handleWorkerHello routing ──────────────────────────────────────────────────

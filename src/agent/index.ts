@@ -379,11 +379,16 @@ export class BrunelAgent {
 
     /**
      * Drain all pending foreman prompts through agentController.runQuery. Stops
-     * draining if a prompt is interrupted or errors.
+     * draining if a prompt is interrupted or errors. Prepares the workspace
+     * first if the foreman asked for it (e.g. a cancelled task, or a task
+     * assigned while the workspace wasn't clean): a task's prompt never starts
+     * until that succeeds.
      */
     const drainPendingPrompts = async (): Promise<void> => {
-      while (workerController.hasPendingPrompts()) {
-        const item = workerController.takeNextPrompt()!;
+      while (true) {
+        await workerController.runPendingPrepare();
+        const item = workerController.takeNextPrompt();
+        if (!item) break;
         if (item.reviveSessionId) {
           sessionId = item.reviveSessionId; // resume the dead worker's Claude session
         } else if (item.fresh) {
@@ -420,7 +425,7 @@ export class BrunelAgent {
     while (true) {
       // Skip showing the prompt when session prompts are already queued
       // (avoids briefly flashing the prompt before immediately cancelling it).
-      if (workerController.hasPendingPrompts()) {
+      if (workerController.hasPendingPrompts() || workerController.hasPendingPrepare) {
         await drainPendingPrompts();
         continue;
       }

@@ -531,6 +531,12 @@ export class WorkerController {
       return;
     }
     this._workerLog(workerId, "worker_reserved");
+    // A worker can send this just as it is assigned a task (e.g. while it
+    // prepares its workspace); the task's assignment wins.
+    if (worker.currentTaskId) {
+      this._workerLog(workerId, `worker_reserved ignored — worker holds task #${worker.currentTaskId}`);
+      return;
+    }
     worker.markReserved();
   }
 

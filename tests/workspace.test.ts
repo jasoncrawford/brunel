@@ -185,9 +185,9 @@ describe("Workspace.create — git excludes", () => {
   });
 });
 
-// ── reset: re-clone path git excludes ────────────────────────────────────────
+// ── prepare: re-clone path git excludes ────────────────────────────────────────
 
-describe("Workspace.reset — re-clone path", () => {
+describe("Workspace.prepare — re-clone path", () => {
   it("adds .brunel.lock to .git/info/exclude after a forced re-clone", async () => {
     let fetchCalls = 0;
     mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
@@ -201,7 +201,7 @@ describe("Workspace.reset — re-clone path", () => {
       cb(null, { stdout: "", stderr: "" });
     });
     const ws = await makeWorkspace();
-    await ws.reset(); // fails twice, then re-clones
+    await ws.prepare(); // fails twice, then re-clones
     const excludePath = path.join(ws.dir, ".git", "info", "exclude");
     expect(fs.existsSync(excludePath)).toBe(true);
     const lines = fs.readFileSync(excludePath, "utf8").split("\n").map(l => l.trim());
@@ -220,13 +220,13 @@ describe("Workspace.destroy", () => {
   });
 });
 
-// ── reset ──────────────────────────────────────────────────────────────────
+// ── prepare ──────────────────────────────────────────────────────────────────
 
-describe("Workspace.reset", () => {
+describe("Workspace.prepare", () => {
   it("runs fetch, checkout main, reset --hard, clean -fdx", async () => {
     const ws = await makeWorkspace();
     mockExecFile.mockClear();
-    await ws.reset();
+    await ws.prepare();
     expect(mockExecFile).toHaveBeenCalledWith("git", ["fetch", "origin"], { cwd: ws.dir }, expect.any(Function));
     expect(mockExecFile).toHaveBeenCalledWith("git", ["checkout", "main"], { cwd: ws.dir }, expect.any(Function));
     expect(mockExecFile).toHaveBeenCalledWith("git", ["reset", "--hard", "origin/main"], { cwd: ws.dir }, expect.any(Function));
@@ -237,17 +237,17 @@ describe("Workspace.reset", () => {
     const ws = await makeWorkspace();
     // makeWorkspace clone creates package.json; it persists through the mocked clean
     mockExecFile.mockClear();
-    await ws.reset();
+    await ws.prepare();
     expect(mockExecFile).toHaveBeenCalledWith("npm", ["install"], { cwd: ws.dir }, expect.any(Function));
   });
 
-  it("does not run npm install on reset when repo has no package.json", async () => {
+  it("does not run npm install on prepare when repo has no package.json", async () => {
     const workerDir = path.join(BASE_DIR, WORKER_ID);
     fs.mkdirSync(path.join(workerDir, ".git"), { recursive: true });
     // No package.json in this workspace
     const ws = await makeWorkspace();
     mockExecFile.mockClear();
-    await ws.reset();
+    await ws.prepare();
     expect(mockExecFile).not.toHaveBeenCalledWith("npm", expect.anything(), expect.anything(), expect.any(Function));
   });
 
@@ -260,7 +260,7 @@ describe("Workspace.reset", () => {
       callCount++;
       if (callCount === 1) { cb(new Error("network error")); } else { cb(null, { stdout: "", stderr: "" }); }
     });
-    await ws.reset();
+    await ws.prepare();
     expect(callCount).toBeGreaterThanOrEqual(2);
   });
 
@@ -281,24 +281,35 @@ describe("Workspace.reset", () => {
       if (nonCloneCount <= 2) { cb(new Error("reset fail")); } else { cb(null, { stdout: "", stderr: "" }); }
     });
     nonCloneCount = 0;
-    await ws.reset();
+    await ws.prepare();
     expect(mockExecFile).toHaveBeenCalledWith("git", expect.arrayContaining(["clone"]), {}, expect.any(Function));
   });
 
-  it("throws if reset still fails after destroy + re-clone", async () => {
+  it("throws if the fallback re-clone also fails", async () => {
     const dir = path.join(BASE_DIR, WORKER_ID);
     fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
     const ws = await makeWorkspace();
 
-    mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
-      if (cmd === "git" && args[0] === "clone") {
-        fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
-        cb(null, { stdout: "", stderr: "" });
-        return;
-      }
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: object, cb: Function) => {
       cb(new Error("always fails"));
     });
-    await expect(ws.reset()).rejects.toThrow("always fails");
+    await expect(ws.prepare()).rejects.toThrow("always fails");
+  });
+
+  it("clones when there is no checkout yet, writing the lock file", async () => {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+    await ws.prepare();
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], {}, expect.any(Function));
+    expect(mockExecFile).not.toHaveBeenCalledWith("git", ["fetch", "origin"], expect.anything(), expect.any(Function));
+    expect(ws.isCreated).toBe(true);
+    expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
+  });
+
+  it("writes the lock file when resetting an existing checkout", async () => {
+    const ws = await makeWorkspace();
+    fs.rmSync(path.join(ws.dir, ".brunel.lock"));
+    await ws.prepare();
+    expect(fs.readFileSync(path.join(ws.dir, ".brunel.lock"), "utf8")).toBe(String(process.pid));
   });
 });
 
@@ -618,7 +629,7 @@ describe("Workspace git auth via extraHeader", () => {
     expect(configCalls).toHaveLength(0);
   });
 
-  it("sets http.extraHeader after re-clone during reset when token is provided", async () => {
+  it("sets http.extraHeader after re-clone during prepare when token is provided", async () => {
     let fetchCalls = 0;
     mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
       if (cmd === "git" && args[0] === "fetch") {
@@ -633,7 +644,7 @@ describe("Workspace git auth via extraHeader", () => {
     const ws = await makeWorkspaceWithToken("ghp_mytoken");
     mockExecFile.mockClear();
     fetchCalls = 0;
-    await ws.reset();
+    await ws.prepare();
 
     const expected = "Authorization: Basic " + Buffer.from("x-access-token:ghp_mytoken").toString("base64");
     expect(mockExecFile).toHaveBeenCalledWith(
@@ -687,13 +698,13 @@ describe("Workspace bot identity", () => {
     await ws.useBotIdentity("ghs_bot", BOT);
     mockExecFile.mockClear();
     let calls = 0;
-    // Fail both resets so reset() falls through to a re-clone.
+    // Fail both resets so prepare() falls through to a re-clone.
     mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
       if (cmd === "git" && args[0] === "fetch" && calls++ < 2) return cb(new Error("boom"));
       if (cmd === "git" && args[0] === "clone") fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
       cb(null, { stdout: "", stderr: "" });
     });
-    await ws.reset();
+    await ws.prepare();
     expect(gitCalls()).toContain(`config --local http.https://github.com/.extraheader ${header("ghs_bot")}`);
     expect(gitCalls()).not.toContain(`config --local http.https://github.com/.extraheader ${header("ghp_user")}`);
     expect(gitCalls()).toContain(`config --local user.name ${BOT.name}`);
@@ -745,9 +756,9 @@ describe("Workspace bot identity", () => {
   });
 });
 
-// ── reset: cancellation via signal ───────────────────────────────────────────
+// ── prepare: cancellation via signal ───────────────────────────────────────────
 
-describe("Workspace.reset — cancellation via signal", () => {
+describe("Workspace.prepare — cancellation via signal", () => {
   /** Mock where commands matching `isSlow` block until their signal aborts. */
   function setupSlowExec(isSlow: (args: string[]) => boolean) {
     mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
@@ -770,7 +781,7 @@ describe("Workspace.reset — cancellation via signal", () => {
     setupSlowExec(args => args[0] === slowCmd);
     mockExecFile.mockClear();
     const ac = new AbortController();
-    const p = ws.reset(ac.signal);
+    const p = ws.prepare(ac.signal);
     await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
       expect.anything(), expect.arrayContaining([slowCmd]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
     ));
@@ -792,7 +803,7 @@ describe("Workspace.reset — cancellation via signal", () => {
       cb(null, { stdout: "", stderr: "" });
     });
     const ac = new AbortController();
-    const p = ws.reset(ac.signal);
+    const p = ws.prepare(ac.signal);
     await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
       "git", expect.arrayContaining(["clone"]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
     ));
@@ -800,12 +811,77 @@ describe("Workspace.reset — cancellation via signal", () => {
     await expect(p).rejects.toBe(ac.signal.reason);
   });
 
+  it.each(["fetch", "install"])("after aborting during %s, running it again ends in a clean, created workspace", async (slowCmd) => {
+    const ws = await makeWorkspace();
+    setupSlowExec(args => args[0] === slowCmd);
+    const ac = new AbortController();
+    const p = ws.prepare(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
+      expect.anything(), expect.arrayContaining([slowCmd]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
+    ));
+    ac.abort();
+    await expect(p).rejects.toBe(ac.signal.reason);
+
+    setupExecMock();
+    mockExecFile.mockClear();
+    await ws.prepare();
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["reset", "--hard", "origin/main"], { cwd: ws.dir }, expect.any(Function));
+    expect(mockExecFile).toHaveBeenCalledWith("npm", ["install"], { cwd: ws.dir }, expect.any(Function));
+    expect(ws.isCreated).toBe(true);
+    expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
+  });
+
+  it("after aborting the fallback re-clone, leaves no half-clone, and running it again clones afresh", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (args[0] === "fetch") { cb(new Error("simulated network failure")); return; }
+      if (args[0] === "clone") {
+        fs.mkdirSync(path.join(args[2], ".git"), { recursive: true }); // partial clone
+        opts.signal?.addEventListener("abort", () => cb(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        return;
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const ac = new AbortController();
+    const p = ws.prepare(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
+      "git", expect.arrayContaining(["clone"]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
+    ));
+    ac.abort();
+    await expect(p).rejects.toBe(ac.signal.reason);
+    expect(fs.existsSync(ws.dir)).toBe(false);
+    expect(ws.isCreated).toBe(false);
+
+    setupExecMock();
+    mockExecFile.mockClear();
+    await ws.prepare();
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], {}, expect.any(Function));
+    expect(ws.isCreated).toBe(true);
+    expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
+  });
+
+  it("after aborting the first clone, running it again clones afresh", async () => {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+    setupSlowExec(args => args[0] === "clone");
+    const ac = new AbortController();
+    const p = ws.prepare(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalled());
+    ac.abort();
+    await expect(p).rejects.toBe(ac.signal.reason);
+    expect(ws.isCreated).toBe(false);
+
+    setupExecMock();
+    await ws.prepare();
+    expect(ws.isCreated).toBe(true);
+    expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
+  });
+
   it("rejects without running anything if the signal is already aborted", async () => {
     const ws = await makeWorkspace();
     mockExecFile.mockClear();
     const ac = new AbortController();
     ac.abort();
-    await expect(ws.reset(ac.signal)).rejects.toBe(ac.signal.reason);
+    await expect(ws.prepare(ac.signal)).rejects.toBe(ac.signal.reason);
     expect(mockExecFile).not.toHaveBeenCalled();
   });
 });

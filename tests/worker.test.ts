@@ -37,6 +37,47 @@ class FakeWs extends EventEmitter {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
+const CLEAN_SAFETY = { uncommittedFiles: [], unpushedCommits: [], noUpstream: false };
+const DIRTY_SAFETY = { uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false };
+
+/** A created workspace whose prepare() succeeds; override any member. */
+function makeMockWorkspace(overrides: Record<string, unknown> = {}): import("../src/agent/models/workspace.js").Workspace {
+  return {
+    dir: "/tmp/test-workspace",
+    workspaceDir: "/tmp/workers",
+    sessionId: "test-agent",
+    originalCwd: "/original",
+    isCreated: true,
+    on: vi.fn(),
+    create: vi.fn().mockResolvedValue(undefined),
+    confirm: vi.fn().mockResolvedValue(true),
+    prepare: vi.fn().mockResolvedValue(undefined),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    checkSafety: vi.fn().mockResolvedValue(CLEAN_SAFETY),
+    ...overrides,
+  } as unknown as import("../src/agent/models/workspace.js").Workspace;
+}
+
+/** A mock that blocks until its signal aborts, then rejects (as Workspace.prepare does). */
+function blockUntilAborted(): ReturnType<typeof vi.fn> {
+  return vi.fn().mockImplementation((signal?: AbortSignal) => new Promise((_resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason));
+  }));
+}
+
+function sentMessageTypes(ws: FakeWs, from = 0): string[] {
+  return ws.send.mock.calls.slice(from).map(([data]: [string]) => JSON.parse(data).type as string);
+}
+
+/** Collect the handlers a WorkerController registers, keyed by command name. */
+function commandHandlers(ctrl: WorkerController): Record<string, (args: string) => Promise<unknown>> {
+  const handlers: Record<string, (args: string) => Promise<unknown>> = {};
+  ctrl.registerCommands({
+    register: (name: string, def: { handler: (args: string) => Promise<unknown> }) => { handlers[name] = def.handler; },
+  } as unknown as import("../src/agent/controllers/command-controller.js").CommandRegistry);
+  return handlers;
+}
+
 const AGENT_ID = "test-worker-id";
 
 function makeIssue(n = 1, status: Wire.TaskStatus = "assigned"): Wire.TaskIssue {
@@ -1102,102 +1143,102 @@ describe("hello_ack handshake — buffering", () => {
     }
   });
 
-  it("calls workspace.reset() on hello_ack cancelled when workspace is set", async () => {
-    vi.useFakeTimers();
-    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
-    try {
-      const workspace = {
-        dir: "/tmp/test-workspace",
-        workspaceDir: "/tmp/workers",
-        sessionId: "test-agent",
-        originalCwd: "/original",
-        isCreated: true,
-        on: vi.fn(),
-        create: vi.fn().mockResolvedValue(undefined),
-        confirm: vi.fn(),
-        reset: vi.fn().mockResolvedValue(undefined),
-        destroy: vi.fn().mockResolvedValue(undefined),
-        checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
-      } as unknown as import("../src/agent/models/workspace.js").Workspace;
+  describe("with a workspace", () => {
+    let chdirSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => { chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {}); });
+    afterEach(() => { chdirSpy.mockRestore(); });
 
-      const wsA = new FakeWs();
-      const wsB = new FakeWs();
-      let callCount = 0;
-      const wsFactoryWs = vi.fn().mockImplementation(() => callCount++ === 0 ? wsA : wsB);
-
+    async function startWithTask(workspace: Workspace) {
+      const ws = new FakeWs();
       const wc = new WorkspaceController(workspace, display, { verbose: false });
-      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: wsFactoryWs });
-      await sessionWithWs.start(); // uses wsA
-
-      const issue = makeIssue();
-      sendMsg(wsA, { type: "task_assigned", taskId: "42", issue });
-      sessionWithWs.takeNextPrompt();
-
-      // Simulate reconnect: wsA closes, wsB is created
-      vi.spyOn(Math, "random").mockReturnValue(0);
-      wsA.emit("close", 1006, Buffer.from(""));
-      vi.advanceTimersByTime(2001);
-      // wsB is now the active connection
-      wsB.emit("open");
-
-      sendMsg(wsB, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-
-      await vi.waitFor(() => expect(workspace.reset).toHaveBeenCalledOnce());
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
+      const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+      await ctrl.start();
+      sendMsg(ws, { type: "task_assigned", taskId: "42", issue: makeIssue() });
+      ctrl.takeNextPrompt();
+      (workspace.prepare as ReturnType<typeof vi.fn>).mockClear();
+      ws.send.mockClear();
+      return { ws, ctrl };
     }
-  });
 
-  it("defers task_assigned prompt until workspace reset completes on hello_ack cancelled", async () => {
-    vi.useFakeTimers();
-    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
-    try {
-      let resolveReset!: () => void;
-      const resetPromise = new Promise<void>((resolve) => { resolveReset = resolve; });
-      const workspace = {
-        dir: "/tmp/test-workspace",
-        workspaceDir: "/tmp/workers",
-        sessionId: "test-agent",
-        originalCwd: "/original",
-        isCreated: true,
-        on: vi.fn(),
-        create: vi.fn().mockResolvedValue(undefined),
-        confirm: vi.fn(),
-        reset: vi.fn().mockReturnValue(resetPromise),
-        destroy: vi.fn().mockResolvedValue(undefined),
-        checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
-      } as unknown as import("../src/agent/models/workspace.js").Workspace;
+    it("holds the worker reserved until the routing loop prepares the workspace, then becomes ready", async () => {
+      const workspace = makeMockWorkspace();
+      const { ws, ctrl } = await startWithTask(workspace);
 
-      const wsA = new FakeWs();
-      const wsB = new FakeWs();
-      let callCount = 0;
-      const wsFactoryWs = vi.fn().mockImplementation(() => callCount++ === 0 ? wsA : wsB);
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      expect(ctrl.isReserved).toBe(true);
+      expect(ctrl.hasPendingPrepare).toBe(true);
+      expect(sentMessageTypes(ws)).toEqual(["worker_reserved"]);
+      expect(workspace.prepare).not.toHaveBeenCalled();
 
-      const wc = new WorkspaceController(workspace, display, { verbose: false });
-      const sessionWithWs = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: wsFactoryWs });
-      await sessionWithWs.start();
+      await ctrl.runPendingPrepare();
+      expect(workspace.prepare).toHaveBeenCalledOnce();
+      expect(sentMessageTypes(ws)).toEqual(["worker_reserved", "worker_ready"]);
+      expect(ctrl.isReserved).toBe(false);
+      expect(ctrl.hasPendingPrepare).toBe(false);
+    });
 
-      sendMsg(wsA, { type: "task_assigned", taskId: "42", issue: makeIssue() });
-      sessionWithWs.takeNextPrompt();
+    it("asks before discarding uncommitted changes, and stays reserved if declined", async () => {
+      const workspace = makeMockWorkspace();
+      const { ws, ctrl } = await startWithTask(workspace);
+      (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
+      (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
 
-      vi.spyOn(Math, "random").mockReturnValue(0);
-      wsA.emit("close", 1006, Buffer.from(""));
-      vi.advanceTimersByTime(2001);
-      wsB.emit("open");
-      sendMsg(wsB, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      display.print.mockClear();
+      await ctrl.runPendingPrepare();
 
-      // Prompt for next task arrives while reset is still running
-      sendMsg(wsB, { type: "task_assigned", taskId: "99", issue: makeIssue(2) });
-      expect(sessionWithWs.hasPendingPrompts()).toBe(false); // deferred
+      expect(workspace.confirm).toHaveBeenCalledOnce();
+      expect(workspace.prepare).not.toHaveBeenCalled();
+      expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+      expect(ctrl.isReserved).toBe(true);
+      const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+      expect(printed).toContain("workspace isn't ready");
+    });
 
-      // Reset completes → prompt is now enqueued
-      resolveReset();
-      await vi.waitFor(() => expect(sessionWithWs.hasPendingPrompts()).toBe(true));
-    } finally {
-      vi.restoreAllMocks();
-      vi.useRealTimers();
-    }
+    it("lets ^C cancel the reset, leaving the worker reserved", async () => {
+      const workspace = makeMockWorkspace();
+      const { ws, ctrl } = await startWithTask(workspace);
+      (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
+
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      const preparing = ctrl.runPendingPrepare();
+      await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+      process.stdin.emit("data", "\x03");
+      await preparing;
+
+      expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+      expect(ctrl.isReserved).toBe(true);
+    });
+
+    it("doesn't start a task assigned before the workspace is prepared until it is", async () => {
+      const workspace = makeMockWorkspace();
+      const { ws, ctrl } = await startWithTask(workspace);
+
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue(2) });
+      expect(ctrl.hasPendingPrompts()).toBe(true);
+      expect(ctrl.takeNextPrompt()).toBeUndefined();
+
+      await ctrl.runPendingPrepare();
+      expect(workspace.prepare).toHaveBeenCalledOnce();
+      expect(ctrl.takeNextPrompt()?.prompt).toContain("Issue 2");
+      expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+    });
+
+    it("releases a task assigned before the workspace could be prepared", async () => {
+      const workspace = makeMockWorkspace();
+      const { ws, ctrl } = await startWithTask(workspace);
+      (workspace.prepare as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("fetch failed"));
+
+      sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
+      sendMsg(ws, { type: "task_assigned", taskId: "99", issue: makeIssue(2) });
+      await ctrl.runPendingPrepare();
+
+      expect(sentMessageTypes(ws)).toContain("worker_goodbye");
+      expect(ctrl.hasTask()).toBe(false);
+      expect(ctrl.hasPendingPrompts()).toBe(false);
+      expect(ctrl.isReserved).toBe(true);
+    });
   });
 
   it("aborts running query when hello_ack cancelled is received", () => {
@@ -1818,31 +1859,16 @@ describe("workspace slash commands in WorkerController", () => {
   afterEach(() => { chdirSpy.mockRestore(); });
 
   function makeWorkspace(): Workspace {
-    return {
-      dir: "/tmp/test-workspace",
-      workspaceDir: "/tmp/workers",
-      sessionId: "test-agent-id",
-      originalCwd: "/original",
-      isCreated: true,
-      on: vi.fn(),
-      create: vi.fn().mockResolvedValue(undefined),
-      confirm: vi.fn().mockResolvedValue(true),
-      reset: vi.fn().mockResolvedValue(undefined),
-      destroy: vi.fn().mockResolvedValue(undefined),
-      checkSafety: vi.fn().mockResolvedValue({
-        uncommittedFiles: [], unpushedCommits: [], noUpstream: false,
-      }),
-    } as unknown as Workspace;
+    return makeMockWorkspace();
   }
 
-  it("/workspace:reset calls workspace.reset() when clean", async () => {
+  it("/workspace:reset prepares the workspace when clean", async () => {
     const workspace = makeWorkspace();
     const wc = new WorkspaceController(workspace, display, { verbose: false });
-    await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg1 = new CommandRegistry();
     wc.registerCommands(wsReg1.scoped("workspace"));
     await wsReg1.execute("workspace:reset", "");
-    expect(workspace.reset).toHaveBeenCalledOnce();
+    expect(workspace.prepare).toHaveBeenCalledOnce();
   });
 
   it("/workspace:reset does not reset if user declines", async () => {
@@ -1852,11 +1878,10 @@ describe("workspace slash commands in WorkerController", () => {
     });
     (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
     const wc = new WorkspaceController(workspace, display, { verbose: false });
-    await new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory }).start();
     const wsReg2 = new CommandRegistry();
     wc.registerCommands(wsReg2.scoped("workspace"));
     await wsReg2.execute("workspace:reset", "");
-    expect(workspace.reset).not.toHaveBeenCalled();
+    expect(workspace.prepare).not.toHaveBeenCalled();
   });
 
   it("/workspace:remove calls destroy() when approved", async () => {
@@ -1892,16 +1917,9 @@ describe("start(): ^C during workspace creation", () => {
   beforeEach(() => { chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {}); });
   afterEach(() => { chdirSpy.mockRestore(); });
 
-  /** A workspace whose create() blocks until its signal aborts, then rejects (as Workspace.create does). */
+  /** A not-yet-created workspace whose prepare() (cloning) blocks until its signal aborts. */
   function makeSlowWorkspace(): Workspace {
-    return {
-      dir: "/tmp/test-workspace",
-      isCreated: false,
-      on: vi.fn(),
-      create: vi.fn().mockImplementation((signal?: AbortSignal) => new Promise((resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason));
-      })),
-    } as unknown as Workspace;
+    return makeMockWorkspace({ isCreated: false, prepare: blockUntilAborted() });
   }
 
   it("cancels creation and returns without connecting to the foreman", async () => {
@@ -1912,12 +1930,12 @@ describe("start(): ^C during workspace creation", () => {
     const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: localWsFactory });
     const listenersBefore = process.stdin.listenerCount("data");
     const started = ctrl.start();
-    await vi.waitFor(() => expect(workspace.create).toHaveBeenCalled());
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
 
     process.stdin.emit("data", "\x03");
     await started;
 
-    const signal = (workspace.create as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
     expect(signal.aborted).toBe(true);
     expect(localWsFactory).not.toHaveBeenCalled();
     expect(ctrl.isActive).toBe(false);
@@ -1934,109 +1952,201 @@ describe("start(): ^C during workspace creation", () => {
     const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
     const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: vi.fn() });
     void ctrl.start();
-    await vi.waitFor(() => expect(workspace.create).toHaveBeenCalled());
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
     process.stdin.emit("data", "x");
-    const signal = (workspace.create as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
     expect(signal.aborted).toBe(false);
     process.stdin.emit("data", "\x03"); // clean up
   });
 });
 
-// ── afterTask callback on /worker:complete ──────────────────────────────────────
+// ── Workspace preparation around /worker:complete ─────────────────────────────
 
-describe("afterTask callback on /worker:complete", () => {
-  it("calls afterTask after task_complete is sent", async () => {
-    const afterTask = vi.fn().mockResolvedValue(undefined);
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
-    await sessionWithAfterTask.start();
+describe("completing a task with a workspace", () => {
+  let chdirSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {}); });
+  afterEach(() => { chdirSpy.mockRestore(); });
 
-    const issue = makeIssue();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
-    sessionWithAfterTask.takeNextPrompt();
+  async function startWithTask(workspace: Workspace, pick = 0) {
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, makeMockPicker(async () => pick), wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    sendMsg(ws, { type: "task_assigned", taskId: "t1", issue: makeIssue() });
+    ctrl.takeNextPrompt();
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockClear();
+    ws.send.mockClear();
+    return { ws, ctrl };
+  }
 
-    await sessionWithAfterTask.completeCurrentTask();
-    // task_complete is sent first (before afterTask runs)
-    const firstMsg = JSON.parse(fakeWs.send.mock.calls[0][0]);
-    expect(firstMsg.type).toBe("task_complete");
-    // afterTask is called after the picker
-    expect(afterTask).toHaveBeenCalledOnce();
+  it.each(["ready", "reserved"] as const)("%s flow: declining to discard unsaved work sends no task_complete and keeps the task", async (nextState) => {
+    const workspace = makeMockWorkspace({
+      checkSafety: vi.fn().mockResolvedValue(DIRTY_SAFETY),
+      confirm: vi.fn().mockResolvedValue(true),
+    });
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+    await expect(ctrl.completeCurrentTask(nextState)).rejects.toBeInstanceOf(UserCancelledError);
+    expect(sentMessageTypes(ws)).not.toContain("task_complete");
+    expect(ctrl.hasTask()).toBe(true);
+    expect(workspace.prepare).not.toHaveBeenCalled();
   });
 
-  it("sends task_complete even if afterTask throws (task must not get stuck on foreman)", async () => {
-    const afterTask = vi.fn().mockRejectedValue(new Error("reset failed"));
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
-    await sessionWithAfterTask.start();
+  it("default flow: asks once, completes, then prepares the workspace and becomes ready", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
 
-    const issue = makeIssue();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
-    sessionWithAfterTask.takeNextPrompt();
-
-    const sendCountBefore = fakeWs.send.mock.calls.length;
-    await sessionWithAfterTask.completeCurrentTask();
-    const taskCompleteSent = fakeWs.send.mock.calls
-      .slice(sendCountBefore)
-      .some(([data]: [string]) => JSON.parse(data).type === "task_complete");
-    expect(taskCompleteSent).toBe(true);
+    await ctrl.completeCurrentTask();
+    expect(workspace.confirm).toHaveBeenCalledOnce();
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+    expect(sentMessageTypes(ws)).toEqual(["task_complete", "worker_ready"]);
+    expect(ctrl.isReserved).toBe(false);
   });
 
-  it("sends task_complete normally with no afterTask", async () => {
+  it("default flow: a failed reset leaves the task complete and the worker reserved; /worker:start then prepares and becomes ready", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("fetch failed"));
+    display.print.mockClear();
+
+    await ctrl.completeCurrentTask();
+    expect(sentMessageTypes(ws)).toContain("task_complete");
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+    expect(ctrl.hasTask()).toBe(false);
+    expect(ctrl.isReserved).toBe(true);
+    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).toContain("Workspace reset failed: fetch failed");
+    expect(printed).toContain("workspace isn't ready");
+
+    ws.send.mockClear();
+    await commandHandlers(ctrl)["start"]!("");
+    expect(workspace.prepare).toHaveBeenCalledTimes(2);
+    expect(sentMessageTypes(ws)).toEqual(["worker_ready"]);
+    expect(ctrl.isReserved).toBe(false);
+  });
+
+  it("default flow: ^C during the reset leaves the task complete and the worker reserved", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
+    const listenersBefore = process.stdin.listenerCount("data");
+
+    const completing = ctrl.completeCurrentTask();
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+    process.stdin.emit("data", "\x03");
+    await completing;
+
+    const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    expect(signal.aborted).toBe(true);
+    expect(sentMessageTypes(ws)).toContain("task_complete");
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+    expect(ctrl.hasTask()).toBe(false);
+    expect(ctrl.isReserved).toBe(true);
+    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
+  });
+
+  it("'Stop working for now' doesn't reset; the next /worker:start does", async () => {
+    const workspace = makeMockWorkspace();
+    const { ctrl } = await startWithTask(workspace, 2);
+
+    await ctrl.completeCurrentTask();
+    expect(ctrl.isActive).toBe(false);
+    expect(workspace.prepare).not.toHaveBeenCalled();
+
+    await ctrl.start();
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("start() doesn't reset again a workspace that is already prepared", async () => {
+    const workspace = makeMockWorkspace();
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    await ctrl.stop();
+    await ctrl.start();
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("start() prepares again a workspace removed since it was prepared", async () => {
+    const workspace = makeMockWorkspace();
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    await ctrl.stop();
+    (workspace as unknown as { isCreated: boolean }).isCreated = false; // e.g. /workspace:remove
+    await ctrl.start();
+    expect(workspace.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("still offers to reset when checking for unsaved work fails", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("HEAD does not point to a branch"));
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
+
+    await ctrl.completeCurrentTask();
+    expect(workspace.confirm).toHaveBeenCalledWith(expect.stringContaining("HEAD does not point to a branch"));
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+    expect(sentMessageTypes(ws)).toEqual(["task_complete", "worker_ready"]);
+  });
+
+  it("a fatal foreman_error during the reset leaves worker mode stopped, not waiting", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    let finishPrepare!: () => void;
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<void>(r => { finishPrepare = r; }));
+
+    const completing = ctrl.completeCurrentTask();
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+    sendMsg(ws, { type: "foreman_error", message: "worker too old", fatal: true });
+    display.print.mockClear();
+    finishPrepare();
+    await completing;
+
+    expect(ctrl.isActive).toBe(false);
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).not.toContain("Waiting for tasks");
+  });
+
+  it("a ready hello_ack during the reset before a claim doesn't queue a second reset that sends worker_ready", async () => {
+    const workspace = makeMockWorkspace();
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    ctrl.notifyQueryStart(new AbortController()); // a REPL query dirties the workspace
+    ctrl.notifyQueryEnd(false);
+    let finishPrepare!: () => void;
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockClear();
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<void>(r => { finishPrepare = r; }));
+    ws.send.mockClear();
+
+    const claiming = commandHandlers(ctrl)["claim"]!("42");
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    finishPrepare();
+    await claiming;
+    await ctrl.runPendingPrepare();
+
+    expect(ctrl.hasPendingPrepare).toBe(false);
+    expect(sentMessageTypes(ws)).toContain("claim_task");
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+  });
+
+  it("sends task_complete normally with no workspace", async () => {
     const issue = makeIssue();
     sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
     session.takeNextPrompt();
     await session.completeCurrentTask();
     const firstMsg = JSON.parse(fakeWs.send.mock.calls[0][0]);
     expect(firstMsg.type).toBe("task_complete");
-  });
-
-  it("claim flow: does NOT send task_complete when afterTask throws UserCancelledError", async () => {
-    // In the claim (reserved) path, afterTask runs before task_complete so UCE can abort.
-    const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
-    await sessionWithAfterTask.start();
-
-    const issue = makeIssue();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
-    sessionWithAfterTask.takeNextPrompt();
-
-    const sendCountBefore = fakeWs.send.mock.calls.length;
-    try { await sessionWithAfterTask.completeCurrentTask("reserved"); } catch { /* UserCancelledError expected */ }
-    const taskCompleteSent = fakeWs.send.mock.calls
-      .slice(sendCountBefore)
-      .some(([data]: [string]) => JSON.parse(data).type === "task_complete");
-    expect(taskCompleteSent).toBe(false);
-  });
-
-  it("ready flow: sends task_complete even when afterTask throws UserCancelledError", async () => {
-    // In the default (ready) path, task_complete is sent before afterTask runs,
-    // so UCE from afterTask cannot prevent task_complete from being sent.
-    const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, makeMockPicker(async () => 0), undefined, "owner/repo", { wsFactory, afterTask });
-    await sessionWithAfterTask.start();
-
-    const issue = makeIssue();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
-    sessionWithAfterTask.takeNextPrompt();
-
-    const sendCountBefore = fakeWs.send.mock.calls.length;
-    await sessionWithAfterTask.completeCurrentTask(); // ready path: UCE handled gracefully
-    const taskCompleteSent = fakeWs.send.mock.calls
-      .slice(sendCountBefore)
-      .some(([data]: [string]) => JSON.parse(data).type === "task_complete");
-    expect(taskCompleteSent).toBe(true);
-  });
-
-  it("claim flow: preserves task state when afterTask throws UserCancelledError", async () => {
-    // In the claim (reserved) path, UCE from afterTask prevents task_complete and keeps the task.
-    const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    const sessionWithAfterTask = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
-    await sessionWithAfterTask.start();
-
-    const issue = makeIssue();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });
-    sessionWithAfterTask.takeNextPrompt();
-
-    try { await sessionWithAfterTask.completeCurrentTask("reserved"); } catch { /* UserCancelledError expected */ }
-    expect(sessionWithAfterTask.hasTask()).toBe(true);
   });
 });
 
@@ -2796,15 +2906,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     expect(printed).toContain("Waiting for tasks");
   });
 
-  it("does NOT print 'Waiting for tasks...' synchronously on hello_ack cancelled with workspace", async () => {
-    let resolveReset!: () => void;
-    const resetPromise = new Promise<void>((resolve) => { resolveReset = resolve; });
-    const workspace = {
-      isCreated: true,
-      on: vi.fn(),
-      create: vi.fn().mockResolvedValue(undefined),
-      reset: vi.fn().mockReturnValue(resetPromise),
-    } as unknown as Workspace;
+  it("does NOT print 'Waiting for tasks...' on hello_ack cancelled with workspace before it is prepared", async () => {
+    const workspace = makeMockWorkspace();
     const ws = new FakeWs();
     const wc = new WorkspaceController(workspace, display, { verbose: false });
     const s = new WorkerController(sb, display, undefined, wc, "owner/repo", {
@@ -2820,7 +2923,6 @@ describe("transitionToIdle — Waiting for tasks message", () => {
       const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
       expect(printed).not.toContain("Waiting for tasks");
     } finally {
-      resolveReset();
       chdirSpy.mockRestore();
     }
   });
@@ -2836,15 +2938,8 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     expect(printed).toContain("https://brunel.dev/repos/owner/repo");
   });
 
-  it("prints 'Waiting for tasks...' after reset completes on hello_ack cancelled with workspace", async () => {
-    let resolveReset!: () => void;
-    const resetPromise = new Promise<void>((resolve) => { resolveReset = resolve; });
-    const workspace = {
-      isCreated: true,
-      on: vi.fn(),
-      create: vi.fn().mockResolvedValue(undefined),
-      reset: vi.fn().mockReturnValue(resetPromise),
-    } as unknown as Workspace;
+  it("prints 'Waiting for tasks...' after the workspace is prepared on hello_ack cancelled", async () => {
+    const workspace = makeMockWorkspace();
     const ws = new FakeWs();
     const wc = new WorkspaceController(workspace, display, { verbose: false });
     const s = new WorkerController(sb, display, undefined, wc, "owner/repo", {
@@ -2857,9 +2952,7 @@ describe("transitionToIdle — Waiting for tasks message", () => {
       s.takeNextPrompt();
       display.print.mockClear();
       sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-      resolveReset();
-      await resetPromise;
-      await new Promise(r => setTimeout(r, 0)); // flush .finally() microtask
+      await s.runPendingPrepare();
       const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
       expect(printed).toContain("Waiting for tasks");
     } finally {
@@ -3232,14 +3325,14 @@ describe("reserve()", () => {
     expect(hello?.status).toBe("ready");
   });
 
-  it("stays reserved after a claim from the waiting state fails", () => {
+  it("stays reserved after a claim from the waiting state fails", async () => {
     completeHandshake();
     const handlers: Record<string, (args: string) => Promise<unknown>> = {};
     session.registerCommands({
       register: (name: string, def: { handler: (args: string) => Promise<unknown> }) => { handlers[name] = def.handler; },
     } as unknown as import("../src/agent/controllers/command-controller.js").CommandRegistry);
 
-    void handlers["claim"]!("7");
+    await handlers["claim"]!("7");
     sendMsg(fakeWs, { type: "foreman_error", message: "already assigned to an active worker", fatal: false });
     expect(session.isReserved).toBe(true);
 
@@ -3342,7 +3435,7 @@ describe("WorkspaceController.onForceDestroy", () => {
       on: vi.fn(),
       create: vi.fn(),
       confirm: vi.fn(),
-      reset: vi.fn(),
+      prepare: vi.fn(),
       destroy: vi.fn().mockResolvedValue(undefined),
       checkSafety: vi.fn(),
     } as unknown as Workspace;
@@ -3624,49 +3717,39 @@ describe("_deactivate() — unified teardown invariant", () => {
   });
 });
 
-// ── ^C during the post-task workspace reset ──────────────────────────────────
+// ── ^C during the workspace reset before a claim ─────────────────────────────
 
-describe("completeCurrentTask: ^C during workspace reset", () => {
-  /** A created workspace whose reset() blocks until its signal aborts, then rejects (as Workspace.reset does). */
-  function makeSlowResetWorkspace(): Workspace {
-    return {
-      dir: "/tmp/test-workspace",
-      isCreated: true,
-      on: vi.fn(),
-      confirm: vi.fn().mockResolvedValue(true),
-      checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
-      reset: vi.fn().mockImplementation((signal?: AbortSignal) => new Promise((resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason));
-      })),
-    } as unknown as Workspace;
-  }
+describe("/worker:claim: ^C during the workspace reset after completing", () => {
+  it("leaves the task complete, sends no claim, and keeps the worker reserved", async () => {
+    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    try {
+      const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const workspace = makeMockWorkspace();
+      const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
+      // Picker: "Yes, complete first" is the first option.
+      const ctrl = new WorkerController(sb, localDisplay, makeMockPicker(async () => 0), wc, "owner/repo", { wsFactory });
+      await ctrl.start();
+      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+      sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue: makeIssue() });
+      ctrl.takeNextPrompt();
+      (ctrl as unknown as { issueClosed: boolean }).issueClosed = true; // offers "complete first"
+      (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
+      const sendCountBefore = fakeWs.send.mock.calls.length;
 
-  it("claim flow: aborts the reset and does not complete the task", async () => {
-    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
-    const workspace = makeSlowResetWorkspace();
-    const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
-    vi.spyOn(wc, "onCreate").mockResolvedValue(undefined);
-    const ctrl = new WorkerController(sb, localDisplay, undefined, wc, "owner/repo", { wsFactory });
-    await ctrl.start();
-    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue: makeIssue() });
-    ctrl.takeNextPrompt();
-    const listenersBefore = process.stdin.listenerCount("data");
-    const sendCountBefore = fakeWs.send.mock.calls.length;
+      const claiming = commandHandlers(ctrl)["claim"]!("7");
+      await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+      process.stdin.emit("data", "\x03");
+      await claiming;
 
-    const completing = ctrl.completeCurrentTask("reserved");
-    await vi.waitFor(() => expect(workspace.reset).toHaveBeenCalled());
-    process.stdin.emit("data", "\x03");
-    await expect(completing).rejects.toBeInstanceOf(UserCancelledError);
-
-    const signal = (workspace.reset as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
-    expect(signal.aborted).toBe(true);
-    const taskCompleteSent = fakeWs.send.mock.calls
-      .slice(sendCountBefore)
-      .some(([data]: [string]) => JSON.parse(data).type === "task_complete");
-    expect(taskCompleteSent).toBe(false);
-    expect(ctrl.hasTask()).toBe(true);
-    const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
-    expect(printed).toContain("Task not marked complete");
-    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
+      const types = sentMessageTypes(fakeWs, sendCountBefore);
+      expect(types).toContain("task_complete");
+      expect(types).not.toContain("claim_task");
+      expect(ctrl.hasTask()).toBe(false);
+      expect(ctrl.isReserved).toBe(true);
+      const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      expect(printed).toContain("Workspace reset cancelled");
+    } finally {
+      chdirSpy.mockRestore();
+    }
   });
 });
