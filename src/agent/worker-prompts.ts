@@ -146,10 +146,7 @@ function section4Closed(): string {
   return `Please review the issue and the PR that was merged.\n\n${FOLLOWUP_CHECKLIST}`;
 }
 
-// Deciding which issues are ready for an agent is the user's call, never the agent's.
-const NO_READY_LABEL = "Never add the `brunel:ready` label (or any other label that queues an issue for an agent) to any issue, including issues you file: leave that decision to the user.";
-
-const SECTION_5_STANDING_INSTRUCTIONS = `Do not work on any other issues: leave task assignment to the foreman. ${NO_READY_LABEL} Do not merge any PRs or set them to auto-merge: leave merging to the user after UAT.`;
+const SECTION_5_STANDING_INSTRUCTIONS = "Do not work on any other issues: leave task assignment to the foreman. Never add the `brunel:ready` label (or any other label that queues an issue for an agent) to any issue, including issues you file: leave that decision to the user. Do not merge any PRs or set them to auto-merge: leave merging to the user after UAT.";
 
 const FOLLOWUP_CHECKLIST = `Before we end this session, consider:
 
