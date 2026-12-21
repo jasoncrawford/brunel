@@ -564,6 +564,61 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
     await expect(promise).resolves.toEqual([1]);
   });
 
+  // Wide characters (CJK, most emoji) take two columns each (issue #1344).
+  const cjk = (name: string) => `${name} ${"東京大阪京都".repeat(4)}`; // 1 + name + 48 cols: wraps at 40
+
+  it("pick(): arrowing leaves exactly one copy of options containing wide characters", async () => {
+    const picker = new Picker();
+    const promise = picker.pick([cjk("A"), cjk("B"), `C ${"🎉".repeat(20)}`]);
+    for (const key of [DOWN, DOWN, UP, UP, DOWN]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "A 東京")).toBe(1);
+    expect(count(screen, "B 東京")).toBe(1);
+    expect(count(screen, "C 🎉")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe(1);
+  });
+
+  it("pick(): a wide character that doesn't fit the last column wraps early and is counted", async () => {
+    const picker = new Picker();
+    // "▶ a" (3 cols) + 18 wide chars fills 39 cols; the 19th can't fit in the
+    // last column, so it starts row 2, which 20 wide chars fill; "b" is on row 3.
+    // Total width is 80 = 2 × 40, but the line occupies three rows.
+    const tricky = `a${"東".repeat(38)}b`;
+    const promise = picker.pick([tricky, "Second"]);
+    for (const key of [DOWN, UP, DOWN]) process.stdin.emit("data", key);
+
+    const screen = term.text();
+    expect(count(screen, "Second")).toBe(1);
+    expect(count(screen, "▶")).toBe(1);
+    expect(term.lines()).toHaveLength(4);
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe(1);
+  });
+
+  it("pickQuestion(): typing wide characters into Other: keeps them on the Other: row", async () => {
+    const picker = new Picker();
+    const promise = picker.pickQuestion([{ label: "Yes", description: cjk("Proceed") }]);
+    process.stdin.emit("data", DOWN); // Other:
+    for (const ch of "日本語".repeat(7)) process.stdin.emit("data", ch); // wraps
+    process.stdin.emit("data", DOWN); // Let's discuss
+    process.stdin.emit("data", UP); // back to Other: (text cleared)
+    process.stdin.emit("data", "ok");
+
+    const screen = term.text();
+    expect(count(screen, "1. Yes")).toBe(1);
+    expect(count(screen, "Other:")).toBe(1);
+    expect(count(screen, "Let's discuss")).toBe(1);
+    expect(term.lines()).toContain("▶ 2. Other: ok");
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "ok" });
+  });
+
   it("pickSettingsMenu(): arrowing leaves exactly one copy of each wrapped row", async () => {
     const picker = new Picker();
     const promise = picker.pickSettingsMenu(

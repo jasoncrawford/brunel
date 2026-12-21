@@ -5,6 +5,7 @@
  */
 import * as Wire from "../../../shared/wire.js";
 import type { AgentStatus } from "../models/agent-status.js";
+import stringWidth from "string-width";
 import { c, s, W } from "./style.js";
 import {
   trunc,
@@ -167,26 +168,22 @@ function mdInline(text: string): string {
   return text;
 }
 
-// Strips ANSI escape sequences to measure the visible length of a string.
-function visLen(str: string): number {
-  return str.replace(/\x1b\[[0-9;]*m/g, "").length;
-}
-
-// Pads a (possibly ANSI-formatted) string to `width` visible characters.
+// Pads a (possibly ANSI-formatted) string to `width` terminal columns.
+// stringWidth() ignores ANSI codes and counts wide characters (CJK, emoji) as two.
 function ansiPadEnd(str: string, width: number): string {
-  return str + " ".repeat(Math.max(0, width - visLen(str)));
+  return str + " ".repeat(Math.max(0, width - stringWidth(str)));
 }
 
 // Wraps text at visible-character boundaries, ignoring ANSI escape sequences,
 // so pre-formatted strings don't have line breaks distorted by color codes.
 function wrapTextAnsi(text: string, width: number): string[] {
-  if (width <= 0 || visLen(text) <= width) return [text];
+  if (width <= 0 || stringWidth(text) <= width) return [text];
   const words = text.split(" ");
   const lines: string[] = [];
   let current = "";
   let currentLen = 0;
   for (const word of words) {
-    const wl = visLen(word);
+    const wl = stringWidth(word);
     if (currentLen === 0) {
       if (wl > width) {
         // Unlike wrapText, we don't force-split overlong words here because
@@ -456,7 +453,7 @@ export class Renderer {
     const dataRows = fmtRows.filter(r => !isSep(r));
     const colCount = Math.max(...dataRows.map(r => r.length));
     const naturalWidths = Array.from({ length: colCount }, (_, i) =>
-      Math.max(...dataRows.map(r => visLen(r[i] ?? "")))
+      Math.max(...dataRows.map(r => stringWidth(r[i] ?? "")))
     );
     // overhead: "│ " (2) + " │ " * (N-1) (3*(N-1)) + " │" (2) = 1 + 3*N
     const overhead = 1 + 3 * colCount;

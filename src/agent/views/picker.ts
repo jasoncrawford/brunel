@@ -1,3 +1,5 @@
+import stringWidth from "string-width";
+import stripAnsi from "strip-ansi";
 import { s } from "./style.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -53,6 +55,7 @@ export type PickerDisplay = { startPicker(): void; stopPicker(): void };
  * or erased in place. Lines longer than the terminal width wrap onto several
  * physical rows; MenuArea measures each line and tracks the cursor in physical
  * rows, so cursor movement stays correct however the lines wrap (issue #1331).
+ * Wide characters (CJK, most emoji) count as two columns (issue #1344).
  *
  * Assumes nothing below the menu needs preserving (the status bar is cleared
  * by display.startPicker() while a picker is active), so redraws erase to the
@@ -71,7 +74,7 @@ class MenuArea {
     process.stdout.write(out);
     const cols = MenuArea.columns();
     this.lines = lines;
-    this.heights = lines.map(line => Math.max(1, Math.ceil(MenuArea.visibleWidth(line) / cols)));
+    this.heights = lines.map(line => MenuArea.layout(line, cols).rows);
     this.cursorRow = this.heights.reduce((a, b) => a + b, 0);
   }
 
@@ -85,12 +88,7 @@ class MenuArea {
 
   /** Moves the cursor to just after the last visible character of line `i` (for inline text entry). */
   cursorToEndOf(i: number): void {
-    const cols = MenuArea.columns();
-    const width = MenuArea.visibleWidth(this.lines[i]);
-    let row = Math.floor(width / cols);
-    let col = width % cols;
-    // A line that exactly fills its last row: rest the cursor on the final column.
-    if (row >= this.heights[i]) { row = this.heights[i] - 1; col = cols - 1; }
+    const { endRow: row, endCol: col } = MenuArea.layout(this.lines[i], MenuArea.columns());
     const target = this.heights.slice(0, i).reduce((a, b) => a + b, 0) + row;
     const delta = target - this.cursorRow;
     let out = delta < 0 ? `\x1b[${-delta}A` : delta > 0 ? `\x1b[${delta}B` : "";
@@ -109,8 +107,26 @@ class MenuArea {
     return cols && cols > 0 ? cols : Infinity;
   }
 
-  private static visibleWidth(str: string): number {
-    return [...str.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")].length;
+  private static readonly graphemes = new Intl.Segmenter();
+
+  /**
+   * Lays `line` out on a terminal `cols` wide, as xterm would: wide characters
+   * take two columns, and one that doesn't fit in the last column starts the
+   * next row. Returns the rows used and where the cursor ends up after the
+   * last character (a line that exactly fills its last row rests the cursor on
+   * the final column, as the terminal's pending wrap does).
+   */
+  private static layout(line: string, cols: number): { rows: number; endRow: number; endCol: number } {
+    let row = 0, col = 0, pendingWrap = false;
+    for (const { segment } of MenuArea.graphemes.segment(stripAnsi(line))) {
+      const w = stringWidth(segment);
+      if (w === 0) continue;
+      if (pendingWrap) { row++; col = 0; pendingWrap = false; }
+      if (w > cols - col) { row++; col = 0; }
+      col += w;
+      if (col >= cols) { col = cols - 1; pendingWrap = true; }
+    }
+    return { rows: row + 1, endRow: row, endCol: col };
   }
 }
 
