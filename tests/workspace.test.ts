@@ -119,6 +119,47 @@ describe("Workspace.create", () => {
       expect.any(Function),
     );
   });
+
+  describe("cancellation via signal", () => {
+    /** Mock where `slowCmd` (e.g. "clone" or "install") blocks until its signal aborts. */
+    function setupSlowExec(slowCmd: string) {
+      mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+        if (cmd === "git" && args[0] === "clone") {
+          fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+          fs.writeFileSync(path.join(args[2], "package.json"), "{}");
+        }
+        if (args[0] === slowCmd) {
+          opts.signal?.addEventListener("abort", () => {
+            cb(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+          });
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      });
+    }
+
+    it.each(["clone", "install"])("aborting during %s kills it, removes the partial checkout, and rejects", async (slowCmd) => {
+      setupSlowExec(slowCmd);
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const ac = new AbortController();
+      const p = ws.create(ac.signal);
+      await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
+        expect.anything(), expect.arrayContaining([slowCmd]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
+      ));
+      ac.abort();
+      await expect(p).rejects.toBe(ac.signal.reason);
+      expect(fs.existsSync(ws.dir)).toBe(false);
+      expect(ws.isCreated).toBe(false);
+    });
+
+    it("rejects without cloning if the signal is already aborted", async () => {
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const ac = new AbortController();
+      ac.abort();
+      await expect(ws.create(ac.signal)).rejects.toBe(ac.signal.reason);
+      expect(mockExecFile).not.toHaveBeenCalled();
+    });
+  });
 });
 
 // ── create: git excludes ──────────────────────────────────────────────────────

@@ -619,7 +619,13 @@ export class WorkerController extends EventEmitter {
       ));
       return;
     }
-    await this.workspaceController?.onCreate();
+    try {
+      await this.createWorkspaceInterruptibly();
+    } catch (err) {
+      if (!(err instanceof UserCancelledError)) throw err;
+      this.display.print(c.amber("Worker mode not started."));
+      return;
+    }
 
     const { options } = this;
     this._activeAfterTask = options?.afterTask ?? (
@@ -641,6 +647,25 @@ export class WorkerController extends EventEmitter {
     });
     void this.agentStatus.refreshBranch();
     this.connect();
+  }
+
+  /**
+   * Create the workspace, letting ^C cancel it. Stdin is in raw mode and no
+   * prompt is listening, so ^C arrives as a \x03 byte rather than SIGINT.
+   * Throws UserCancelledError if the user cancelled.
+   */
+  private async createWorkspaceInterruptibly(): Promise<void> {
+    if (!this.workspaceController) return;
+    const ac = new AbortController();
+    const onData = (chunk: Buffer | string) => {
+      if (String(chunk).includes("\x03")) ac.abort();
+    };
+    process.stdin.on("data", onData);
+    try {
+      await this.workspaceController.onCreate(ac.signal);
+    } finally {
+      process.stdin.removeListener("data", onData);
+    }
   }
 
   /** Disconnect from the foreman. Prompts if a task is in progress. */

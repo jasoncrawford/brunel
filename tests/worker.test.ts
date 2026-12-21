@@ -1792,6 +1792,63 @@ describe("workspace slash commands in WorkerController", () => {
   });
 });
 
+// ── ^C during workspace creation in start() ──────────────────────────────────
+
+describe("start(): ^C during workspace creation", () => {
+  let chdirSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {}); });
+  afterEach(() => { chdirSpy.mockRestore(); });
+
+  /** A workspace whose create() blocks until its signal aborts, then rejects (as Workspace.create does). */
+  function makeSlowWorkspace(): Workspace {
+    return {
+      dir: "/tmp/test-workspace",
+      isCreated: false,
+      on: vi.fn(),
+      create: vi.fn().mockImplementation((signal?: AbortSignal) => new Promise((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      })),
+    } as unknown as Workspace;
+  }
+
+  it("cancels creation and returns without connecting to the foreman", async () => {
+    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const localWsFactory = vi.fn(() => new FakeWs() as unknown as import("ws").WebSocket);
+    const workspace = makeSlowWorkspace();
+    const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
+    const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: localWsFactory });
+    const listenersBefore = process.stdin.listenerCount("data");
+    const started = ctrl.start();
+    await vi.waitFor(() => expect(workspace.create).toHaveBeenCalled());
+
+    process.stdin.emit("data", "\x03");
+    await started;
+
+    const signal = (workspace.create as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    expect(signal.aborted).toBe(true);
+    expect(localWsFactory).not.toHaveBeenCalled();
+    expect(ctrl.isActive).toBe(false);
+    expect(chdirSpy).not.toHaveBeenCalled();
+    const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    expect(printed).toContain("Workspace creation cancelled");
+    expect(printed).toContain("Worker mode not started");
+    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
+  });
+
+  it("ignores other keystrokes during creation", async () => {
+    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const workspace = makeSlowWorkspace();
+    const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
+    const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: vi.fn() });
+    void ctrl.start();
+    await vi.waitFor(() => expect(workspace.create).toHaveBeenCalled());
+    process.stdin.emit("data", "x");
+    const signal = (workspace.create as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    process.stdin.emit("data", "\x03"); // clean up
+  });
+});
+
 // ── afterTask callback on /worker:complete ──────────────────────────────────────
 
 describe("afterTask callback on /worker:complete", () => {
