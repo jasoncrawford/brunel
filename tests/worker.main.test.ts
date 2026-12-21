@@ -37,7 +37,7 @@ const fakeWorkspace = vi.hoisted(() => {
     confirm: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     checkSafety: ReturnType<typeof vi.fn>;
-    reset: ReturnType<typeof vi.fn>;
+    prepare: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     prune: ReturnType<typeof vi.fn>;
     on: ReturnType<typeof vi.fn>;
@@ -54,7 +54,7 @@ const fakeWorkspace = vi.hoisted(() => {
       unpushedCommits: [],
       noUpstream: false,
     }),
-    reset: vi.fn().mockResolvedValue(undefined),
+    prepare: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
     create: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
     prune: vi.fn().mockResolvedValue([]),
     on: vi.fn(),
@@ -231,6 +231,7 @@ describe("workerMain query error display", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
   });
 
   afterEach(() => {
@@ -283,6 +284,7 @@ describe("workerMain exit behavior", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
   });
 
   afterEach(() => {
@@ -397,6 +399,7 @@ describe("workerMain prompt suppression while waiting for task", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
     capturedSession.current = null;
   });
 
@@ -485,6 +488,7 @@ describe("workerMain input cancel discipline", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
     capturedSession.current = null;
   });
 
@@ -601,6 +605,7 @@ describe("workerMain stall retry exhaustion", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
   });
 
   afterEach(() => {
@@ -655,6 +660,7 @@ describe("CLI command dispatch", () => {
     vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
     vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
     vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
     vi.mocked(fakeWorkspace.prune).mockResolvedValue([]);
   });
 

@@ -67,6 +67,39 @@ async function helloAndAwaitAssignment(
   return q;
 }
 
+/** Records every message the client receives, from now on. */
+function collectMessages(ws: WebSocket): Wire.ForemanMessage[] {
+  const received: Wire.ForemanMessage[] = [];
+  ws.on("message", (data: Buffer | string) => received.push(JSON.parse(data.toString())));
+  return received;
+}
+
+/**
+ * Pings the foreman and waits for the pong. The pong is sent after anything the
+ * foreman already sent on this socket, so once it arrives, those messages have
+ * been delivered too.
+ */
+function roundTrip(ws: WebSocket): Promise<void> {
+  return new Promise((resolve) => {
+    ws.once("pong", () => resolve());
+    ws.ping();
+  });
+}
+
+/**
+ * Watches for the assignWork pass the foreman runs after handling each worker
+ * message. Call before sending the message; the returned function resolves once
+ * that pass (including any task_assigned sends) has finished. Lets a test assert
+ * that no assignment happened without guessing at a time window.
+ */
+function spyOnNextAssignPass(): () => Promise<void> {
+  const spy = vi.spyOn(foremanWss.workerController, "assignWork");
+  return async () => {
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await spy.mock.results[0].value;
+  };
+}
+
 function send(ws: WebSocket, msg: object) {
   ws.send(JSON.stringify(msg));
 }
@@ -576,14 +609,15 @@ describe("dependency-aware task assignment", () => {
     taskManager.setBlockers(42, [10]);
 
     const ws = await connect();
-    const ackP = nextMsg(ws);
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await ackP; // hello_ack
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+
+    // Assert on the whole list so a failure shows which message arrived.
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack" })]);
+    expect((await findTask("42"))?.workerId).toBeFalsy();
   });
 
   it("idle worker gets task_assigned when task has no open blockers", async () => {

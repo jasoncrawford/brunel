@@ -34,7 +34,7 @@ let registry: CommandController;
 function makeWorkspace(confirm = vi.fn().mockResolvedValue(true)): Workspace {
   const ws = new Workspace(WORKSPACE_DIR, SESSION_ID, REPO_URL, ORIGINAL_CWD, confirm);
   vi.spyOn(ws, "create").mockImplementation(async () => { ws.isCreated = true; });
-  vi.spyOn(ws, "reset").mockResolvedValue(undefined);
+  vi.spyOn(ws, "prepare").mockResolvedValue(undefined);
   vi.spyOn(ws, "destroy").mockImplementation(async () => { ws.isCreated = false; });
   vi.spyOn(ws, "checkSafety").mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
   vi.spyOn(ws, "prune").mockResolvedValue([]);
@@ -90,7 +90,7 @@ describe("workspace:reset", () => {
     makeAndRegister(ws);
     await registry.registry.execute("workspace:reset", "");
     expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("No workspace");
-    expect(ws.reset).not.toHaveBeenCalled();
+    expect(ws.prepare).not.toHaveBeenCalled();
   });
 
   it("resets workspace when clean", async () => {
@@ -98,19 +98,19 @@ describe("workspace:reset", () => {
     ws.isCreated = true;
     makeAndRegister(ws);
     await registry.registry.execute("workspace:reset", "");
-    expect(ws.reset).toHaveBeenCalled();
+    expect(ws.prepare).toHaveBeenCalled();
     expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace reset to main");
   });
 
   it("^C cancels a running reset", async () => {
     const ws = makeWorkspace();
     ws.isCreated = true;
-    vi.mocked(ws.reset).mockImplementation((signal?: AbortSignal) => new Promise((_resolve, reject) => {
+    vi.mocked(ws.prepare).mockImplementation((signal?: AbortSignal) => new Promise((_resolve, reject) => {
       signal?.addEventListener("abort", () => reject(signal.reason));
     }));
     makeAndRegister(ws);
     const p = registry.registry.execute("workspace:reset", "");
-    await vi.waitFor(() => expect(ws.reset).toHaveBeenCalled());
+    await vi.waitFor(() => expect(ws.prepare).toHaveBeenCalled());
     process.stdin.emit("data", "\x03");
     await p;
     const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
@@ -124,7 +124,7 @@ describe("workspace:reset", () => {
     vi.mocked(ws.checkSafety).mockResolvedValue({ uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false });
     makeAndRegister(ws);
     await registry.registry.execute("workspace:reset", "");
-    expect(ws.reset).not.toHaveBeenCalled();
+    expect(ws.prepare).not.toHaveBeenCalled();
   });
 });
 

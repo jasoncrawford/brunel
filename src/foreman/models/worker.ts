@@ -76,11 +76,7 @@ export class Worker extends ActiveRecord {
     return this.state;
   }
 
-  /**
-   * True when the worker is in the ready state, eligible for auto-assignment.
-   * Deliberately ignores the socket: a dead worker that gets picked is caught
-   * when task_assigned fails to send, and the task is reverted and reassigned.
-   */
+  /** True when the worker's task state is ready. Ignores the socket; see `getIdle()`. */
   get isReady(): boolean { return this.state === "ready"; }
 
   // Fields populated from DB row (undefined for synthetic registry instances)
@@ -178,8 +174,13 @@ export class Worker extends ActiveRecord {
     return super.get(id) as Promise<Worker | null>;
   }
 
+  /**
+   * Workers eligible for auto-assignment: ready and on an open socket. The socket
+   * can still close before task_assigned is sent; that case is caught when the
+   * send fails, and the task is reverted and reassigned.
+   */
   static getIdle(): Worker[] {
-    return [...registry.values()].filter((w) => w.isReady);
+    return [...registry.values()].filter((w) => w.isReady && w.isConnected);
   }
 
   static getByTask(taskId: string): Worker | undefined {

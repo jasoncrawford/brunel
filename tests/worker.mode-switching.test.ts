@@ -58,7 +58,7 @@ vi.mock("../src/agent/controllers/worker-controller.js", async (importOriginal) 
 vi.mock("../src/agent/models/workspace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/agent/models/workspace.js")>();
   const MockWorkspace = vi.fn().mockImplementation(function() {
-    return {
+    const ws = {
       dir: "/fake/workers/test",
       workspaceDir: "/fake/workers",
       sessionId: "test",
@@ -67,10 +67,11 @@ vi.mock("../src/agent/models/workspace.js", async (importOriginal) => {
       on: vi.fn(),
       create: vi.fn().mockResolvedValue(undefined),
       destroy: vi.fn().mockResolvedValue(undefined),
-      reset: vi.fn().mockResolvedValue(undefined),
+      prepare: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
       checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
       confirm: vi.fn().mockResolvedValue(true),
     };
+    return ws;
   });
   (MockWorkspace as any).prune = vi.fn().mockResolvedValue([]);
   return { ...actual, Workspace: MockWorkspace, confirmIfUnsafe: vi.fn().mockResolvedValue(true) };

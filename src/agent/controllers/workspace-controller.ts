@@ -5,7 +5,7 @@ import { Workspace, confirmIfUnsafe } from "../models/workspace.js";
 import { fmtError } from "../../utils.js";
 import { withCtrlCAbort } from "../views/interrupt.js";
 
-/** Thrown when the user explicitly cancels an operation (e.g. workspace reset). */
+/** Thrown when the user explicitly cancels or declines an operation (e.g. workspace reset). */
 export class UserCancelledError extends Error {
   constructor() {
     super("cancelled");
@@ -14,8 +14,8 @@ export class UserCancelledError extends Error {
 }
 
 /**
- * WorkspaceController owns workspace lifecycle (creation, reset between tasks,
- * and destruction on exit) and registers the /workspace:* slash commands.
+ * WorkspaceController owns workspace lifecycle (creation, preparing a clean
+ * checkout before each task, and destruction on exit) and registers the /workspace:* slash commands.
  * Constructed once in index.ts and injected into startWorkerMode.
  *
  * Pass `undefined` workspace when no GitHub repo is configured — commands that
@@ -131,14 +131,10 @@ export class WorkspaceController {
           display.print(c.boldRed("No workspace. Use /workspace:create first."));
           return;
         }
-        const ok = await confirmIfUnsafe(workspace, workspace.confirm);
-        if (!ok) return;
         try {
-          await ctrl.resetInterruptibly(workspace);
-        } catch (err) {
-          if (!(err instanceof UserCancelledError)) throw err;
-          display.print(c.amber("Workspace reset cancelled."));
-          return;
+          await ctrl.prepare();
+        } catch {
+          return; // prepare() has already said why
         }
         display.print(c.sageGreen("Workspace reset to main."));
       },
@@ -208,43 +204,56 @@ export class WorkspaceController {
   }
 
   /**
-   * Reset the workspace to a clean state after a task completes. Used as the
-   * `afterTask` callback in WorkerSession — throws on cancellation or failure
-   * so the task is NOT marked complete when reset fails.
-   * ^C while the reset runs cancels it and throws UserCancelledError.
-   * No-op if no workspace is configured.
+   * Ask before discarding uncommitted or unpushed work in the workspace.
+   * Returns true if there is nothing to lose or the user agreed.
    */
-  async onReset(): Promise<void> {
-    const { workspace, display } = this;
-    if (!workspace) return;
-
-    const ok = await confirmIfUnsafe(workspace, workspace.confirm);
-    if (!ok) {
-      display.print(c.amber("Workspace reset cancelled. Task not marked complete."));
-      throw new UserCancelledError();
-    }
+  async confirmDiscard(): Promise<boolean> {
+    const { workspace } = this;
+    if (!workspace?.isCreated) return true;
     try {
-      await this.resetInterruptibly(workspace);
+      return await confirmIfUnsafe(workspace, workspace.confirm);
     } catch (err) {
-      if (err instanceof UserCancelledError) {
-        display.print(c.amber("Workspace reset cancelled. Task not marked complete."));
-        throw err;
-      }
-      display.print(c.boldRed(`Workspace reset failed: ${fmtError(err)}. Task not marked complete.`));
-      throw err;
+      // E.g. a detached HEAD mid-rebase. Still let the user choose, so a broken
+      // checkout can be reset (or re-cloned) rather than blocking for good.
+      return workspace.confirm(`Couldn't check the workspace for unsaved work (${fmtError(err)}). Anything in it may be lost.`);
     }
   }
 
-  /** Reset the workspace, letting ^C cancel it. Throws UserCancelledError if the user cancelled. */
-  private async resetInterruptibly(workspace: Workspace): Promise<void> {
-    await withCtrlCAbort(async signal => {
-      try {
-        await workspace.reset(signal);
-      } catch (err) {
-        if (signal.aborted) throw new UserCancelledError();
-        throw err;
+  /**
+   * Prepare the workspace for a task (see Workspace.prepare) and change into
+   * it. Unless `confirmed` (the user already agreed to discard any work),
+   * first asks before discarding uncommitted or unpushed work. ^C cancels.
+   *
+   * Throws UserCancelledError if the user declined or cancelled, or the
+   * underlying error if preparing failed; either way it has printed why.
+   * No-op if no workspace is configured.
+   */
+  async prepare({ confirmed = false }: { confirmed?: boolean } = {}): Promise<void> {
+    const { workspace, display } = this;
+    if (!workspace) return;
+    const what = workspace.isCreated ? "reset" : "creation";
+    if (!confirmed && !await this.confirmDiscard()) {
+      display.print(c.amber("Workspace not reset."));
+      throw new UserCancelledError();
+    }
+    try {
+      await withCtrlCAbort(async signal => {
+        try {
+          await workspace.prepare(signal);
+        } catch (err) {
+          if (signal.aborted) throw new UserCancelledError();
+          throw err;
+        }
+      });
+    } catch (err) {
+      if (err instanceof UserCancelledError) {
+        display.print(c.amber(`Workspace ${what} cancelled.`));
+      } else {
+        display.print(c.boldRed(`Workspace ${what} failed: ${fmtError(err)}`));
       }
-    });
+      throw err;
+    }
+    process.chdir(workspace.dir);
   }
 
   /**
