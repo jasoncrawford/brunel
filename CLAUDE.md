@@ -102,8 +102,8 @@ Config via `.env` or `brunel.config.ts` (CLI flags also accepted). See `src/conf
 - `npm run smoke` — end-to-end smoke test: spawns real foreman + worker and asserts they connect
 - `npm run test:worker-exit` — integration test verifying the worker process exits cleanly after `/exit`
 - `npm run test:browser` — Playwright browser tests for the admin dashboard (requires `npm run build` first)
-- `npm run lint` — ESLint
-- `npx tsc --noEmit` — type check
+- `npm run lint` — ESLint (`src/` and `tests/`; tests use a relaxed rule set that allows `any`)
+- `npx tsc --noEmit` — type check (`src/`, `shared/` and `tests/`)
 
 All six run in CI on every PR (coverage, frontend tests, browser tests, lint, type check, worker-exit).
 

@@ -271,7 +271,7 @@ describe("foreman WebSocket protocol", () => {
     const q = await helloAndAwaitAssignment(ws);
 
     const reply = q.next();
-    foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
+    await foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
     const msg = await reply;
     assert(msg.type === "event_notification");
     expect(msg.taskId).toBe("1");
@@ -557,7 +557,7 @@ describe("dependency-aware task assignment", () => {
     await ackP; // hello_ack (no task yet — task is blocked)
 
     const reply = nextMsg(ws);
-    foremanWss.webhookController.handleEvent("evt-1", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", {
       action: "closed",
       issue: { number: 10, title: "Blocker", body: "", labels: [] },
       repository: { full_name: "owner/repo" },
@@ -569,7 +569,7 @@ describe("dependency-aware task assignment", () => {
     await makeTask(taskManager, 43);
     taskManager.setBlockers(43, [10]);
 
-    foremanWss.webhookController.handleEvent("evt-1", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", {
       action: "reopened",
       issue: { number: 10, title: "Blocker", body: "", labels: [] },
       repository: { full_name: "owner/repo" },

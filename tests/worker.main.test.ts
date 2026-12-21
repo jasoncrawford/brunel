@@ -83,7 +83,6 @@ vi.mock("../src/agent/models/workspace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/agent/models/workspace.js")>();
   // Use a regular function (not arrow) so it can be called with `new`.
   // A constructor that returns an object explicitly uses that object (JS spec).
-  // eslint-disable-next-line prefer-arrow-callback
   const MockWorkspace = vi.fn().mockImplementation(function() { return fakeWorkspace; });
   // Keep the static prune method
   (MockWorkspace as any).prune = vi.fn().mockResolvedValue([]);
@@ -149,11 +148,8 @@ afterEach(() => {
 
 function installMocks(runQueryFn = vi.fn().mockResolvedValue(undefined)) {
   // Regular functions required — arrow functions cannot be called with `new`.
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(Input).mockImplementation(function() { return mockInput as unknown as Input; });
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(Picker).mockImplementation(function() { return mockPicker as unknown as Picker; });
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(AgentController).mockImplementation(function() { return { runQuery: runQueryFn } as unknown as AgentController; });
 }
 

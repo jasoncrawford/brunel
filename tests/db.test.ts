@@ -23,7 +23,7 @@ beforeEach(async () => {
 
 describe("WebhookEvent.log", () => {
   it("stores a webhook_events row", async () => {
-    WebhookEvent.log({
+    await WebhookEvent.log({
       deliveryId: "abc",
       eventName: "issues",
       action: "labeled",
@@ -77,7 +77,7 @@ describe("WebhookEvent.log", () => {
 
 describe("ForemanMessage.log", () => {
   it("stores a foreman_messages row", async () => {
-    ForemanMessage.log({
+    await ForemanMessage.log({
       direction: "sent",
       workerId: "wid",
       taskId: "999",

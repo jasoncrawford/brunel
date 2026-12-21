@@ -30,7 +30,7 @@
     "smoke": "tsx tests/smoke.ts",
     "test:worker-exit": "tsx tests/worker-exit.ts",
     "test:browser": "playwright test",
-    "lint": "eslint src",
+    "lint": "eslint src tests",
     "coverage": "vitest run --coverage"
   },
   "dependencies": {
