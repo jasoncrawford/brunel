@@ -407,7 +407,7 @@ export class Renderer {
   clearBreak(): string {
     const width = this.display.effectiveWidth(W);
     const label = "=== Context cleared ";
-    const fill = "=".repeat(Math.max(0, width - label.length));
+    const fill = "=".repeat(Math.max(0, width - displayWidth(label)));
     return "\n" + c.sageGreen(s.bold(label + fill));
   }
 
@@ -416,8 +416,8 @@ export class Renderer {
     const header = c.darkGray(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`);
     const width = this.display.effectiveWidth(80);
     const lines = hunk.lines.map(line => {
-      if (line.startsWith("+")) return c.bgGreen(line.padEnd(width));
-      if (line.startsWith("-")) return c.bgRed(line.padEnd(width));
+      if (line.startsWith("+")) return c.bgGreen(padEnd(line, width));
+      if (line.startsWith("-")) return c.bgRed(padEnd(line, width));
       return c.darkGray(line);
     });
     return [header, ...lines].join("\n");
