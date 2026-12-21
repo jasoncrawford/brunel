@@ -19,7 +19,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { Settings } from "../src/agent/models/settings.js";
 import { Input } from "../src/agent/views/input.js";
-import { Picker } from "../src/agent/views/picker.js";
+import { Picker, PickerAbortedError } from "../src/agent/views/picker.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import type { QueryStats } from "../src/agent/models/query-stats.js";
@@ -477,6 +477,154 @@ describe("runQuery - AskUserQuestion handling", () => {
     const result = await hook(hookInput(singleQuestion), "tu_1", FAKE_HOOK_OPTIONS);
     expect(result.hookSpecificOutput.permissionDecision).toBe("allow");
     expect(result.hookSpecificOutput.updatedInput.answers).toEqual({ "Which approach?": "Safe" });
+  });
+});
+
+// When the SDK gives up waiting on the AskUserQuestion hook (timeout), it aborts the
+// hook's signal. The picker must be torn down rather than left reading stdin (issue #1342).
+describe("runQuery - AskUserQuestion hook timeout / abort (issue #1342)", () => {
+  const twoQuestions = {
+    questions: [
+      {
+        question: "Which approach?",
+        header: "Approach",
+        options: [{ label: "Fast", description: "" }, { label: "Safe", description: "" }],
+        multiSelect: false,
+      },
+      {
+        question: "Which features?",
+        header: "Features",
+        options: [{ label: "Auth", description: "" }, { label: "Logs", description: "" }],
+        multiSelect: true,
+      },
+    ],
+  };
+
+  async function startQuery(ac = new AbortController()) {
+    mockQueryMessages([
+      { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    const cap = captureConsole();
+    try {
+      await testController.runQuery("test", undefined, ac);
+    } finally {
+      cap.restore();
+    }
+    const callArg = (query as any).mock.calls[0][0];
+    const matcher = callArg.options.hooks.PreToolUse.find((m: any) => m.matcher === "AskUserQuestion");
+    return { matcher, hook: matcher.hooks[0] as Function, ac };
+  }
+
+  /** Make a picker mock behave like the real one: reject with PickerAbortedError when the signal aborts. */
+  function rejectOnAbort(_opts: unknown, maybeSignal?: AbortSignal, maybeSignal2?: AbortSignal) {
+    const signal = (maybeSignal2 ?? maybeSignal) as AbortSignal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new PickerAbortedError()), { once: true });
+    });
+  }
+
+  it("registers the AskUserQuestion matcher with a 15-minute timeout", async () => {
+    const { matcher } = await startQuery();
+    expect(matcher.timeout).toBe(15 * 60);
+  });
+
+  it("passes the hook's abort signal to pickQuestion and pickMultiple", async () => {
+    mockPicker.pickQuestion.mockResolvedValueOnce({ type: "answer", value: "Fast" });
+    mockPicker.pickMultiple.mockResolvedValueOnce([0]);
+    const { hook } = await startQuery();
+    const hookAc = new AbortController();
+
+    const cap = captureConsole();
+    try {
+      await hook({ tool_name: "AskUserQuestion", tool_input: twoQuestions }, "tu_1", { signal: hookAc.signal });
+    } finally {
+      cap.restore();
+    }
+
+    expect(mockPicker.pickQuestion.mock.calls[0][1]).toBe(hookAc.signal);
+    expect(mockPicker.pickMultiple.mock.calls[0][2]).toBe(hookAc.signal);
+  });
+
+  it("abort settles the hook with deny, prints a notice, skips remaining questions, and does not abort the query", async () => {
+    mockPicker.pickQuestion.mockImplementationOnce(rejectOnAbort);
+    const { hook, ac } = await startQuery();
+    const hookAc = new AbortController();
+    const printSpy = vi.spyOn(testDisplay, "print");
+    const startBarSpy = vi.spyOn(testDisplay, "startBar");
+
+    const cap = captureConsole();
+    let result: any;
+    try {
+      const pending = hook({ tool_name: "AskUserQuestion", tool_input: twoQuestions }, "tu_1", { signal: hookAc.signal });
+      hookAc.abort();
+      result = await pending;
+    } finally {
+      cap.restore();
+    }
+
+    expect(result.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(mockPicker.pickMultiple).not.toHaveBeenCalled();
+    expect(ac.signal.aborted).toBe(false);
+    const printed = printSpy.mock.calls.map((c) => stripAnsi(String(c[0]))).join("\n");
+    expect(printed).toMatch(/timed out/i);
+    expect(startBarSpy).toHaveBeenCalled();
+  });
+
+  it("abort during a multi-select question also settles without aborting the query", async () => {
+    mockPicker.pickQuestion.mockResolvedValueOnce({ type: "answer", value: "Fast" });
+    mockPicker.pickMultiple.mockImplementationOnce(rejectOnAbort);
+    const { hook, ac } = await startQuery();
+    const hookAc = new AbortController();
+
+    const cap = captureConsole();
+    let result: any;
+    try {
+      const pending = hook({ tool_name: "AskUserQuestion", tool_input: twoQuestions }, "tu_1", { signal: hookAc.signal });
+      await vi.waitFor(() => expect(mockPicker.pickMultiple).toHaveBeenCalled());
+      hookAc.abort();
+      result = await pending;
+    } finally {
+      cap.restore();
+    }
+
+    expect(result.hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(ac.signal.aborted).toBe(false);
+  });
+});
+
+describe("runQuery - tool permission prompt abort (issue #1342)", () => {
+  it("passes canUseTool's signal to the picker; abort denies without aborting the query", async () => {
+    mockPicker.pick.mockImplementationOnce((_opts: unknown, _config: unknown, signal: AbortSignal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new PickerAbortedError()), { once: true });
+      }));
+    mockQueryMessages([
+      { type: "result", duration_ms: 100, num_turns: 1, usage: { input_tokens: 10, output_tokens: 5 } },
+    ]);
+    const ac = new AbortController();
+    const cap = captureConsole();
+    let canUseTool: Function;
+    try {
+      await testController.runQuery("test", undefined, ac);
+      canUseTool = (query as any).mock.calls[0][0].options.canUseTool;
+    } finally {
+      cap.restore();
+    }
+
+    const permAc = new AbortController();
+    const cap2 = captureConsole();
+    let result: any;
+    try {
+      const pending = canUseTool("Bash", { command: "ls" }, { signal: permAc.signal, toolUseID: "tu_3" });
+      permAc.abort();
+      result = await pending;
+    } finally {
+      cap2.restore();
+    }
+
+    expect(mockPicker.pick.mock.calls[0][2]).toBe(permAc.signal);
+    expect(result.behavior).toBe("deny");
+    expect(ac.signal.aborted).toBe(false);
   });
 });
 
