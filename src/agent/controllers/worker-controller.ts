@@ -511,6 +511,9 @@ export class WorkerController extends EventEmitter {
     }
     const { taskInputTokens, taskOutputTokens, taskCostUsd } = this.agentStatus;
     const hasStats = taskInputTokens > 0 || taskOutputTokens > 0 || taskCostUsd != null;
+    // The foreman holds us reserved after task_complete; mirror that locally so a
+    // reconnect (e.g. while the picker is showing) says "reserved", not "ready".
+    this._markReserved();
     this.sendTaskMessage({
       type: "task_complete",
       workerId: this.agentStatus.agentId,
