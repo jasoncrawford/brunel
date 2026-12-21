@@ -3,6 +3,7 @@
 * Tag an issue `brunel:ready`, and it will be assigned to an agent
 * Agents automatically respond to test failures, code reviews, and any comments you leave on the PR
 * Agents run in your terminal, and use any skills you have installed
+* Agents push commits, open PRs, and comment as the Brunel GitHub App's bot (`brunel-foreman[bot]`), crediting you as co-author and supervisor, so you can review and approve their PRs yourself
 
 ## Quickstart
 

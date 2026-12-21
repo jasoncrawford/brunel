@@ -43,6 +43,8 @@ export type WorkerStatusPatch = {
   pendingEventsCount?: number;
   eventsPaused?: boolean;
   workerReady?: boolean;
+  /** True when the worker couldn't obtain or refresh bot GitHub credentials for its task. */
+  githubAuthWarning?: boolean;
 };
 
 // ── AgentStatus class ─────────────────────────────────────────────────────────
@@ -74,6 +76,7 @@ export class AgentStatus extends EventEmitter {
   private _pendingEventsCount = 0;
   private _eventsPaused = false;
   private _workerReady = false;
+  private _githubAuthWarning = false;
 
   // Fired after a tool result is printed (tool has just finished running).
   // Used by the worker to refresh git branch in the status bar after Bash.
@@ -118,6 +121,7 @@ export class AgentStatus extends EventEmitter {
   get pendingEventsCount(): number { return this._pendingEventsCount; }
   get eventsPaused(): boolean { return this._eventsPaused; }
   get workerReady(): boolean { return this._workerReady; }
+  get githubAuthWarning(): boolean { return this._githubAuthWarning; }
 
   /** Apply a partial status update and emit "change". */
   update(patch: WorkerStatusPatch): void {
@@ -135,6 +139,7 @@ export class AgentStatus extends EventEmitter {
     if ("pendingEventsCount" in patch) this._pendingEventsCount = patch.pendingEventsCount!;
     if ("eventsPaused" in patch) this._eventsPaused = patch.eventsPaused!;
     if ("workerReady" in patch) this._workerReady = patch.workerReady!;
+    if ("githubAuthWarning" in patch) this._githubAuthWarning = patch.githubAuthWarning!;
     this.emit("change");
   }
 

@@ -466,7 +466,7 @@ describe("Workspace.attach", () => {
     );
   });
 
-  it("does not call git config when no token is provided", async () => {
+  it("does not set any git config when no token is provided", async () => {
     const workerDir = path.join(BASE_DIR, WORKER_ID);
     fs.mkdirSync(path.join(workerDir, ".git"), { recursive: true });
 
@@ -474,7 +474,7 @@ describe("Workspace.attach", () => {
     await ws.attach();
 
     const configCalls = mockExecFile.mock.calls.filter(
-      ([cmd, args]) => cmd === "git" && (args as string[])[0] === "config",
+      ([cmd, args]) => cmd === "git" && (args as string[])[0] === "config" && !(args as string[]).includes("--unset"),
     );
     expect(configCalls).toHaveLength(0);
   });
@@ -609,5 +609,94 @@ describe("Workspace git auth via extraHeader", () => {
     const cloneUrl = cloneCalls[0][1][1] as string;
     expect(cloneUrl).not.toContain("ghp_secret");
     expect(cloneUrl).toBe(CLEAN_REPO_URL);
+  });
+});
+
+// ── bot identity ────────────────────────────────────────────────────────────
+
+describe("Workspace bot identity", () => {
+  const BOT = { name: "brunel-foreman[bot]", email: "99+brunel-foreman[bot]@users.noreply.github.com" };
+  const header = (token: string) => "Authorization: Basic " + Buffer.from(`x-access-token:${token}`).toString("base64");
+  const gitCalls = () => mockExecFile.mock.calls
+    .filter(([cmd]) => cmd === "git")
+    .map(([, args]) => (args as string[]).join(" "));
+
+  async function created(userToken?: string): Promise<Workspace> {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true, userToken);
+    await ws.create();
+    mockExecFile.mockClear();
+    return ws;
+  }
+
+  it("useBotIdentity writes the bot token header and commit identity to local git config", async () => {
+    const ws = await created("ghp_user");
+    await ws.useBotIdentity("ghs_bot", BOT);
+    expect(gitCalls()).toEqual([
+      `config --local http.https://github.com/.extraheader ${header("ghs_bot")}`,
+      `config --local user.name ${BOT.name}`,
+      `config --local user.email ${BOT.email}`,
+    ]);
+  });
+
+  it("re-clones keep the bot token while bot identity is in use", async () => {
+    const ws = await created("ghp_user");
+    await ws.useBotIdentity("ghs_bot", BOT);
+    mockExecFile.mockClear();
+    let calls = 0;
+    // Fail both resets so reset() falls through to a re-clone.
+    mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
+      if (cmd === "git" && args[0] === "fetch" && calls++ < 2) return cb(new Error("boom"));
+      if (cmd === "git" && args[0] === "clone") fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+      cb(null, { stdout: "", stderr: "" });
+    });
+    await ws.reset();
+    expect(gitCalls()).toContain(`config --local http.https://github.com/.extraheader ${header("ghs_bot")}`);
+    expect(gitCalls()).not.toContain(`config --local http.https://github.com/.extraheader ${header("ghp_user")}`);
+    expect(gitCalls()).toContain(`config --local user.name ${BOT.name}`);
+    expect(gitCalls()).toContain(`config --local user.email ${BOT.email}`);
+  });
+
+  it("attach() removes a stale bot identity left by a dead worker", async () => {
+    fs.mkdirSync(path.join(BASE_DIR, WORKER_ID, ".git"), { recursive: true });
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true, "ghp_user");
+    await ws.attach();
+    expect(gitCalls()).toContain("config --local --unset user.name");
+    expect(gitCalls()).toContain("config --local --unset user.email");
+  });
+
+  it("useUserIdentity restores the user's token and removes the bot commit identity", async () => {
+    const ws = await created("ghp_user");
+    await ws.useBotIdentity("ghs_bot", BOT);
+    mockExecFile.mockClear();
+    await ws.useUserIdentity();
+    expect(gitCalls()).toEqual([
+      `config --local http.https://github.com/.extraheader ${header("ghp_user")}`,
+      "config --local --unset user.name",
+      "config --local --unset user.email",
+    ]);
+  });
+
+  it("useUserIdentity unsets the header when there is no user token", async () => {
+    const ws = await created();
+    await ws.useBotIdentity("ghs_bot", BOT);
+    mockExecFile.mockClear();
+    await ws.useUserIdentity();
+    expect(gitCalls()[0]).toBe("config --local --unset http.https://github.com/.extraheader");
+  });
+
+  it("useUserIdentity tolerates already-unset keys", async () => {
+    const ws = await created();
+    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: object, cb: Function) => {
+      if (args.includes("--unset")) return cb(Object.assign(new Error("exit 5"), { code: 5 }));
+      cb(null, { stdout: "", stderr: "" });
+    });
+    await expect(ws.useUserIdentity()).resolves.toBeUndefined();
+  });
+
+  it("are no-ops when the workspace hasn't been created", async () => {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true, "ghp_user");
+    await ws.useBotIdentity("ghs_bot", BOT);
+    await ws.useUserIdentity();
+    expect(gitCalls()).toEqual([]);
   });
 });

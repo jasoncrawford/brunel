@@ -2,12 +2,12 @@ import { WebSocket } from "ws";
 import * as Wire from "../../../shared/wire.js";
 import { WorkerMessenger } from "./worker-messenger.js";
 import { Task } from "../models/task.js";
-import { Worker } from "../models/worker.js";
+import { Worker, type ConnectionInfo } from "../models/worker.js";
 import { Repo } from "../models/repo.js";
 import { WebhookEvent } from "../models/webhook-event.js";
 import { TaskManager } from "../models/task-manager.js";
 import { Installation } from "../models/installation.js";
-import { GithubClient } from "../clients/github.js";
+import { GithubClient, type GithubIdentity } from "../clients/github.js";
 import { fmtError, log } from "../../utils.js";
 import { shortWorkerId } from "../../../shared/utils.js";
 import { getConfig } from "../../config.js";
@@ -66,15 +66,38 @@ export class WorkerController {
         continue;
       }
       const { task, worker } = outcome;
-      const baseSeqId = await WebhookEvent.currentMaxId();
-      const comments = await taskManager.fetchIssueComments(task.issueNumber);
-      this.messenger.send(worker, {
-        type: "task_assigned",
-        taskId: task.taskId,
-        issue: task.toAssignmentPayload(comments),
-        baseSeqId,
-      });
+      await this.sendTaskAssigned(worker, task, taskManager);
       log(`[worker ${shortWorkerId(worker.workerId)}] → task_assigned #${task.issueNumber} "${task.title}"`);
+    }
+  }
+
+  /**
+   * Sends task_assigned for `task`, including bot GitHub credentials when they
+   * apply. If minting fails, the assignment still goes out (the worker falls
+   * back to the user's credentials) followed by a github_token error so the
+   * worker can warn the human.
+   */
+  private async sendTaskAssigned(worker: Worker, task: Task, taskManager: TaskManager = worker.repo.taskManager): Promise<void> {
+    const baseSeqId = await WebhookEvent.currentMaxId();
+    const comments = await taskManager.fetchIssueComments(task.issueNumber);
+    const { githubAuth, error } = await this.mintGithubAuth(worker);
+    this.messenger.send(worker, {
+      type: "task_assigned",
+      taskId: task.taskId,
+      issue: task.toAssignmentPayload(comments),
+      baseSeqId,
+      ...(githubAuth && { githubAuth }),
+    });
+    if (error) this.messenger.send(worker, { type: "github_token", error }, { logTaskId: task.taskId });
+  }
+
+  /** Mints bot credentials for `worker`, converting failures into an error message. */
+  private async mintGithubAuth(worker: Worker, opts?: { recheckAccess?: boolean }): Promise<{ githubAuth?: Wire.GithubAuth; error?: string }> {
+    try {
+      return { githubAuth: await worker.mintGithubAuth(opts) };
+    } catch (err) {
+      this._workerLog(worker.workerId, `ERROR minting GitHub token: ${fmtError(err)}`);
+      return { error: `Could not mint a GitHub App token: ${fmtError(err)}` };
     }
   }
 
@@ -93,6 +116,7 @@ export class WorkerController {
       return;
     }
     for (const evt of missed) {
+      if (await evt.isFromAppBot()) continue;
       const seqId = evt.id ?? undefined;
       this.messenger.send(
         worker,
@@ -109,7 +133,10 @@ export class WorkerController {
       await task.assign(worker);
     }
     // For complete tasks, the task stays complete while worker finishes cleanup/finalization work
-    this.messenger.send(worker, { type: "hello_ack", workerId: worker.workerId, status: "assigned", repoStatus: worker.repo.status }, { logTaskId: task.taskId });
+    // A fresh token on every reconnect covers refreshes that came due while disconnected.
+    const { githubAuth, error } = await this.mintGithubAuth(worker);
+    this.messenger.send(worker, { type: "hello_ack", workerId: worker.workerId, status: "assigned", repoStatus: worker.repo.status, ...(githubAuth && { githubAuth }) }, { logTaskId: task.taskId });
+    if (error) this.messenger.send(worker, { type: "github_token", error }, { logTaskId: task.taskId });
     if (lastSeenEventSeqId !== undefined) {
       await this.replayMissedEvents(worker, task, lastSeenEventSeqId);
     }
@@ -132,6 +159,7 @@ export class WorkerController {
     }
 
     const { appId, appPrivateKey } = getConfig();
+    let githubUser: GithubIdentity | undefined;
 
     if (msg.githubToken && appId && appPrivateKey) {
       if (repo.installationId === null) {
@@ -156,8 +184,8 @@ export class WorkerController {
         const installation = await repo.installation;
         if (!installation) throw new Error("Installation record not found");
         const client = new GithubClient(msg.repo, installation.githubId);
-        const username = await client.fetchUserLogin(msg.githubToken!);
-        authorized = await client.verifyPushAccess(username);
+        githubUser = await client.fetchUser(msg.githubToken!);
+        authorized = await client.verifyPushAccess(githubUser.login);
       } catch (err) {
         log(`[worker ${shortWorkerId(workerId)}] GitHub token auth error: ${fmtError(err)}`);
         this.messenger.sendError(ws, `GitHub token auth failed: ${fmtError(err)}`, true, workerId, repo.id);
@@ -182,16 +210,16 @@ export class WorkerController {
       return;
     }
 
-    const versionInfo = { version: msg.version, protocolVersion: msg.protocolVersion };
+    const connectionInfo: ConnectionInfo = { version: msg.version, protocolVersion: msg.protocolVersion, githubUser };
 
     if (msg.status === "revive") {
-      await this.handleReviveHello(workerId, ws, repo, versionInfo);
+      await this.handleReviveHello(workerId, ws, repo, connectionInfo);
     } else if (msg.status === "assigned" && msg.taskId) {
-      await this.handleAssignedHello(workerId, msg.taskId, ws, repo, msg.lastSeenEventSeqId, versionInfo);
+      await this.handleAssignedHello(workerId, msg.taskId, ws, repo, msg.lastSeenEventSeqId, connectionInfo);
     } else if (msg.status === "reserved") {
-      await this.handleReservedHello(workerId, ws, repo, versionInfo);
+      await this.handleReservedHello(workerId, ws, repo, connectionInfo);
     } else {
-      await this.handleReadyHello(workerId, ws, repo, versionInfo);
+      await this.handleReadyHello(workerId, ws, repo, connectionInfo);
     }
   }
 
@@ -252,10 +280,10 @@ export class WorkerController {
    * 5. Live task, different worker → cancel
    * 6. Otherwise (live task, same or no worker) → reclaim
    */
-  async handleAssignedHello(workerId: string, claimedTaskId: string, ws: WebSocket, repo: Repo, lastSeenEventSeqId?: number, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
+  async handleAssignedHello(workerId: string, claimedTaskId: string, ws: WebSocket, repo: Repo, lastSeenEventSeqId?: number, connectionInfo?: ConnectionInfo): Promise<void> {
     try {
       const existing = await Task.getByRepoTaskId(repo.id, claimedTaskId);
-      const worker = Worker.register(workerId, ws, repo, versionInfo);
+      const worker = Worker.register(workerId, ws, repo, connectionInfo);
 
       if (!existing) {
         this._workerLog(workerId, `hello busy task=#${claimedTaskId} — unknown task, respecting busy status`);
@@ -297,7 +325,7 @@ export class WorkerController {
    * Reverts any stale prior assignment, registers the worker.
    * Returns the registered Worker, or null if an error was sent to ws.
    */
-  private async _registerFresh(workerId: string, ws: WebSocket, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Promise<Worker | null> {
+  private async _registerFresh(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<Worker | null> {
     // DB error here is transient — recoverable: worker retries on reconnect.
     const priorTask = await Task.getByWorker(workerId);
     if (priorTask) {
@@ -313,7 +341,7 @@ export class WorkerController {
         return null; // don't register — task stays assigned, worker retries on reconnect
       }
     }
-    return Worker.register(workerId, ws, repo, versionInfo);
+    return Worker.register(workerId, ws, repo, connectionInfo);
   }
 
   /**
@@ -322,7 +350,7 @@ export class WorkerController {
    * and belongs to the connecting repo, then either reclaims the active task
    * (sending both hello_ack and task_assigned) or registers fresh (ready).
    */
-  async handleReviveHello(workerId: string, ws: WebSocket, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
+  async handleReviveHello(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<void> {
     try {
       // Fatal if the worker is currently connected
       if (Worker.fromRegistry(workerId)) {
@@ -351,25 +379,18 @@ export class WorkerController {
       const task = await Task.getByWorker(workerId);
       if (task && task.status !== "complete") {
         this._workerLog(workerId, `revive: reclaiming active task #${task.issueNumber}`);
-        const worker = Worker.register(workerId, ws, repo, versionInfo);
+        const worker = Worker.register(workerId, ws, repo, connectionInfo);
         await this.reclaimWorker(worker, task);
         // reclaimWorker sends hello_ack { status: "assigned" }.
         // Also send task_assigned so the reviving worker learns its task details.
-        const baseSeqId = await WebhookEvent.currentMaxId();
-        const comments = await repo.taskManager.fetchIssueComments(task.issueNumber);
-        this.messenger.send(worker, {
-          type: "task_assigned",
-          taskId: task.taskId,
-          issue: task.toAssignmentPayload(comments),
-          baseSeqId,
-        });
+        await this.sendTaskAssigned(worker, task);
         this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
         return;
       }
 
       // No active task (or task is complete) — register fresh with ready status.
       // _registerFresh reverts any stale complete task assignment.
-      const worker = await this._registerFresh(workerId, ws, repo, versionInfo);
+      const worker = await this._registerFresh(workerId, ws, repo, connectionInfo);
       if (!worker) return;
       this._workerLog(workerId, "revive: no active task, registering fresh");
       this.messenger.send(worker, { type: "hello_ack", workerId: worker.workerId, status: "ready", repoStatus: repo.status });
@@ -384,9 +405,9 @@ export class WorkerController {
    * fresh, available for auto-assignment. Reverts any stale prior assignment,
    * registers the worker, and sends a ready hello_ack.
    */
-  async handleReadyHello(workerId: string, ws: WebSocket, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
+  async handleReadyHello(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<void> {
     try {
-      const worker = await this._registerFresh(workerId, ws, repo, versionInfo);
+      const worker = await this._registerFresh(workerId, ws, repo, connectionInfo);
       if (!worker) return; // error already sent
       this._workerLog(workerId, "hello ready");
       this.messenger.send(worker, { type: "hello_ack", workerId: worker.workerId, status: "ready", repoStatus: repo.status });
@@ -403,9 +424,9 @@ export class WorkerController {
    * sends hello_ack { status: "reserved" }. The worker will send claim_task
    * separately after receiving the ack.
    */
-  async handleReservedHello(workerId: string, ws: WebSocket, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
+  async handleReservedHello(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<void> {
     try {
-      const worker = await this._registerFresh(workerId, ws, repo, versionInfo);
+      const worker = await this._registerFresh(workerId, ws, repo, connectionInfo);
       if (!worker) return; // error already sent
       this._workerLog(workerId, "hello reserved");
       worker.markReserved();
@@ -484,10 +505,36 @@ export class WorkerController {
       return;
     }
     const { task } = outcome;
-    const baseSeqId = await WebhookEvent.currentMaxId();
-    const comments = await worker.repo.taskManager.fetchIssueComments(task.issueNumber);
-    this.messenger.send(worker, { type: "task_assigned", taskId: task.taskId, issue: task.toAssignmentPayload(comments), baseSeqId });
+    await this.sendTaskAssigned(worker, task);
     this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
+  }
+
+  /**
+   * Mints fresh bot GitHub credentials for the worker's current task (token
+   * refresh). Always replies with github_token: credentials, or the reason
+   * none could be minted.
+   */
+  async handleRequestGithubToken(workerId: string): Promise<void> {
+    const worker = Worker.fromRegistry(workerId);
+    if (!worker) {
+      log(`[worker ${shortWorkerId(workerId)}] request_github_token received but worker not in registry`);
+      return;
+    }
+    const taskId = worker.currentTaskId;
+    if (!taskId) {
+      this.messenger.send(worker, { type: "github_token", error: "No task is assigned to this worker" });
+      return;
+    }
+    const { githubAuth, error } = await this.mintGithubAuth(worker, { recheckAccess: true });
+    if (githubAuth) {
+      this._workerLog(workerId, "→ github_token (refreshed)");
+      this.messenger.send(worker, { type: "github_token", githubAuth }, { logTaskId: taskId });
+    } else {
+      this.messenger.send(worker, {
+        type: "github_token",
+        error: error ?? "GitHub App auth is not available: the repo has no App installation, or the worker didn't authenticate with a GitHub token",
+      }, { logTaskId: taskId });
+    }
   }
 
   private _workerLog(wid: string, line: string): void {

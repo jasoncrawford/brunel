@@ -116,6 +116,28 @@ export interface TaskIssue {
   comments?: IssueComment[];
 }
 
+/** A git commit identity: `name <email>`. */
+export interface GitIdentity {
+  name: string;
+  email: string;
+}
+
+/**
+ * GitHub credentials for a worker's task work, so the agent acts as the
+ * GitHub App's bot account rather than as the human user. Only sent when the
+ * repo has the App installed and the worker authenticated with a GitHub token.
+ */
+export interface GithubAuth {
+  /** Short-lived installation access token, scoped to the worker's repo. */
+  token: string;
+  /** ISO 8601 expiry of `token` (~1h after minting). */
+  expiresAt: string;
+  /** The App's bot account, used as the commit author. */
+  bot: GitIdentity & { login: string };
+  /** The human supervising the worker, recorded as commit co-author and in PR bodies. */
+  supervisor: GitIdentity & { login: string };
+}
+
 // Worker → Foreman messages
 export type WorkerMessage =
   | { type: "worker_hello"; workerId: string; repo: string; taskId?: string; status: "ready" | "reserved" | "assigned" | "revive"; workerSecret?: string; lastSeenEventSeqId?: number; githubToken?: string; version?: string; protocolVersion?: number }
@@ -124,13 +146,16 @@ export type WorkerMessage =
   | { type: "activate_repo"; workerId: string }
   | { type: "claim_task"; workerId: string; taskId: string; confirmImport?: boolean }
   | { type: "worker_ready"; workerId: string }
-  | { type: "worker_reserved"; workerId: string };
+  | { type: "worker_reserved"; workerId: string }
+  | { type: "request_github_token"; workerId: string };
 
 // Foreman → Worker messages
 export type ForemanMessage =
-  | { type: "task_assigned"; taskId: string; issue: TaskIssue; baseSeqId?: number }
+  | { type: "task_assigned"; taskId: string; issue: TaskIssue; baseSeqId?: number; githubAuth?: GithubAuth }
   | { type: "event_notification"; taskId: string; event: WebhookEvent; seqId?: number }
-  | { type: "hello_ack"; workerId: string; status: "ready" | "reserved" | "assigned" | "cancelled"; repoStatus: "new" | "active" }
+  | { type: "hello_ack"; workerId: string; status: "ready" | "reserved" | "assigned" | "cancelled"; repoStatus: "new" | "active"; githubAuth?: GithubAuth }
+  /** Reply to request_github_token: either fresh credentials or the reason none could be minted. */
+  | { type: "github_token"; githubAuth?: GithubAuth; error?: string }
   | { type: "repo_activated"; workerId: string }
   | { type: "claim_task_importable"; taskId: string; title: string }
   | { type: "foreman_error"; message: string; fatal: boolean };

@@ -45,6 +45,47 @@ export interface GithubIssueComment {
   created_at: string;
 }
 
+/** A GitHub account, identified by login and numeric user id. */
+export interface GithubIdentity {
+  login: string;
+  id: number;
+}
+
+/** A short-lived installation access token handed to a worker for task work. */
+export interface WorkerToken {
+  token: string;
+  /** ISO 8601 expiry timestamp, as returned by GitHub. */
+  expiresAt: string;
+}
+
+type PermissionLevel = "read" | "write";
+
+/**
+ * Permissions the agent needs for task work (git push, PRs, comments, CI status).
+ * When minting a worker token, each is requested only if the installation has
+ * been granted it, and at no more than the granted level — requesting an
+ * ungranted permission makes GitHub reject the whole request.
+ */
+const WORKER_TOKEN_PERMISSIONS: Record<string, PermissionLevel> = {
+  contents: "write",
+  pull_requests: "write",
+  issues: "write",
+  checks: "read",
+  statuses: "read",
+  actions: "read",
+  workflows: "write",
+};
+
+function workerPermissions(granted: Record<string, string>): Record<string, PermissionLevel> {
+  const result: Record<string, PermissionLevel> = {};
+  for (const [name, wanted] of Object.entries(WORKER_TOKEN_PERMISSIONS)) {
+    const has = granted[name];
+    if (has === "write") result[name] = wanted;
+    else if (has === "read") result[name] = "read";
+  }
+  return result;
+}
+
 // ── GitHub client ─────────────────────────────────────────────────────────────
 
 const TOKEN_TTL_MS = 55 * 60 * 1000;
@@ -57,8 +98,12 @@ export class GithubClient {
 
   private static tokenCache = new Map<number, { token: string; expiresAt: number }>();
 
+  /** The App's bot account, fetched once per process (the App never changes at runtime). */
+  private static appBot: GithubIdentity | null = null;
+
   static _resetTokenCache(): void {
     GithubClient.tokenCache.clear();
+    GithubClient.appBot = null;
   }
 
   constructor(repo: string, installationGithubId?: number) {
@@ -68,23 +113,75 @@ export class GithubClient {
     this.installationGithubId = installationGithubId;
   }
 
-  /** Mints a short-lived installation access token using the App private key. */
-  async mintInstallationToken(): Promise<string> {
-    const { appId, appPrivateKey, githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+  private static appJwt(): string {
+    const { appId, appPrivateKey } = getConfig();
     if (!appId || !appPrivateKey) {
       throw new Error("GitHub App credentials not configured (appId and appPrivateKey required)");
     }
+    return mintAppJwt(appId, appPrivateKey);
+  }
+
+  private requireInstallationId(): number {
     if (this.installationGithubId === undefined) {
       throw new Error("No installation ID set on this GithubClient");
     }
-    const jwt = mintAppJwt(appId, appPrivateKey);
-    const res = await fetch(`${apiUrl}/app/installations/${this.installationGithubId}/access_tokens`, {
+    return this.installationGithubId;
+  }
+
+  /** Mints a short-lived installation access token using the App private key. */
+  async mintInstallationToken(): Promise<string> {
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const jwt = GithubClient.appJwt();
+    const res = await fetch(`${apiUrl}/app/installations/${this.requireInstallationId()}/access_tokens`, {
       method: "POST",
       headers: ghHeaders(jwt),
     });
     if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
     const body = await res.json() as { token: string };
     return body.token;
+  }
+
+  /**
+   * Mints an installation access token for a worker's task work: scoped to this
+   * client's single repo and to the permissions the agent needs. Not cached —
+   * each worker gets its own token, and refreshes mint a new one.
+   */
+  async mintWorkerToken(): Promise<WorkerToken> {
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const jwt = GithubClient.appJwt();
+    const installationId = this.requireInstallationId();
+    const instRes = await fetch(`${apiUrl}/app/installations/${installationId}`, { headers: ghHeaders(jwt) });
+    if (!instRes.ok) throw new Error(`GitHub API error: ${instRes.status}`);
+    const { permissions = {} } = await instRes.json() as { permissions?: Record<string, string> };
+    const missing = ["contents", "pull_requests"].filter(p => permissions[p] !== "write");
+    if (missing.length) {
+      throw new Error(`the GitHub App installation lacks ${missing.map(p => `${p}: write`).join(" and ")} permission`);
+    }
+    const res = await fetch(`${apiUrl}/app/installations/${installationId}/access_tokens`, {
+      method: "POST",
+      headers: { ...ghHeaders(jwt), "Content-Type": "application/json" },
+      body: JSON.stringify({ repositories: [this.repoName], permissions: workerPermissions(permissions) }),
+    });
+    if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
+    const body = await res.json() as { token: string; expires_at: string };
+    return { token: body.token, expiresAt: body.expires_at };
+  }
+
+  /** Returns the App's bot account (`<slug>[bot]`) and its user id. Cached after the first success. */
+  static async fetchAppBot(): Promise<GithubIdentity> {
+    if (GithubClient.appBot) return GithubClient.appBot;
+    const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
+    const appRes = await fetch(`${apiUrl}/app`, { headers: ghHeaders(GithubClient.appJwt()) });
+    if (!appRes.ok) throw new Error(`GitHub API error: ${appRes.status}`);
+    const { slug } = await appRes.json() as { slug: string };
+    // Public endpoint: no auth needed, and the App JWT isn't accepted outside /app.
+    const userRes = await fetch(`${apiUrl}/users/${encodeURIComponent(`${slug}[bot]`)}`, {
+      headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+    });
+    if (!userRes.ok) throw new Error(`GitHub API error: ${userRes.status}`);
+    const { login, id } = await userRes.json() as GithubIdentity;
+    GithubClient.appBot = { login, id };
+    return GithubClient.appBot;
   }
 
   private async cachedInstallationToken(): Promise<string> {
@@ -171,13 +268,13 @@ export class GithubClient {
     return true;
   }
 
-  /** Fetches the login of the user owning the given personal access token. */
-  async fetchUserLogin(personalToken: string): Promise<string> {
+  /** Fetches the login and user id of the user owning the given personal access token. */
+  async fetchUser(personalToken: string): Promise<GithubIdentity> {
     const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
     const res = await fetch(`${apiUrl}/user`, { headers: ghHeaders(personalToken) });
     if (!res.ok) throw new Error(`GitHub API error: ${res.status}`);
-    const body = await res.json() as { login: string };
-    return body.login;
+    const { login, id } = await res.json() as GithubIdentity;
+    return { login, id };
   }
 
   /**

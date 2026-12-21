@@ -15,6 +15,7 @@ import { getConfig } from "../../config.js";
 import type { CommandRegistry } from "./command-controller.js";
 import { Picker, type PickResult } from "../views/picker.js";
 import { WorkspaceController, UserCancelledError } from "./workspace-controller.js";
+import type { GithubAppAuth } from "../models/github-app-auth.js";
 
 const _require = createRequire(import.meta.url);
 const { version: PACKAGE_VERSION } = _require("../../../package.json") as { version: string };
@@ -52,7 +53,12 @@ export type WorkerControllerOptions = {
   afterTask?: () => Promise<void>;
   /** GitHub token to include in worker_hello for the foreman. */
   githubToken?: string;
+  /** Bot credentials manager: applied while a task is assigned, cleared when it ends. */
+  githubAppAuth?: GithubAppAuth;
 };
+
+/** How long to wait for the foreman's github_token reply before giving up. */
+const GITHUB_TOKEN_REQUEST_TIMEOUT_MS = 15_000;
 
 // Messages that must wait for hello_ack before being sent.
 type BufferableMessage = Extract<Wire.WorkerMessage, { type: "task_complete" }>;
@@ -183,6 +189,15 @@ export class WorkerController extends EventEmitter {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private _eventsPaused = false;
 
+  // ── GitHub App credentials ────────────────────────────────────────────────
+  // Serializes apply/clear/fail so async message handlers can't interleave them.
+  private _ghChain: Promise<void> = Promise.resolve();
+  private _pendingTokenRequest: {
+    resolve: (auth: Wire.GithubAuth) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | undefined;
+
   constructor(
     readonly agentStatus: AgentStatus,
     private readonly display: WorkerDisplay,
@@ -192,6 +207,14 @@ export class WorkerController extends EventEmitter {
     private readonly options?: WorkerControllerOptions,
   ) {
     super();
+    const gh = options?.githubAppAuth;
+    if (gh) {
+      gh.setTokenSource(() => this.requestGithubToken());
+      gh.on("change", () => this.agentStatus.update({ githubAuthWarning: !!gh.failure }));
+      gh.on("refresh-failed", (reason: string) => {
+        this.display.print(c.amber(`GitHub App credentials unavailable: ${reason}`));
+      });
+    }
   }
 
   // ── Public getters ────────────────────────────────────────────────────────
@@ -476,6 +499,7 @@ export class WorkerController extends EventEmitter {
     this.display.print(c.sageGreen(`Task #${taskNumber} complete, ${statsStr}`));
     this.agentStatus.resetTaskStats();
     this.agentStatus.update({ taskNumber: undefined, prNumber: undefined });
+    await this.clearGithubAuth();
     await this.agentStatus.refreshBranch();
     // When called with "reserved", skip the picker — caller handles next action.
     if (nextState === "reserved") return "task-complete";
@@ -622,6 +646,7 @@ export class WorkerController extends EventEmitter {
       this.debounceTimer = null;
     }
     this.resetSessionState();
+    await this.clearGithubAuth();
     this.display.print(c.sageGreen("Worker mode stopped."));
     await this.agentStatus.refreshBranch();
   }
@@ -652,15 +677,13 @@ export class WorkerController extends EventEmitter {
                   throw err;
                 }
               } else {
-                this.currentTaskId = undefined;
-                this.currentIssue = undefined;
+                this.dropTask();
               }
             } else {
               this.display.print(c.amber(`\nCurrently assigned task #${taskInfo.taskNumber}. Abandon this task?`));
               const idx = await this.picker!.pick(["Yes, abandon and wait for new tasks", `No, stay with task #${taskInfo.taskNumber}`]);
               if (idx !== 0) return undefined;
-              this.currentTaskId = undefined;
-              this.currentIssue = undefined;
+              this.dropTask();
             }
           }
         }
@@ -707,8 +730,7 @@ export class WorkerController extends EventEmitter {
               // "claim" — abandon current task: signal foreman and reconnect with new claim
               this._pendingClaimTaskId = taskId;
               this.sendGoodbye();
-              this.currentTaskId = undefined;
-              this.currentIssue = undefined;
+              this.dropTask();
               this.ws?.close();
               return undefined;
             }
@@ -905,6 +927,7 @@ export class WorkerController extends EventEmitter {
     this.currentAc = null;
     this._queryRunning = false;
     this._eventsPaused = false;
+    this.rejectPendingTokenRequest(new Error("Worker mode stopped"));
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -951,6 +974,8 @@ export class WorkerController extends EventEmitter {
    * promptAfterTaskComplete() calls this directly since the connection is already registered.
    */
   private _setIdleState(): void {
+    // No task, so no reason to act as the bot (e.g. the task was abandoned).
+    if (!this.currentTaskId) void this.clearGithubAuth();
     this._eventsPaused = false;
     this._syncPendingEventsStatus();
     this.agentStatus.update({ workerReady: true });
@@ -1140,8 +1165,14 @@ export class WorkerController extends EventEmitter {
         this._deactivate();
         this.currentAc?.abort(); // abort any running query immediately
         this.ws?.close();
+        void this.clearGithubAuth();
         this.emit("fatal");
       }
+      return;
+    }
+
+    if (msg.type === "github_token") {
+      this.handleGithubToken(msg);
       return;
     }
 
@@ -1177,6 +1208,7 @@ export class WorkerController extends EventEmitter {
           eventsPaused: false,
         });
         this.agentStatus.resetTaskStats();
+        void this.clearGithubAuth();
         this.display.print(c.amber("Task cancelled (reassigned to another worker)."));
         const workspace = this.workspaceController?.workspace;
         if (workspace?.isCreated) {
@@ -1219,6 +1251,9 @@ export class WorkerController extends EventEmitter {
         if (msg.status === "ready") {
           this.transitionToIdle({ silent: true });
         } else {
+          // Reconnect resume: the foreman sends fresh bot credentials with the ack.
+          // Without it, fall back to the user's credentials rather than keep a token we can't refresh.
+          if (msg.status === "assigned") void (msg.githubAuth ? this.applyGithubAuth(msg.githubAuth) : this.clearGithubAuth());
           this.transitionToRegistered();
         }
       }
@@ -1248,6 +1283,11 @@ export class WorkerController extends EventEmitter {
         ? buildRevivePrompt(msg.issue)
         : buildInitialPrompt(msg.issue, !!this.workspaceController?.workspace);
       this.display.print(c.sageGreen(prompt));
+      // Act as the bot for this task when the foreman sent credentials; otherwise
+      // fall back to the user's own. Done before queuing so the first query uses them.
+      if (this.options?.githubAppAuth) {
+        await (msg.githubAuth ? this.applyGithubAuth(msg.githubAuth) : this.clearGithubAuth());
+      }
       const enqueue = () => this.enqueuePrompt(prompt, !reviveSessionId, reviveSessionId);
       // If a workspace reset is in progress (from a cancelled hello_ack), defer the
       // prompt until the reset finishes — otherwise the task could run in a dirty workspace.
@@ -1327,6 +1367,81 @@ export class WorkerController extends EventEmitter {
       }
       // If _queryRunning or _eventsPaused: events stay in pendingEvents.
     }
+  }
+
+  // ── GitHub App credentials ────────────────────────────────────────────────
+
+  /** Queue an operation on the bot credentials, after any already queued. Errors are reported, not thrown. */
+  private withGithubAuth(op: (gh: GithubAppAuth) => Promise<void> | void): Promise<void> {
+    const gh = this.options?.githubAppAuth;
+    if (!gh) return Promise.resolve();
+    this._ghChain = this._ghChain.then(() => op(gh)).catch((err: unknown) => {
+      this.display.print(c.amber(`GitHub App credentials error: ${fmtError(err)}`));
+    });
+    return this._ghChain;
+  }
+
+  /** Abandon the current task locally (without completing it) and stop acting as the bot. */
+  private dropTask(): void {
+    this.currentTaskId = undefined;
+    this.currentIssue = undefined;
+    void this.clearGithubAuth();
+  }
+
+  private applyGithubAuth(auth: Wire.GithubAuth): Promise<void> {
+    return this.withGithubAuth(gh => gh.apply(auth));
+  }
+
+  private clearGithubAuth(): Promise<void> {
+    if (!this.options?.githubAppAuth) return Promise.resolve();
+    this.rejectPendingTokenRequest(new Error("GitHub App credentials were cleared"));
+    return this.withGithubAuth(gh => gh.clear());
+  }
+
+  /** Ask the foreman for fresh bot credentials (the GithubAppAuth token source). */
+  private requestGithubToken(): Promise<Wire.GithubAuth> {
+    if (this.connectionState !== "registered" || this.ws?.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("Not connected to the foreman, so the GitHub token can't be refreshed"));
+    }
+    this.rejectPendingTokenRequest(new Error("Superseded by a newer token request"));
+    return new Promise<Wire.GithubAuth>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._pendingTokenRequest = undefined;
+        reject(new Error("The foreman didn't respond to the GitHub token request"));
+      }, GITHUB_TOKEN_REQUEST_TIMEOUT_MS);
+      timer.unref?.();
+      this._pendingTokenRequest = { resolve, reject, timer };
+      this.ws!.send(JSON.stringify({ type: "request_github_token", workerId: this.agentId } satisfies Wire.WorkerMessage));
+    });
+  }
+
+  private rejectPendingTokenRequest(err: Error): void {
+    const pending = this._pendingTokenRequest;
+    if (!pending) return;
+    this._pendingTokenRequest = undefined;
+    clearTimeout(pending.timer);
+    pending.reject(err);
+  }
+
+  private handleGithubToken(msg: Extract<Wire.ForemanMessage, { type: "github_token" }>): void {
+    const pending = this._pendingTokenRequest;
+    if (pending) {
+      // Reply to our request_github_token: GithubAppAuth applies it (or records the failure).
+      this._pendingTokenRequest = undefined;
+      clearTimeout(pending.timer);
+      if (msg.githubAuth) pending.resolve(msg.githubAuth);
+      else pending.reject(new Error(msg.error ?? "The foreman didn't send a GitHub token"));
+      return;
+    }
+    // The foreman only sends credentials in reply to a request, so unrequested
+    // credentials are a late reply (timed out, or the task ended): ignore them.
+    if (msg.githubAuth) return;
+    // Unsolicited error, e.g. minting failed when the task was assigned.
+    const reason = msg.error ?? "The foreman didn't send a GitHub token";
+    void this.withGithubAuth(gh => {
+      gh.fail(reason);
+      if (!gh.active) this.display.print(c.amber("Using your own GitHub credentials for this task."));
+    });
   }
 
   private _syncPendingEventsStatus(): void {

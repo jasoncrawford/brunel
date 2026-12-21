@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { CanUseTool, HookCallback, PermissionResult, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, HookCallback, HookCallbackMatcher, HookEvent, PermissionResult, PostToolUseFailureHookInput, PostToolUseHookInput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { c } from "../views/style.js";
 import type { Display } from "../views/display.js";
 import { Picker, PickerCancelledError } from "../views/picker.js";
@@ -10,6 +10,7 @@ import type { PickQuestionResult } from "../views/picker.js";
 import { Settings } from "../models/settings.js";
 import type { ModelInfo } from "../models/settings.js";
 import { QueryStats, STALL_THRESHOLD_SECS } from "../models/query-stats.js";
+import type { GithubAppAuth } from "../models/github-app-auth.js";
 
 // ── Plugin path ───────────────────────────────────────────────────────────────
 
@@ -41,6 +42,47 @@ type Question = { question: string; header: string; options: QuestionOption[]; m
 /** The SDK query object exposes supportedModels() as an undocumented extension. */
 type QueryWithModels = { supportedModels?: () => Promise<ModelInfo[]> };
 
+// ── GitHub App auth hooks ──────────────────────────────────────────────────────
+
+/** Flatten a Bash tool response ({stdout, stderr, ...} or a string) to text. */
+function toolResponseText(response: unknown): string {
+  if (typeof response === "string") return response;
+  if (response && typeof response === "object") {
+    const { stdout, stderr } = response as { stdout?: unknown; stderr?: unknown };
+    if (typeof stdout === "string" || typeof stderr === "string") {
+      return [stdout, stderr].filter((s): s is string => typeof s === "string").join("\n");
+    }
+  }
+  return JSON.stringify(response) ?? "";
+}
+
+function bashCommand(toolInput: unknown): string | undefined {
+  const command = (toolInput as { command?: unknown } | null)?.command;
+  return typeof command === "string" ? command : undefined;
+}
+
+/**
+ * Bash hooks that spot GitHub auth failures (e.g. an expired bot token), refresh
+ * the token, and tell the agent to retry — or why GitHub writes are failing.
+ * Registered on every query; they no-op unless the worker is acting as the bot.
+ */
+function githubAuthHooks(gh: GithubAppAuth): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const postToolUse: HookCallback = async (input) => {
+    const { tool_response, tool_input } = input as PostToolUseHookInput;
+    const context = await gh.handleToolOutput(toolResponseText(tool_response), bashCommand(tool_input));
+    return context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } } : {};
+  };
+  const postToolUseFailure: HookCallback = async (input) => {
+    const { error, tool_input } = input as PostToolUseFailureHookInput;
+    const context = await gh.handleToolOutput(error, bashCommand(tool_input));
+    return context ? { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: context } } : {};
+  };
+  return {
+    PostToolUse: [{ matcher: "Bash", hooks: [postToolUse] }],
+    PostToolUseFailure: [{ matcher: "Bash", hooks: [postToolUseFailure] }],
+  };
+}
+
 // ── AgentController ───────────────────────────────────────────────────────────
 
 /**
@@ -58,6 +100,8 @@ export class AgentController {
     private display: Display,
     private picker: Picker,
     private settings: Settings,
+    /** Bot credentials for worker tasks; queries act as the GitHub App's bot while it's active. */
+    private githubAppAuth?: GithubAppAuth,
   ) {}
 
   /** Fetches available Claude models from the SDK. Used by the /model command. */
@@ -124,15 +168,24 @@ export class AgentController {
     const ac = abortController ?? new AbortController();
     this.currentAbortController = ac;
 
+    const gh = this.githubAppAuth;
+    const actAsBot = !!gh?.active;
+    const append = actAsBot ? gh.systemPromptAppend() : undefined;
+    const env = actAsBot ? gh.queryEnv() : undefined;
+
     const iterable = query({
       prompt,
       options: {
         cwd: process.cwd(),
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: { type: "preset", preset: "claude_code", ...(append && { append }) },
         settingSources: ["user", "project"],
         permissionMode: this.settings.permissionMode,
         includePartialMessages: true,
-        hooks: { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook] }] },
+        hooks: {
+          PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook] }],
+          ...(gh && githubAuthHooks(gh)),
+        },
+        ...(env && { env }),
         abortController: ac,
         plugins: [{ type: "local", path: PLUGIN_PATH }],
         ...(allowDangerouslySkipPerms ? { allowDangerouslySkipPermissions: true } : { canUseTool }),

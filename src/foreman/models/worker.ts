@@ -8,6 +8,20 @@ import type { Database } from "../../database.types.js";
 import { log } from "../../utils.js";
 import { ActiveRecord } from "./active-record.js";
 import { db } from "../clients/db-client.js";
+import { GithubClient, type GithubIdentity } from "../clients/github.js";
+
+/** Per-connection info from worker_hello, recorded on the registered Worker. */
+export interface ConnectionInfo {
+  version?: string;
+  protocolVersion?: number;
+  /** The human user, resolved from the worker's GitHub token during hello auth (App auth only). */
+  githubUser?: GithubIdentity;
+}
+
+/** GitHub's no-reply commit email for an account, which links commits to it. */
+function noreplyEmail({ login, id }: GithubIdentity): string {
+  return `${id}+${login}@users.noreply.github.com`;
+}
 
 type WorkerDbRow = Database["public"]["Tables"]["workers"]["Row"];
 
@@ -55,6 +69,8 @@ export class Worker extends ActiveRecord {
   protocolVersion?: number;
 
   // In-memory only — not persisted to DB
+  /** The supervising human's GitHub account; set only when the worker authenticated via the GitHub App path. */
+  githubUser?: GithubIdentity;
   currentTask?: Task;
   repo!: Repo;
 
@@ -89,7 +105,7 @@ export class Worker extends ActiveRecord {
 
   // ── Static registry operations ───────────────────────────────────────────
 
-  static register(workerId: string, ws: WsSocket, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Worker {
+  static register(workerId: string, ws: WsSocket, repo: Repo, connectionInfo?: ConnectionInfo): Worker {
     let worker = registry.get(workerId);
     if (!worker) {
       // Synthetic row for the in-memory registry instance — diagnostic fields
@@ -114,12 +130,13 @@ export class Worker extends ActiveRecord {
     worker.status = "ready";
     worker.currentTask = undefined;
     worker.disconnectedAt = undefined;
-    worker.version = versionInfo?.version ?? undefined;
-    worker.protocolVersion = versionInfo?.protocolVersion ?? undefined;
+    worker.version = connectionInfo?.version ?? undefined;
+    worker.protocolVersion = connectionInfo?.protocolVersion ?? undefined;
+    worker.githubUser = connectionInfo?.githubUser;
     sockets.set(workerId, ws);
     registry.set(workerId, worker);
     Worker.events.emit("changed");
-    worker._chain(() => Worker._persistRegister(workerId, repo, versionInfo));
+    worker._chain(() => Worker._persistRegister(workerId, repo, connectionInfo));
     return worker;
   }
 
@@ -200,7 +217,7 @@ export class Worker extends ActiveRecord {
 
   // ── DB persistence helpers ───────────────────────────────────────────────
 
-  private static async _persistRegister(workerId: string, repo: Repo, versionInfo?: { version?: string; protocolVersion?: number }): Promise<void> {
+  private static async _persistRegister(workerId: string, repo: Repo, connectionInfo?: ConnectionInfo): Promise<void> {
     const now = new Date().toISOString();
     const existing = await Worker.get(workerId);
     if (existing) {
@@ -212,8 +229,8 @@ export class Worker extends ActiveRecord {
         num_connections: (existing.numConnections ?? 0) + 1,
         disconnected_at: null,
         goodbye_at: null,
-        version: versionInfo?.version ?? null,
-        protocol_version: versionInfo?.protocolVersion ?? null,
+        version: connectionInfo?.version ?? null,
+        protocol_version: connectionInfo?.protocolVersion ?? null,
       });
     } else {
       await Worker.insert({
@@ -226,13 +243,38 @@ export class Worker extends ActiveRecord {
         num_connections: 1,
         disconnected_at: null,
         goodbye_at: null,
-        version: versionInfo?.version ?? null,
-        protocol_version: versionInfo?.protocolVersion ?? null,
+        version: connectionInfo?.version ?? null,
+        protocol_version: connectionInfo?.protocolVersion ?? null,
       });
     }
   }
 
   // ── Instance operations ──────────────────────────────────────────────────
+
+  /**
+   * Mint GitHub credentials for this worker's task work, so the agent acts as
+   * the App's bot. Returns undefined when bot auth doesn't apply: the worker
+   * didn't authenticate with a GitHub token, or the repo has no App installation
+   * (both keep using the user's own credentials). Throws if minting fails.
+   */
+  async mintGithubAuth({ recheckAccess = false } = {}): Promise<Wire.GithubAuth | undefined> {
+    if (!this.githubUser) return undefined;
+    const installation = await this.repo.installation;
+    if (!installation) return undefined;
+    const client = new GithubClient(this.repo.fullName, installation.githubId);
+    // Refreshes can go on for hours after the hello-time check; don't keep handing
+    // bot tokens to someone whose access has since been revoked.
+    if (recheckAccess && !(await client.verifyPushAccess(this.githubUser.login))) {
+      throw new Error(`${this.githubUser.login} no longer has push access to ${this.repo.fullName}`);
+    }
+    const [{ token, expiresAt }, bot] = await Promise.all([client.mintWorkerToken(), GithubClient.fetchAppBot()]);
+    return {
+      token,
+      expiresAt,
+      bot: { login: bot.login, name: bot.login, email: noreplyEmail(bot) },
+      supervisor: { login: this.githubUser.login, name: this.githubUser.login, email: noreplyEmail(this.githubUser) },
+    };
+  }
 
   get currentTaskId(): string | undefined {
     return this.currentTask?.taskId ?? this.dbCurrentTaskId;

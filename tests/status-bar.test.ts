@@ -143,3 +143,45 @@ describe("AgentStatus callbacks", () => {
     expect(() => status.fireOnToolResult("Bash")).not.toThrow();
   });
 });
+
+describe("GitHub auth warning badge", () => {
+  it("shows a warning on the right side when bot GitHub auth has failed", () => {
+    const status = new AgentStatus({ agentId: "7c254628-abcd-1234-efgh-000000000000" });
+    status.update({ connectionStatus: "connected", githubAuthWarning: true });
+    status.setWorkerModeActive(true);
+    const display = new Display(getConfig(), status);
+    const result = stripAnsi(display.renderer.fmtStatusBar(status, 160));
+    expect(result).toContain("Connected · GitHub auth failed");
+    display.dispose();
+  });
+
+  it("shows no warning by default", () => {
+    const status = new AgentStatus({ agentId: "7c254628-abcd-1234-efgh-000000000000" });
+    status.update({ connectionStatus: "connected" });
+    status.setWorkerModeActive(true);
+    const display = new Display(getConfig(), status);
+    expect(stripAnsi(display.renderer.fmtStatusBar(status, 160))).not.toContain("GitHub auth");
+    display.dispose();
+  });
+});
+
+describe("github_token foreman message", () => {
+  it("never prints the token, even in verbose mode", () => {
+    getConfig().verbose = true;
+    const status = new AgentStatus({ agentId: "a" });
+    const display = new Display(getConfig(), status);
+    const out = display.renderer.formatForemanMessage({
+      type: "github_token",
+      githubAuth: {
+        token: "ghs_secret",
+        expiresAt: "2026-12-20T21:00:00Z",
+        bot: { login: "b[bot]", name: "b[bot]", email: "1+b[bot]@users.noreply.github.com" },
+        supervisor: { login: "alice", name: "alice", email: "7+alice@users.noreply.github.com" },
+      },
+    });
+    expect(out ?? "").not.toContain("ghs_secret");
+    expect(display.renderer.formatForemanMessage({ type: "github_token", error: "x" })).toBeNull();
+    getConfig().verbose = false;
+    display.dispose();
+  });
+});
