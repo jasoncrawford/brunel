@@ -43,6 +43,8 @@ Whether you need a worktree depends on your environment:
 
 **Never enable auto-merge.** Always leave the PR open for the user to review and merge.
 
+**If the user has enabled auto-merge and you then push** (e.g. a rebase because the branch fell behind), GitHub may never merge the PR, even after all checks pass and `mergeStateStatus` is `CLEAN`. When you report that the PR is ready, tell the user it may not merge on its own after your push, and that turning auto-merge off and on again, or merging by hand, fixes it. Don't toggle auto-merge yourself: turning it back on from your account amounts to merging the PR yourself.
+
 **Create the PR proactively.** Don't wait to be asked — when the branch is ready, push it and open the PR as part of completing the work.
 
 If this PR resolves a GitHub issue, include a closing keyword in the PR body: `Closes #42` / `Fixes #42` / `Resolves #42`. A plain link (`see #42`) does NOT auto-close the issue on merge.
