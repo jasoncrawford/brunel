@@ -120,37 +120,54 @@ export class Workspace extends EventEmitter {
    * Reset to a clean main branch.
    * Retries once on failure. If still failing, destroys and re-clones,
    * then retries one final time.
+   *
+   * Aborting `signal` kills the running git/npm process and rejects with the
+   * signal's reason, without retrying or re-cloning.
    */
-  async reset(): Promise<void> {
+  async reset(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     this.emit("reset-start", { dir: this.dir });
     try {
-      await this._doReset();
+      await this._doReset(signal);
       return;
     } catch (err) {
+      if (signal?.aborted) throw signal.reason;
       this.emit("reset-retry", { dir: this.dir, error: fmtError(err) });
     }
     try {
-      await this._doReset();
+      await this._doReset(signal);
       return;
     } catch (err) {
+      if (signal?.aborted) throw signal.reason;
       this.emit("reset-reclone", { dir: this.dir, error: fmtError(err), repoUrl: this.repoUrl });
+    }
+    try {
       fs.rmSync(this.dir, { recursive: true, force: true });
       fs.mkdirSync(path.dirname(this.dir), { recursive: true });
       this.emit("clone-start", { repoUrl: this.repoUrl, dir: this.dir });
-      await gitExec(["clone", this.repoUrl, this.dir], undefined);
+      await gitExec(["clone", this.repoUrl, this.dir], undefined, signal);
+      signal?.throwIfAborted();
       await this._configureAuth();
       fs.writeFileSync(this.lockPath, String(process.pid));
       this._ensureLocallyIgnored(".brunel.lock");
-      await this._doReset(); // throws if still broken — propagates to caller
+      await this._doReset(signal); // throws if still broken — propagates to caller
+    } catch (err) {
+      if (signal?.aborted) throw signal.reason;
+      throw err;
     }
   }
 
-  private async _doReset(): Promise<void> {
-    await gitExec(["fetch", "origin"], this.dir);
-    await gitExec(["checkout", "main"], this.dir);
-    await gitExec(["reset", "--hard", "origin/main"], this.dir);
-    await gitExec(["clean", "-fdx", "-e", "node_modules", "-e", ".env", "-e", ".brunel.lock"], this.dir);
-    await this._npmInstall();
+  private async _doReset(signal?: AbortSignal): Promise<void> {
+    const git = async (args: string[]) => {
+      signal?.throwIfAborted();
+      await gitExec(args, this.dir, signal);
+    };
+    await git(["fetch", "origin"]);
+    await git(["checkout", "main"]);
+    await git(["reset", "--hard", "origin/main"]);
+    await git(["clean", "-fdx", "-e", "node_modules", "-e", ".env", "-e", ".brunel.lock"]);
+    signal?.throwIfAborted();
+    await this._npmInstall(signal);
   }
 
   /**

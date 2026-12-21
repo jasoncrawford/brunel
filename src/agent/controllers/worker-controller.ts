@@ -15,6 +15,7 @@ import { getConfig } from "../../config.js";
 import type { CommandRegistry } from "./command-controller.js";
 import { Picker, type PickResult } from "../views/picker.js";
 import { WorkspaceController, UserCancelledError } from "./workspace-controller.js";
+import { withCtrlCAbort } from "../views/interrupt.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
 
 const _require = createRequire(import.meta.url);
@@ -655,22 +656,12 @@ export class WorkerController extends EventEmitter {
   }
 
   /**
-   * Create the workspace, letting ^C cancel it. Stdin is in raw mode and no
-   * prompt is listening, so ^C arrives as a \x03 byte rather than SIGINT.
-   * Throws UserCancelledError if the user cancelled.
+   * Create the workspace, letting ^C cancel it. Throws UserCancelledError if the user cancelled.
    */
   private async createWorkspaceInterruptibly(): Promise<void> {
-    if (!this.workspaceController) return;
-    const ac = new AbortController();
-    const onData = (chunk: Buffer | string) => {
-      if (String(chunk).includes("\x03")) ac.abort();
-    };
-    process.stdin.on("data", onData);
-    try {
-      await this.workspaceController.onCreate(ac.signal);
-    } finally {
-      process.stdin.removeListener("data", onData);
-    }
+    const { workspaceController } = this;
+    if (!workspaceController) return;
+    await withCtrlCAbort(signal => workspaceController.onCreate(signal));
   }
 
   /** Disconnect from the foreman. Prompts if a task is in progress. */

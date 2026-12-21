@@ -11,6 +11,7 @@ import { Settings } from "../models/settings.js";
 import type { ModelInfo } from "../models/settings.js";
 import { QueryStats, STALL_THRESHOLD_SECS } from "../models/query-stats.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
+import { onCtrlC } from "../views/interrupt.js";
 
 // ── Plugin path ───────────────────────────────────────────────────────────────
 
@@ -211,13 +212,10 @@ export class AgentController {
     }
 
     // Register a temporary raw-stdin listener to catch ^C and abort the query.
-    const onInterrupt = (chunk: string) => {
-      if (chunk.includes("\x03")) {
-        (iterable as unknown as { close?: () => void }).close?.();
-        ac.abort();
-      }
-    };
-    process.stdin.on("data", onInterrupt);
+    const stopListeningForInterrupt = onCtrlC(() => {
+      (iterable as unknown as { close?: () => void }).close?.();
+      ac.abort();
+    });
 
     let capturedSessionId = sessionId;
     let resultReceived = false;
@@ -288,7 +286,7 @@ export class AgentController {
       if (!(err instanceof Error && /aborted by user/i.test(err.message))) throw err;
     } finally {
       clearInterval(stallWatcher);
-      process.stdin.removeListener("data", onInterrupt);
+      stopListeningForInterrupt();
       this.currentAbortController = null;
       display.stopBar();
     }

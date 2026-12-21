@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile as execFileCb } from "node:child_process";
 import { Workspace, confirmIfUnsafe } from "../src/agent/models/workspace.js";
+import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
+import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
+import { stripAnsi } from "./helpers.js";
 
 vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
@@ -739,5 +742,108 @@ describe("Workspace bot identity", () => {
     await ws.useBotIdentity("ghs_bot", BOT);
     await ws.useUserIdentity();
     expect(gitCalls()).toEqual([]);
+  });
+});
+
+// ── reset: cancellation via signal ───────────────────────────────────────────
+
+describe("Workspace.reset — cancellation via signal", () => {
+  /** Mock where commands matching `isSlow` block until their signal aborts. */
+  function setupSlowExec(isSlow: (args: string[]) => boolean) {
+    mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (isSlow(args)) {
+        opts.signal?.addEventListener("abort", () => {
+          cb(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+        });
+        return;
+      }
+      if (cmd === "git" && args[0] === "clone") {
+        fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+        fs.writeFileSync(path.join(args[2], "package.json"), "{}");
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+  }
+
+  it.each(["fetch", "install"])("aborting during %s kills it and rejects without retrying or re-cloning", async (slowCmd) => {
+    const ws = await makeWorkspace();
+    setupSlowExec(args => args[0] === slowCmd);
+    mockExecFile.mockClear();
+    const ac = new AbortController();
+    const p = ws.reset(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
+      expect.anything(), expect.arrayContaining([slowCmd]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
+    ));
+    ac.abort();
+    await expect(p).rejects.toBe(ac.signal.reason);
+    const calls = mockExecFile.mock.calls.map(([, args]) => (args as string[])[0]);
+    expect(calls.filter(c => c === slowCmd)).toHaveLength(1);
+    expect(calls).not.toContain("clone");
+  });
+
+  it("aborting during the fallback re-clone kills it and rejects", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (args[0] === "fetch") { cb(new Error("simulated network failure")); return; }
+      if (args[0] === "clone") {
+        opts.signal?.addEventListener("abort", () => cb(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        return;
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const ac = new AbortController();
+    const p = ws.reset(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalledWith(
+      "git", expect.arrayContaining(["clone"]), expect.objectContaining({ signal: ac.signal }), expect.any(Function),
+    ));
+    ac.abort();
+    await expect(p).rejects.toBe(ac.signal.reason);
+  });
+
+  it("rejects without running anything if the signal is already aborted", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockClear();
+    const ac = new AbortController();
+    ac.abort();
+    await expect(ws.reset(ac.signal)).rejects.toBe(ac.signal.reason);
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+});
+
+// ── ^C during /workspace:create ──────────────────────────────────────────────
+
+describe("/workspace:create — ^C", () => {
+  it("aborts creation, removes the partial checkout, and does not chdir", async () => {
+    mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (cmd === "git" && args[0] === "clone") {
+        fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+        opts.signal?.addEventListener("abort", () => cb(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        return;
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    try {
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const display = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const reg = new CommandRegistry();
+      new WorkspaceController(ws, display, { verbose: false }).registerCommands(reg.scoped("workspace"));
+      const listenersBefore = process.stdin.listenerCount("data");
+
+      const p = reg.execute("workspace:create", "");
+      await vi.waitFor(() => expect(fs.existsSync(path.join(ws.dir, ".git"))).toBe(true));
+      process.stdin.emit("data", "\x03");
+      await p;
+
+      expect(fs.existsSync(ws.dir)).toBe(false);
+      expect(ws.isCreated).toBe(false);
+      expect(chdirSpy).not.toHaveBeenCalled();
+      const printed = display.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      expect(printed).toContain("Workspace creation cancelled");
+      expect(printed).not.toContain("Workspace created");
+      expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
+    } finally {
+      chdirSpy.mockRestore();
+    }
   });
 });
