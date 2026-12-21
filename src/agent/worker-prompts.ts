@@ -153,7 +153,7 @@ const SECTION_5_STANDING_INSTRUCTIONS = `Do not work on any other issues: leave 
 
 const FOLLOWUP_CHECKLIST = `Before we end this session, consider:
 
-* Are there any followup issues we should file? (Use your filing-issues skill. ${NO_READY_LABEL})
+* Are there any followup issues we should file? (Use your filing-issues skill.)
 * Are there any updates to skills that we should make, or new skills to record?
 * Are there any updates to be made to project documentation?
 * Should we bump any version numbers, and at what level?

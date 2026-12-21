@@ -686,13 +686,13 @@ describe("prohibition on marking issues ready", () => {
     },
   );
 
-  it("PR-closed followup checklist forbids adding the ready label", () => {
+  it("PR-closed followup checklist points to the filing-issues skill", () => {
     const p = buildEventPrompt([{
       id: "e1",
       name: "pull_request",
       payload: { action: "closed", pull_request: { number: 10, merged: true } },
     }]);
-    expect(p).toMatch(NO_READY);
+    expect(p).toContain("filing-issues skill");
   });
 });
 
