@@ -12,6 +12,8 @@ import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
 import { Worker } from "../src/foreman/models/worker.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
+import { Task } from "../src/foreman/models/task.js";
+import { db } from "../src/foreman/clients/db-client.js";
 import { resetDb, seedTask, createTestTaskManager, findTask } from "./helpers/task.js";
 
 const OPEN = 1;
@@ -319,5 +321,139 @@ describe("ping-tick sweep", () => {
     expect(Worker.fromRegistry("busy")).toBe(worker);
     expect(worker.disconnectedAt).toBeInstanceOf(Date);
     expect(disconnectLogs(logSpy, "busy")).toHaveLength(1);
+  });
+});
+
+describe("a disconnected worker that loses its task", () => {
+  /** A task-holding worker whose connection is gone, kept in the registry as disconnected. */
+  async function disconnectedHolder(workerId: string, taskId: string) {
+    const ws = fakeWs();
+    const worker = Worker.register(workerId, ws, taskManager.repo);
+    await holdTask(worker, taskId);
+    ws.readyState = CLOSED;
+    expect(worker.markGone()).toBe(true);
+    return worker;
+  }
+
+  describe("when another worker claims the task", () => {
+    it("is removed from the registry and the dashboard", async () => {
+      await disconnectedHolder("gone", "10");
+      const claimer = Worker.register("w2", fakeWs(), taskManager.repo);
+
+      const outcome = await taskManager.claimTask(claimer, "10");
+
+      expect(outcome.ok).toBe(true);
+      expect(Worker.fromRegistry("gone")).toBeUndefined();
+      expect((await Worker.allForDashboard()).map((w) => w.workerId)).not.toContain("gone");
+    });
+
+    it("is removed even if its close was never handled", async () => {
+      const dead = Worker.register("dead", deadWs(), taskManager.repo);
+      await holdTask(dead, "10");
+      const claimer = Worker.register("w2", fakeWs(), taskManager.repo);
+
+      await taskManager.claimTask(claimer, "10");
+
+      expect(Worker.fromRegistry("dead")).toBeUndefined();
+    });
+
+    it("gets hello_ack { cancelled } when it reconnects claiming the task", async () => {
+      await disconnectedHolder("gone", "10");
+      await taskManager.claimTask(Worker.register("w2", fakeWs(), taskManager.repo), "10");
+      const { controller } = makeController();
+      const ws = fakeWs();
+
+      await controller.handleAssignedHello("gone", "10", ws, taskManager.repo);
+
+      const acks = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d)).filter((m: { type: string }) => m.type === "hello_ack");
+      expect(acks.map((m: { status: string }) => m.status)).toEqual(["cancelled"]);
+      expect((await findTask("10"))?.workerId).toBe("w2");
+    });
+  });
+
+  describe("ping-tick sweep", () => {
+    const PING_MS = 1000;
+    let foremanWss: ForemanWss;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      foremanWss = new ForemanWss({
+        server: http.createServer(),
+        config: { taskLabel: "brunel:ready", workerSecret: undefined, pingIntervalMs: PING_MS },
+      });
+    });
+
+    afterEach(async () => {
+      await new Promise<void>((resolve) => foremanWss.wss.close(() => resolve()));
+      vi.useRealTimers();
+    });
+
+    /** Runs one ping tick and waits for the sweep it starts to finish. */
+    async function tick() {
+      const sweep = vi.spyOn(foremanWss.workerController, "sweep");
+      vi.advanceTimersByTime(PING_MS);
+      expect(sweep).toHaveBeenCalledTimes(1);
+      await sweep.mock.results[0].value;
+      sweep.mockRestore();
+    }
+
+    it.each([
+      ["completes", (t: Task) => t.complete()],
+      ["is closed", (t: Task) => t.close()],
+      ["is merged", (t: Task) => t.mergePr()],
+    ])("removes it when its task %s", async (_label, end) => {
+      await disconnectedHolder("gone", "10");
+      await end((await findTask("10"))!);
+
+      await tick();
+
+      expect(Worker.fromRegistry("gone")).toBeUndefined();
+    });
+
+    it("removes it when its task now belongs to another worker", async () => {
+      await disconnectedHolder("gone", "10");
+      await (await findTask("10"))!.assign({ workerId: "other" } as Worker);
+
+      await tick();
+
+      expect(Worker.fromRegistry("gone")).toBeUndefined();
+    });
+
+    it("removes it when its task no longer exists", async () => {
+      await disconnectedHolder("gone", "10");
+      await db.from("tasks").delete().eq("task_id", "10");
+
+      await tick();
+
+      expect(Worker.fromRegistry("gone")).toBeUndefined();
+    });
+
+    it("keeps it while it still owns an open task, and lets it resume", async () => {
+      const worker = await disconnectedHolder("gone", "10");
+
+      await tick();
+      await tick();
+
+      expect(Worker.fromRegistry("gone")).toBe(worker);
+      const ws = fakeWs();
+      await foremanWss.workerController.handleAssignedHello("gone", "10", ws, taskManager.repo);
+      const acks = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d)).filter((m: { type: string }) => m.type === "hello_ack");
+      expect(acks.map((m: { status: string }) => m.status)).toEqual(["assigned"]);
+    });
+
+    it("keeps it if it reconnects while the sweep is checking its task", async () => {
+      const worker = await disconnectedHolder("gone", "10");
+      await (await findTask("10"))!.complete();
+      const original = Task.getByRepoTaskId.bind(Task);
+      vi.spyOn(Task, "getByRepoTaskId").mockImplementationOnce(async (repoId, taskId) => {
+        Worker.register("gone", fakeWs(), taskManager.repo);
+        return original(repoId, taskId);
+      });
+
+      await tick();
+
+      expect(Worker.fromRegistry("gone")).toBe(worker);
+      expect(worker.isConnected).toBe(true);
+    });
   });
 });

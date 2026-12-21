@@ -57,11 +57,7 @@ export class ForemanWss {
         isAlive.set(client, false);
         if (client.readyState === WebSocket.OPEN) client.ping();
       }
-      // Catch registered workers whose socket closed without the close event
-      // being handled (see #1352).
-      for (const worker of Worker.all()) {
-        if (!worker.isConnected) this.workerController.workerGone(worker, { reason: "socket not open" });
-      }
+      void this.workerController.sweep();
     }, config.pingIntervalMs);
     wss.on("close", () => clearInterval(pingTimer));
 
