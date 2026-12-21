@@ -14,6 +14,7 @@ import { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
+import { spyOnNextMessageHandled } from "./helpers/worker.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 
 const AGENT_ID = "test-worker-id";
@@ -225,8 +226,9 @@ describe("clearing", () => {
     await startRegistered();
     await assignTask(makeAuth());
     await worker.completeCurrentTask("reserved");
+    const handled = spyOnNextMessageHandled(worker);
     foreman(fakeWs, { type: "github_token", githubAuth: makeAuth("ghs_late") });
-    await new Promise((r) => setTimeout(r, 20));
+    await handled();
     expect(gh.active).toBe(false);
   });
 
@@ -238,8 +240,9 @@ describe("clearing", () => {
     await worker.completeCurrentTask("reserved");
     expect(await refreshed).toBe(false);
     // The stale reply must not be mistaken for a reply to a later request.
+    const handled = spyOnNextMessageHandled(worker);
     foreman(fakeWs, { type: "github_token", githubAuth: makeAuth("ghs_late") });
-    await new Promise((r) => setTimeout(r, 20));
+    await handled();
     expect(gh.active).toBe(false);
   });
 

@@ -125,6 +125,7 @@ describe("Task assign", () => {
     const t = await findTask("42");
     let assignWritten = false;
     vi.spyOn(t!, "assign").mockImplementation(() =>
+      // allow-sleep: simulates a slow DB write; the test checks it is awaited
       new Promise<void>((r) => setTimeout(() => { assignWritten = true; r(); }, 10))
     );
     const fakeWs = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;

@@ -95,13 +95,16 @@ describe("Foreground", () => {
     const before = process.stdin.listenerCount("data");
     let inner: AbortSignal | undefined;
     let outer: AbortSignal | undefined;
+    let innerDone!: () => void;
+    const innerDoneP = new Promise<void>(r => { innerDone = r; });
     const p = fg.run(async signal => {
       outer = signal;
       await fg.run(async s => { inner = s; });
       expect(process.stdin.listenerCount("data")).toBe(before + 1);
+      innerDone();
       return slowOp(signal);
     });
-    await new Promise(r => setTimeout(r, 0));
+    await innerDoneP;
     expect(inner).toBe(outer);
     process.stdin.emit("data", "\x03");
     await p;

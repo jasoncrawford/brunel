@@ -7,6 +7,7 @@ import { Display } from "../src/agent/views/display.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
+import { spyOnNextMessageHandled } from "./helpers/worker.js";
 import { getConfig } from "../src/config.js";
 
 function makeMockPicker(fn: (opts: string[]) => Promise<number | { type: "text"; text: string }>): Picker {
@@ -888,20 +889,11 @@ describe("connection status bar", () => {
 
   it("tool result callback does not refresh branch for non-Bash tools", async () => {
     const cb = (sb.setOnToolResult as ReturnType<typeof vi.spyOn>).mock.calls[0][0] as (toolName: string) => void;
-    // Wait for startup refreshBranch() to settle (async from start()).
-    // vi.waitFor only retries on throw, so use expect() inside to get retry-on-failure.
-    await vi.waitFor(() => {
-      expect((sb.update as ReturnType<typeof vi.spyOn>).mock.calls.some(([p]) => "branch" in p)).toBe(true);
-    });
-    // Count branch calls before cb("Read") — startup activity has now settled
-    const countBranchCalls = () =>
-      (sb.update as ReturnType<typeof vi.spyOn>).mock.calls.filter(([p]) => "branch" in p).length;
-    const before = countBranchCalls();
+    const refreshBranch = vi.spyOn(sb, "refreshBranch");
     cb("Read");
-    // Give a tick for any potential async work
-    await new Promise((r) => setTimeout(r, 10));
-    // Verify cb("Read") did not trigger any additional branch updates
-    expect(countBranchCalls()).toBe(before);
+    expect(refreshBranch).not.toHaveBeenCalled();
+    cb("Bash"); // control: the same spy does see a refresh for Bash
+    expect(refreshBranch).toHaveBeenCalledOnce();
   });
 
   it("updates connection status to handshaking after open", () => {
@@ -1374,8 +1366,15 @@ describe("log_only event filtering", () => {
   it("log_only event does not emit 'prompts_ready'", async () => {
     const onPromptsReady = vi.fn();
     session.on("prompts_ready", onPromptsReady);
-    sendMsg(fakeWs, { type: "event_notification", taskId: "42", event: { id: "e1", name: "check_run", payload: { action: "completed" } } });
-    await new Promise<void>((r) => setTimeout(r, 30));
+    vi.useFakeTimers();
+    try {
+      const handled = spyOnNextMessageHandled(session);
+      sendMsg(fakeWs, { type: "event_notification", taskId: "42", event: { id: "e1", name: "check_run", payload: { action: "completed" } } });
+      await handled();
+      await vi.runAllTimersAsync(); // flush any debounced dispatch
+    } finally {
+      vi.useRealTimers();
+    }
     expect(onPromptsReady).not.toHaveBeenCalled();
   });
 
@@ -2726,16 +2725,18 @@ describe("repo activation flow", () => {
   it("when repoStatus is 'new', shows activation prompt before transitioning", async () => {
     const pickFn = vi.fn().mockResolvedValue(0); // "Yes, activate"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     expect(pickFn).toHaveBeenCalledWith(expect.arrayContaining(["Yes, activate", "No, skip"]));
   });
 
   it("when user confirms activation, sends activate_repo to the foreman", async () => {
     const pickFn = vi.fn().mockResolvedValue(0); // "Yes, activate"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     const sent = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
     const activateMsg = sent.find((m) => m.type === "activate_repo");
     expect(activateMsg).toBeDefined();
@@ -2753,11 +2754,13 @@ describe("repo activation flow", () => {
   it("when repo_activated is received, transitions to registered and can accept tasks", async () => {
     const pickFn = vi.fn().mockResolvedValue(0); // "Yes, activate"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     // Foreman responds with repo_activated
+    const activatedHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "repo_activated", workerId: AGENT_ID });
-    await new Promise((r) => setTimeout(r, 10));
+    await activatedHandled();
     // Session is now registered — task_assigned should be enqueued
     sendMsg(ws, { type: "task_assigned", taskId: "77", issue: makeIssue(77) });
     expect(sess.hasPendingPrompts()).toBe(true);
@@ -2766,8 +2769,9 @@ describe("repo activation flow", () => {
   it("when user declines activation, does not send activate_repo to the foreman", async () => {
     const pickFn = vi.fn().mockResolvedValue(1); // "No, skip"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     const sent = ws.send.mock.calls.map(([d]: [string]) => JSON.parse(d));
     const activateMsg = sent.find((m) => m.type === "activate_repo");
     expect(activateMsg).toBeUndefined();
@@ -2776,8 +2780,9 @@ describe("repo activation flow", () => {
   it("when user declines activation, worker mode ends (isActive = false)", async () => {
     const pickFn = vi.fn().mockResolvedValue(1); // "No, skip"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     expect(sess.isActive).toBe(false);
   });
 
@@ -2794,16 +2799,18 @@ describe("repo activation flow", () => {
   it("when repoStatus is 'active', transitions normally without showing activation prompt", async () => {
     const pickFn = vi.fn().mockResolvedValue(0);
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     expect(pickFn).not.toHaveBeenCalled();
   });
 
   it("activation prompt includes the repo name from options", async () => {
     const pickFn = vi.fn().mockResolvedValue(0);
-    const { disp, ws } = await makeSessionWithPick(pickFn, "acme/my-project");
+    const { sess, disp, ws } = await makeSessionWithPick(pickFn, "acme/my-project");
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
     const printedLines = disp.print.mock.calls.map(([l]: [string]) => l);
     expect(printedLines.some((l) => l.includes("acme/my-project"))).toBe(true);
   });
@@ -2811,14 +2818,16 @@ describe("repo activation flow", () => {
   it("emits prompts_ready after repo_activated so the main loop can re-start stdin listening", async () => {
     const pickFn = vi.fn().mockResolvedValue(0); // "Yes, activate"
     const { sess, ws } = await makeSessionWithPick(pickFn);
+    const ackHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise((r) => setTimeout(r, 10));
+    await ackHandled();
 
     let emitted = false;
     sess.once("prompts_ready", () => { emitted = true; });
 
+    const activatedHandled = spyOnNextMessageHandled(sess);
     sendMsg(ws, { type: "repo_activated", workerId: AGENT_ID });
-    await new Promise((r) => setTimeout(r, 10));
+    await activatedHandled();
 
     expect(emitted).toBe(true);
   });
@@ -2881,11 +2890,13 @@ describe("transitionToIdle — Waiting for tasks message", () => {
     const { s, ws } = makeSessionWithPickResult(0); // 0 = "Yes, activate"
     await s.start();
     ws.emit("open");
+    const ackHandled = spyOnNextMessageHandled(s);
     sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "new" });
-    await new Promise(r => setTimeout(r, 0)); // let async pick resolve
+    await ackHandled();
     display.print.mockClear();
+    const activatedHandled = spyOnNextMessageHandled(s);
     sendMsg(ws, { type: "repo_activated", workerId: AGENT_ID });
-    await new Promise(r => setTimeout(r, 0));
+    await activatedHandled();
     const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
     expect(printed).toContain("Waiting for tasks");
   });

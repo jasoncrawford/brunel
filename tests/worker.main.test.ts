@@ -395,12 +395,14 @@ describe("workerMain exit behavior", () => {
 
     // Emit SIGINT while query is running — should NOT destroy workspace
     process.emit("SIGINT");
-    await new Promise<void>((r) => setTimeout(r, 10));
-    expect(fakeWorkspace.destroy).not.toHaveBeenCalled();
 
-    // Clean up: resolve the query and unblock ask so workerMain can exit
+    // Let the query finish and wait for the routing loop to reach its next
+    // prompt: anything the SIGINT set off has run by then.
     resolveQuery(undefined);
     await vi.waitFor(() => expect(resolveSecondAsk).toBeDefined());
+    expect(fakeWorkspace.destroy).not.toHaveBeenCalled();
+
+    // Clean up: unblock ask so workerMain can exit
     resolveSecondAsk("__eof__");
 
     await workerPromise;

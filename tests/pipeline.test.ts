@@ -26,6 +26,7 @@ import { initDb } from "../src/foreman/clients/db-client.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { createTestSupabase } from "./helpers/db.js";
 import { createTestTaskManager, findTask } from "./helpers/task.js";
+import { roundTrip, spyOnNextDepsLoadedAssignPass } from "./helpers/ws.js";
 
 // ── One-time setup ────────────────────────────────────────────────────────────
 
@@ -72,18 +73,16 @@ function connectWorker(port: number): Promise<WebSocket> {
  * Polls an async predicate until it returns a truthy value.
  * Throws if it doesn't resolve within timeoutMs.
  */
-async function pollUntil<T>(
+function pollUntil<T>(
   fn: () => Promise<T | null | undefined>,
   timeoutMs = 10000,
   intervalMs = 30,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  return vi.waitFor(async () => {
     const result = await fn();
-    if (result) return result;
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  throw new Error(`pollUntil timed out after ${timeoutMs}ms`);
+    if (!result) throw new Error(`pollUntil timed out after ${timeoutMs}ms`);
+    return result;
+  }, { timeout: timeoutMs, interval: intervalMs });
 }
 
 /** Fetch the latest DB row for a task with derived status. */
@@ -500,14 +499,17 @@ describe("pipeline: dependency blocking", () => {
     expect((ack as any).status).toBe("ready");
 
     // 2. Issue #92 depends on issue #91 (via body text). Issue #91 is open.
+    const depsLoadedPass = spyOnNextDepsLoadedAssignPass(foremanWss.workerController);
     await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(92, "Depends on #91"));
 
     // 3. Wait for the task row to appear in DB as pending (deps loaded, but blocked)
     await pollUntil(() => getDbTask("92"));
 
-    // 4. Give deps-loading enough time to complete; worker should still be idle
-    await new Promise((r) => setTimeout(r, 200));
-    // No task_assigned should have arrived yet (check buffer without registering a waiter)
+    // 4. Wait for deps loading and the assignment pass it triggers; anything
+    // that pass sent has arrived once the ping round trip completes.
+    await depsLoadedPass();
+    await roundTrip(ws);
+    // No task_assigned should have arrived (check buffer without registering a waiter)
     expect(q.isEmpty()).toBe(true);
 
     // 5. Close the blocker issue — this unblocks task #92

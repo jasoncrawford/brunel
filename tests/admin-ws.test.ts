@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import http from "http";
 import net from "net";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import type { AddressInfo } from "net";
 import { AdminWss } from "../src/foreman/servers/admin-ws.js";
 import type { AdminMessage, LogEntry } from "../shared/wire.js";
@@ -260,7 +260,7 @@ describe("AdminWss", () => {
   });
 
   it("debounces burst changes into a single snapshot broadcast", async () => {
-    const { server, port } = await startServer();
+    const { server, port, adminWss } = await startServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -272,25 +272,46 @@ describe("AdminWss", () => {
       if (msg.type === "snapshot") snapshots.push(msg);
     });
 
-    for (let i = 0; i < 5; i++) TaskManager.events.emit("changed");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let i = 0; i < 5; i++) TaskManager.events.emit("changed");
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(10);
+      // The burst left exactly one debounce timer, and it has fired: no further
+      // snapshot broadcast is pending.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
 
     await waitUntil(() => snapshots.length > 0);
-    await new Promise((r) => setTimeout(r, 50));
+    // A log event sent now arrives after anything already broadcast.
+    const logP = new Promise<void>((r) => ws.on("message", (d) => {
+      if ((JSON.parse(d.toString()) as AdminMessage).type === "log_event") r();
+    }));
+    adminWss.broadcastLogEvent(sampleEntry);
+    await logP;
     expect(snapshots.length).toBe(1);
     await closeAll(ws);
   });
 
   it("ignores requests to /worker path (does not hijack worker upgrade)", async () => {
     const { server, port } = await startServer();
+    const handleUpgrade = vi.spyOn(WebSocketServer.prototype, "handleUpgrade");
     const upgradeSockets: net.Socket[] = [];
-    server.once("upgrade", (_req, socket) => { upgradeSockets.push(socket); });
+    // Registered after AdminWss's (synchronous) upgrade listener, so by the time
+    // this one runs, AdminWss has already decided whether to take the upgrade.
+    const upgraded = new Promise<void>((r) => server.once("upgrade", (_req, socket) => {
+      upgradeSockets.push(socket as net.Socket);
+      r();
+    }));
 
     const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    await Promise.race([
-      new Promise<void>((r) => ws.once("error", r)),
-      new Promise<void>((r) => setTimeout(r, 50)),
-    ]);
+    ws.on("error", () => {});
+    await upgraded;
+    expect(handleUpgrade).not.toHaveBeenCalled();
     expect(ws.readyState).not.toBe(WebSocket.OPEN);
+    handleUpgrade.mockRestore();
 
     for (const s of upgradeSockets) s.destroy();
     await new Promise<void>((r) => server.close(() => r()));

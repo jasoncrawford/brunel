@@ -346,7 +346,6 @@ describe("ask() - exit conditions", () => {
       const p = testInput.ask("> ", () => []);
       stdin.push("hello");
       stdin.push("\x03"); // ^C with text in buffer — should clear, not exit
-      await new Promise(r => setTimeout(r, 10));
       expect(exitSpy).not.toHaveBeenCalled();
       // Buffer should be cleared; pressing Enter should submit empty string
       stdin.push("\r");
@@ -932,8 +931,6 @@ describe("ask() - cancel() auto-stash", () => {
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
       stdin.push("hello world");
-      // Give the data event a chance to process
-      await new Promise(r => setTimeout(r, 0));
       testInput.cancel();
       await p;
 
@@ -965,7 +962,6 @@ describe("ask() - cancel() auto-stash", () => {
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
       stdin.push("test");
-      await new Promise(r => setTimeout(r, 0));
       writeSpy.mockClear();
       testInput.cancel();
       await p;
@@ -994,7 +990,6 @@ describe("ask() - cancel() auto-stash", () => {
       // First ask: manually stash "old"
       const p1 = testInput.ask("> ", () => []);
       stdin.push("old");
-      await new Promise(r => setTimeout(r, 0));
       stdin.push("\x13"); // ^S stash "old"
       stdin.push("\r");
       await p1;
@@ -1003,7 +998,6 @@ describe("ask() - cancel() auto-stash", () => {
       // making the buffer "oldnew"; then cancel auto-stashes the full buffer
       const p2 = testInput.ask("> ", () => []);
       stdin.push("new"); // buffer becomes "oldnew" (appended to restored stash)
-      await new Promise(r => setTimeout(r, 0));
       testInput.cancel();
       await p2;
 
