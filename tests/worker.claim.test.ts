@@ -394,6 +394,21 @@ describe("when worker mode is not active", () => {
     expect(claim?.taskId).toBe("42");
   });
 
+  it("leaves the worker reserved locally when the claim fails, so a reconnect stays reserved", async () => {
+    const handler = await getClaimHandler(session);
+    await handler("42");
+    fakeWs.emit("open");
+    sendForemanMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "reserved", repoStatus: "active" });
+    sendForemanMsg(fakeWs, { type: "foreman_error", message: "Task #42 is already assigned to an active worker", fatal: false });
+    await new Promise<void>((r) => setImmediate(r));
+
+    expect(session.isReserved).toBe(true);
+
+    fakeWs.send.mockClear();
+    fakeWs.emit("open");
+    expect(sentHello(fakeWs)?.status).toBe("reserved");
+  });
+
   it("reconnect also connects as 'reserved' (pending claim is not cleared until hello_ack)", async () => {
     const handler = await getClaimHandler(session);
     await handler("42");

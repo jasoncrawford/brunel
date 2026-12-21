@@ -3044,6 +3044,58 @@ describe("reserve()", () => {
 
     expect(session.isReserved).toBe(false);
   });
+
+  /** Drop the socket and let the reconnect timer fire; returns the reconnect worker_hello. */
+  function reconnectAndGetHello(): Record<string, unknown> | undefined {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    fakeWs.send.mockClear();
+    fakeWs.emit("close", 1006, Buffer.from(""));
+    vi.advanceTimersByTime(1);
+    expect(wsFactory).toHaveBeenCalledTimes(2);
+    fakeWs.readyState = 1;
+    fakeWs.emit("open");
+    const sent = fakeWs.send.mock.calls.map((c: unknown[]) => JSON.parse(c[0] as string));
+    return sent.find((m: { type: string }) => m.type === "worker_hello");
+  }
+
+  it("reconnects with status 'reserved' after the worker reserves", () => {
+    completeHandshake();
+    session.reserve();
+
+    const hello = reconnectAndGetHello();
+    expect(hello?.status).toBe("reserved");
+
+    // The reserved ack keeps the worker reserved locally too.
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "reserved", repoStatus: "active" });
+    expect(session.isReserved).toBe(true);
+    expect(sb.workerReady).toBe(false);
+  });
+
+  it("reconnects with status 'ready' after a reserved worker opts back in with worker_ready", () => {
+    completeHandshake();
+    session.reserve();
+    session.sendWorkerReady();
+    expect(session.isReserved).toBe(false);
+
+    const hello = reconnectAndGetHello();
+    expect(hello?.status).toBe("ready");
+  });
+
+  it("stays reserved after a claim from the waiting state fails", () => {
+    completeHandshake();
+    const handlers: Record<string, (args: string) => Promise<unknown>> = {};
+    session.registerCommands({
+      register: (name: string, def: { handler: (args: string) => Promise<unknown> }) => { handlers[name] = def.handler; },
+    } as unknown as import("../src/agent/controllers/command-controller.js").CommandRegistry);
+
+    void handlers["claim"]!("7");
+    sendMsg(fakeWs, { type: "foreman_error", message: "already assigned to an active worker", fatal: false });
+    expect(session.isReserved).toBe(true);
+
+    const hello = reconnectAndGetHello();
+    expect(hello?.status).toBe("reserved");
+  });
 });
 
 // ── onForceDestroy — skips confirmation ───────────────────────────────────────
