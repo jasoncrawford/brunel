@@ -574,7 +574,7 @@ export class Renderer {
   /**
    * Format the worker status bar as a terminal-ready string: ANSI-colored,
    * width-padded, ready to be written to stdout.
-   * Called by Display._updatePersistent() and Display._handleResize().
+   * Called by Display whenever it (re)draws the bar at the current width.
    */
   fmtStatusBar(status: AgentStatus, width: number): string {
     // Dim sage-green bg + bright-white text. No trailing reset: drawRaw() appends

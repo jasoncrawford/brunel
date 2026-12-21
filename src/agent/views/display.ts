@@ -276,6 +276,7 @@ export class Display {
    * and immediately restores the bar. */
   stopPicker(): void {
     this._pickerActive = false;
+    this._refreshPersistentText();
     this.drawBar();
   }
 
@@ -288,6 +289,9 @@ export class Display {
   drawRaw(): number {
     const n = this._lineCount();
     if (n === 0) return 0;
+    // Re-render at the current width: on resize, ask()'s own handler may call
+    // this before _handleResize() has refreshed the text.
+    this._refreshPersistentText();
     let seq = "\r\n\x1b[K"; // blank separator row
     if (this.active) seq += `\r\n${this._text}\x1b[K\x1b[0m`;
     if (this.active && this.persistentActive) seq += `\r\n\x1b[K`;
@@ -317,6 +321,7 @@ export class Display {
       this._text = this._getText!();
       this.drawBar();
     }, 500);
+    this._syncResizeListener();
   }
 
   /** Stop the animated bar and redraw any persistent bar. */
@@ -327,6 +332,7 @@ export class Display {
     this._getText = null;
     this._text = "";
     this.drawBar();
+    this._syncResizeListener();
   }
 
   // ── Persistent (worker) status bar ────────────────────────────────────────
@@ -341,36 +347,52 @@ export class Display {
     this.persistentActive = true;
     this._persistentText = this.renderer.fmtStatusBar(this.agentStatus, (this.getColumns() ?? W) - 1);
     this.drawBar();
-    if (!this._resizeHandler) {
-      this._resizeHandler = () => this._handleResize();
-      process.stdout.on("resize", this._resizeHandler);
-    }
+    this._syncResizeListener();
   }
 
   /** Stop the persistent bar and redraw the primary bar if still active. */
   stopPersistentBar(): void {
-    if (this._resizeHandler) {
-      process.stdout.off("resize", this._resizeHandler);
-      this._resizeHandler = null;
-    }
     this.clearBar();
     this.persistentActive = false;
     this._persistentText = "";
     this.drawBar();
+    this._syncResizeListener();
   }
 
-  /** Handle terminal resize: recompute and redraw all active bars. */
-  private _handleResize(): void {
-    if (!this.persistentActive && !this.active) return;
-    this.clearBar();
-    // Erase from cursor (blank separator row) to end of screen. When the terminal
-    // becomes narrower, the old wider status bar wraps into extra visual rows that
-    // clearBar() (which only clears n logical rows) leaves behind as garbage.
-    if (!this.inputPrint && !this.inputStatus) {
-      process.stdout.write("\x1b[J");
+  /** Re-render the persistent bar text for the current terminal width. */
+  private _refreshPersistentText(): void {
+    if (this.persistentActive) {
+      this._persistentText = this.renderer.fmtStatusBar(this.agentStatus, (this.getColumns() ?? W) - 1);
     }
+  }
+
+  /** Listen for terminal resizes exactly while a bar is active. */
+  private _syncResizeListener(): void {
+    const wanted = this.active || this.persistentActive;
+    if (wanted && !this._resizeHandler) {
+      this._resizeHandler = () => this._handleResize();
+      process.stdout.on("resize", this._resizeHandler);
+    } else if (!wanted && this._resizeHandler) {
+      process.stdout.off("resize", this._resizeHandler);
+      this._resizeHandler = null;
+    }
+  }
+
+  /**
+   * Handle terminal resize: recompute the bar text for the new width and
+   * redraw. The cursor rests on the blank separator row above the bars, which
+   * stays put whether the terminal reflows or truncates, so erasing from there
+   * to the end of the screen clears the old bars however they rewrapped.
+   *
+   * When ask() or a picker owns the screen, it handles the resize itself
+   * (listening for "resize" on its own) — only the text is refreshed here.
+   */
+  private _handleResize(): void {
     if (this._getText) this._text = this._getText();
-    this._persistentText = this.renderer.fmtStatusBar(this.agentStatus, (this.getColumns() ?? W) - 1);
+    this._refreshPersistentText();
+    if (this.inputPrint || this.inputStatus || this._pickerActive) return;
+    if (!this.persistentActive && !this.active) return;
+    process.stdout.write("\r\x1b[J");
     this.drawBar();
   }
 

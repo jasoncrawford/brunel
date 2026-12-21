@@ -32,6 +32,11 @@ export class Input extends EventEmitter {
   private _resolve: ((value: string | null) => void) | null = null;
   /** Bound data listener, stored so it can be removed in _cleanup(). */
   private _dataListener: ((chunk: string) => void) | null = null;
+  /** Terminal width the prompt area was last drawn at. */
+  private _drawnCols = 80;
+  /** The inputStatus callback this ask() registered; used to tell whether ask() still owns the screen. */
+  private _statusCallback: (() => void) | null = null;
+  private readonly _resizeListener = () => this._onResize();
 
   constructor(private readonly display: Display) { super(); }
 
@@ -110,9 +115,11 @@ export class Input extends EventEmitter {
 
       // Register the fresh-redraw hook so print() can notify us.
       if (this._promptLine) {
+        this._statusCallback = () => this._redrawFromCurrent();
         this.display.inputClear = () => this._clearForPrint();
         this.display.inputPrint = () => this._drawFresh();
-        this.display.inputStatus = () => this._redrawFromCurrent();
+        this.display.inputStatus = this._statusCallback;
+        process.stdout.on("resize", this._resizeListener);
       }
 
       this._dataListener = (chunk: string) => this._onData(chunk);
@@ -127,8 +134,7 @@ export class Input extends EventEmitter {
   // multiline content is displayed with a "... " continuation prefix).
   // Row 0 is the line that contains the visual start of the prompt.
 
-  private _screenPosOf(pos: number): { row: number; col: number } {
-    const cols = this.display.getColumns() || 80;
+  private _screenPosOf(pos: number, cols = this._columns()): { row: number; col: number } {
     // Pasted newlines are rendered as \r\n    (CR + LF + 4-space indent)
     const disp = this._buffer.slice(0, pos).replace(/\n/g, "\r\n    ");
     let row = 0;
@@ -139,6 +145,33 @@ export class Input extends EventEmitter {
       else                  { if (col >= cols) { row++; col = 0; } col++; }
     }
     return { row, col };
+  }
+
+  private _columns(): number {
+    return this.display.getColumns() || 80;
+  }
+
+  // ── Terminal resize ─────────────────────────────────────────────────────────
+  //
+  // Rows measured at the old width are stale after a resize, and terminals
+  // differ: most reflow wrapped lines to the new width, some leave rows where
+  // they were. Move up by the larger of the two possible cursor rows (plus the
+  // blank prefix rows), erase to the end of the screen — which also clears the
+  // suggestions and status bars below — and redraw from scratch (issue #1343).
+  // At worst this also erases a few rows of earlier output above the prompt.
+
+  private _onResize() {
+    if (this._done) return;
+    // While a query runs, the agent controller suspends ask()'s callbacks; the
+    // prompt isn't ours to redraw then.
+    if (!this._statusCallback || this.display.inputStatus !== this._statusCallback) return;
+    const up = Math.max(
+      this._screenPosOf(this._cursor, this._drawnCols).row,
+      this._screenPosOf(this._cursor).row,
+    ) + this._prefixRows;
+    process.stdout.write((up > 0 ? `\x1b[${up}A` : "") + "\r\x1b[J" + "\n".repeat(this._prefixRows));
+    this._totalDrawnRows = 0;
+    this._fullRedraw(0, this._computeMatches());
   }
 
   // ── Suggestion rendering ────────────────────────────────────────────────────
@@ -221,6 +254,7 @@ export class Input extends EventEmitter {
     const { row: targetRow, col: targetCol } = this._screenPosOf(this._cursor);
     if (targetRow > 0) process.stdout.write(`\x1b[${targetRow}B`);
     if (targetCol > 0) process.stdout.write(`\x1b[${targetCol}C`);
+    this._drawnCols = this._columns();
   }
 
   // ── Fresh redraw after external output ─────────────────────────────────────
@@ -269,6 +303,7 @@ export class Input extends EventEmitter {
     if (targetRow > 0) process.stdout.write(`\x1b[${targetRow}B`);
     if (targetCol > 0) process.stdout.write(`\x1b[${targetCol}C`);
     process.stdout.write("\x1b[?25h"); // ensure cursor is visible at the prompt
+    this._drawnCols = this._columns();
   }
 
   // ── Pre-clear callback ──────────────────────────────────────────────────────
@@ -307,6 +342,8 @@ export class Input extends EventEmitter {
     this.display.inputClear = null;
     this.display.inputStatus = null;
     this._resolve = null;
+    this._statusCallback = null;
+    process.stdout.off("resize", this._resizeListener);
     if (this._dataListener) {
       process.stdin.removeListener("data", this._dataListener);
       this._dataListener = null;
@@ -483,6 +520,7 @@ export class Input extends EventEmitter {
     this._totalDrawnRows = 1;
     process.stdout.write(`\x1b[1A\r`);
     if (this._promptLine.length > 0) process.stdout.write(`\x1b[${this._promptLine.length}C`);
+    this._drawnCols = this._columns();
   }
 
   private _processTyped(data: string) {
