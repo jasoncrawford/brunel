@@ -1,3 +1,5 @@
+import stringWidth from "string-width";
+
 /**
  * A minimal terminal emulator for behavioral TUI tests. Interprets the subset
  * of output that our views emit — printable text with auto-wrap at `cols`,
@@ -7,6 +9,9 @@
  * Auto-wrap follows xterm semantics: writing into the last column leaves the
  * cursor there in a "pending wrap" state; the wrap happens only when the next
  * printable character arrives, and \r / \n / cursor moves cancel it.
+ *
+ * Wide characters (CJK, most emoji) occupy two cells. As in xterm, a wide
+ * character that doesn't fit in the last column wraps to the next row first.
  *
  * The screen is unbounded downward and never scrolls.
  */
@@ -41,6 +46,7 @@ export class VirtualTerminal {
 
   /** Visible screen contents, one string per row, trailing blank rows dropped. */
   lines(): string[] {
+    // Continuation cells of wide characters hold "" so they add nothing to the text.
     const out = this.grid.map(r => Array.from(r, c => c ?? " ").join("").trimEnd());
     while (out.length > 0 && out[out.length - 1] === "") out.pop();
     return out;
@@ -64,10 +70,16 @@ export class VirtualTerminal {
   }
 
   private print(char: string): void {
+    const width = stringWidth(char);
+    if (width === 0) return; // combining marks etc.: not modelled
     if (this.pendingWrap) this.moveTo(this.row + 1, 0);
-    this.ensureRow(this.row)[this.col] = char;
-    if (this.col === this.cols - 1) this.pendingWrap = true;
-    else this.col++;
+    if (width === 2 && this.col === this.cols - 1) this.moveTo(this.row + 1, 0);
+    const row = this.ensureRow(this.row);
+    row[this.col] = char;
+    if (width === 2) row[this.col + 1] = "";
+    const last = this.col + width - 1;
+    if (last >= this.cols - 1) { this.col = this.cols - 1; this.pendingWrap = true; }
+    else this.col = last + 1;
   }
 
   private csi(cmd: string, param: string): void {

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import stringWidth from "string-width";
 import { stripAnsi } from "./helpers.js";
 import { getConfig } from "../src/config.js";
 import { Display } from "../src/agent/views/display.js";
@@ -244,6 +245,25 @@ describe("renderMarkdown - tables", () => {
 });
 
 describe("renderTable - text wrapping", () => {
+
+  it("aligns borders when cells contain wide characters (issue #1344)", () => {
+    setColumns(80);
+    const tableMarkdown = "| Name | Note |\n| --- | --- |\n| 東京 | 🎉 party |\n| Paris | plain |";
+    const result = stripAnsi(printText(tableMarkdown));
+    const tableLines = result.split("\n").filter(l => l.startsWith("│") || l.startsWith("├"));
+    expect(tableLines).toHaveLength(4);
+    const widths = tableLines.map(l => stringWidth(l));
+    expect(new Set(widths).size).toBe(1);
+  });
+
+  it("wraps wide-character cells to fit within maxWidth (issue #1344)", () => {
+    setColumns(30);
+    const tableMarkdown = "| A | B |\n| --- | --- |\n| x | 東京 大阪 京都 名古屋 札幌 福岡 神戸 横浜 |";
+    const result = stripAnsi(printText(tableMarkdown));
+    for (const line of result.split("\n").filter(l => l.startsWith("│") || l.startsWith("├"))) {
+      expect(stringWidth(line)).toBeLessThanOrEqual(30);
+    }
+  });
 
   it("table that fits within maxWidth is not wrapped", () => {
     setColumns(80);
