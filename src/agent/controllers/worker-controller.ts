@@ -203,9 +203,6 @@ export class WorkerController extends EventEmitter {
   // assigned or any query runs. Survives stop/start, so a restart after a
   // prepared, untouched workspace doesn't redo it.
   private _workspacePrepared = false;
-  // The user already agreed to discard any work in the workspace (when completing
-  // the task), so the next prepare needn't ask again.
-  private _discardConfirmed = false;
   // A foreman message needs the workspace prepared; the routing loop runs it
   // (runPendingPrepare) before taking prompts, so confirmations and ^C reach it.
   private _prepareRequested = false;
@@ -287,7 +284,6 @@ export class WorkerController extends EventEmitter {
   notifyQueryStart(ac: AbortController): void {
     // A query can change the workspace, so it is no longer known to be clean.
     this._workspacePrepared = false;
-    this._discardConfirmed = false;
     this.currentAc = ac;
     this._queryRunning = true;
     if (this.debounceTimer) {
@@ -511,7 +507,8 @@ export class WorkerController extends EventEmitter {
    * First asks (once) before discarding uncommitted or unpushed work in the
    * workspace: declining throws UserCancelledError and keeps the task open.
    * Completing doesn't reset the workspace; that happens before the worker
-   * becomes ready or claims a task (ensureWorkspacePrepared), and won't ask again.
+   * becomes ready or claims a task (ensureWorkspacePrepared), or on exit, and
+   * won't ask again unless the workspace has changed since (see WorkspaceController.confirmDiscard).
    *
    * Always sends nextState: "reserved" to the foreman so it doesn't auto-assign a new
    * task while the picker is showing. promptAfterTaskComplete() calls sendWorkerReady()
@@ -529,7 +526,6 @@ export class WorkerController extends EventEmitter {
       this.display.print(c.amber("Task not marked complete."));
       throw new UserCancelledError();
     }
-    this._discardConfirmed = true;
     const { taskInputTokens, taskOutputTokens, taskCostUsd } = this.agentStatus;
     const hasStats = taskInputTokens > 0 || taskOutputTokens > 0 || taskCostUsd != null;
     // The foreman holds us reserved after task_complete; mirror that locally so a
@@ -612,20 +608,19 @@ export class WorkerController extends EventEmitter {
   /**
    * Make sure the workspace is a clean checkout of main, preparing it if it
    * isn't known to be. Asks before discarding work (unless the user already
-   * agreed) and lets ^C cancel. Returns false, having printed why, if
+   * agreed to discard this same work) and lets ^C cancel. Returns false, having printed why, if
    * preparing was declined, cancelled or failed.
    */
   private async ensureWorkspacePrepared(): Promise<boolean> {
     if (!this.needsPrepare) return true;
     this._preparing = true;
     try {
-      await this.workspaceController!.prepare({ confirmed: this._discardConfirmed });
+      await this.workspaceController!.prepare();
     } catch {
       return false; // prepare() has already said why
     } finally {
       this._preparing = false;
     }
-    this._discardConfirmed = false;
     this._workspacePrepared = true;
     return true;
   }
@@ -1086,7 +1081,6 @@ export class WorkerController extends EventEmitter {
     this.issueClosed = false;
     this._prepareRequested = false;
     this._resumingTask = false;
-    this._discardConfirmed = false;
     this._pendingClaim = undefined;
     this._isReviving = false;
     this._pendingReviveSessionId = undefined;
@@ -1463,7 +1457,6 @@ export class WorkerController extends EventEmitter {
       // finishes before the routing loop takes this task's prompt.
       const mustPrepare = !resuming && this.needsPrepare && !this._preparing;
       this._workspacePrepared = false;
-      this._discardConfirmed = false;
       this._isReserved = false;
       this.currentTaskId = msg.taskId;
       this.currentIssue = msg.issue;

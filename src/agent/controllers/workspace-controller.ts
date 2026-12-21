@@ -26,6 +26,9 @@ export class WorkspaceController {
   private _workspace: Workspace | undefined;
   private display: WorkerDisplay;
   private config: { verbose: boolean };
+  // Snapshot (Workspace.snapshot) of the work the user last agreed to discard.
+  // While the workspace still matches it, discarding doesn't ask again.
+  private discardConfirmedFor: string | undefined;
 
   get workspace(): Workspace | undefined {
     return this._workspace;
@@ -148,9 +151,8 @@ export class WorkspaceController {
           display.print(c.boldRed("No workspace in this session."));
           return;
         }
-        const ok = await confirmIfUnsafe(workspace, workspace.confirm);
-        if (!ok) return;
-        await workspace.destroy();
+        if (!await ctrl.confirmDiscard()) return;
+        await ctrl.destroy();
         process.chdir(workspace.originalCwd);
         display.print(c.sageGreen(`Workspace removed. Now in: ${workspace.originalCwd}`));
       },
@@ -206,36 +208,54 @@ export class WorkspaceController {
   /**
    * Ask before discarding uncommitted or unpushed work in the workspace.
    * Returns true if there is nothing to lose or the user agreed.
+   *
+   * An agreement is remembered: until the workspace changes (or is reset or
+   * removed), asking again about the same work returns true without a prompt.
    */
   async confirmDiscard(): Promise<boolean> {
     const { workspace } = this;
     if (!workspace?.isCreated) return true;
+    const takeSnapshot = () => workspace.snapshot().catch(() => undefined);
+    if (this.discardConfirmedFor !== undefined && await takeSnapshot() === this.discardConfirmedFor) return true;
+    // Snapshot what the user is shown, only when they are actually asked.
+    let snapshot: string | undefined;
+    let asked = false;
+    const confirm = async (message: string) => {
+      asked = true;
+      snapshot = await takeSnapshot();
+      return workspace.confirm(message);
+    };
+    let ok: boolean;
     try {
-      return await confirmIfUnsafe(workspace, workspace.confirm);
+      ok = await confirmIfUnsafe(workspace, confirm);
     } catch (err) {
       // E.g. a detached HEAD mid-rebase. Still let the user choose, so a broken
       // checkout can be reset (or re-cloned) rather than blocking for good.
-      return workspace.confirm(`Couldn't check the workspace for unsaved work (${fmtError(err)}). Anything in it may be lost.`);
+      ok = await confirm(`Couldn't check the workspace for unsaved work (${fmtError(err)}). Anything in it may be lost.`);
     }
+    if (ok && asked) this.discardConfirmedFor = snapshot;
+    return ok;
   }
 
   /**
    * Prepare the workspace for a task (see Workspace.prepare) and change into
-   * it. Unless `confirmed` (the user already agreed to discard any work),
-   * first asks before discarding uncommitted or unpushed work. ^C cancels.
+   * it. First asks before discarding uncommitted or unpushed work, unless the
+   * user already agreed to discard this same work (confirmDiscard). ^C cancels.
    *
    * Throws UserCancelledError if the user declined or cancelled, or the
    * underlying error if preparing failed; either way it has printed why.
    * No-op if no workspace is configured.
    */
-  async prepare({ confirmed = false }: { confirmed?: boolean } = {}): Promise<void> {
+  async prepare(): Promise<void> {
     const { workspace, display } = this;
     if (!workspace) return;
     const what = workspace.isCreated ? "reset" : "creation";
-    if (!confirmed && !await this.confirmDiscard()) {
+    if (!await this.confirmDiscard()) {
       display.print(c.amber("Workspace not reset."));
       throw new UserCancelledError();
     }
+    // Whatever happens next, the work agreed to is (being) discarded; any work after this is new.
+    this.discardConfirmedFor = undefined;
     try {
       await withCtrlCAbort(async signal => {
         try {
@@ -276,9 +296,14 @@ export class WorkspaceController {
   async onDestroy(): Promise<boolean> {
     const { workspace } = this;
     if (!workspace?.isCreated) return true;
-    const ok = await confirmIfUnsafe(workspace, workspace.confirm);
-    if (ok) await workspace.destroy();
+    const ok = await this.confirmDiscard();
+    if (ok) await this.destroy();
     return ok;
+  }
+
+  private async destroy(): Promise<void> {
+    this.discardConfirmedFor = undefined;
+    await this.workspace!.destroy();
   }
 
   /**
@@ -289,6 +314,6 @@ export class WorkspaceController {
   async onForceDestroy(): Promise<void> {
     const { workspace } = this;
     if (!workspace?.isCreated) return;
-    await workspace.destroy();
+    await this.destroy();
   }
 }

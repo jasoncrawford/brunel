@@ -54,6 +54,7 @@ const fakeWorkspace = vi.hoisted(() => {
       unpushedCommits: [],
       noUpstream: false,
     }),
+    snapshot: vi.fn().mockResolvedValue("snapshot-1"),
     prepare: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
     create: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
     prune: vi.fn().mockResolvedValue([]),
