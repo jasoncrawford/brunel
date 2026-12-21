@@ -24,10 +24,11 @@ const LOG_FILE = "repl.log";
 
 /**
  * How long the SDK waits on the AskUserQuestion PreToolUse hook before giving up
- * (HookCallbackMatcher.timeout, in seconds). The default (~10 min) is too short for
- * a human who steps away; 24h stays well under setTimeout's ~24.8-day ceiling.
+ * (HookCallbackMatcher.timeout, in seconds). Deliberately short: if the user isn't
+ * around to answer, the agent can usually make a reasonable call on its own and
+ * carry on rather than sitting blocked. On timeout the picker tears itself down.
  */
-const ASK_USER_QUESTION_TIMEOUT_SECS = 24 * 60 * 60;
+const ASK_USER_QUESTION_TIMEOUT_SECS = 15 * 60;
 
 export function logFull(label: string, data: unknown) {
   const entry =

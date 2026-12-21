@@ -523,12 +523,9 @@ describe("runQuery - AskUserQuestion hook timeout / abort (issue #1342)", () => 
     });
   }
 
-  it("registers the AskUserQuestion matcher with a long timeout (hours, not the ~10 min default)", async () => {
+  it("registers the AskUserQuestion matcher with a 15-minute timeout", async () => {
     const { matcher } = await startQuery();
-    expect(typeof matcher.timeout).toBe("number");
-    expect(matcher.timeout).toBeGreaterThanOrEqual(60 * 60);
-    // Must stay below setTimeout's 2^31-1 ms ceiling, or the timer would fire immediately.
-    expect(matcher.timeout * 1000).toBeLessThan(2 ** 31 - 1);
+    expect(matcher.timeout).toBe(15 * 60);
   });
 
   it("passes the hook's abort signal to pickQuestion and pickMultiple", async () => {
