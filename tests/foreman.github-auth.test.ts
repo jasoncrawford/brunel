@@ -30,7 +30,7 @@ function makeDeps() {
     config: { taskLabel: "brunel:ready", workerSecret: undefined, pingIntervalMs: 1e9 },
     messenger,
   });
-  const sendMsg = vi.spyOn(messenger, "send").mockImplementation(() => false);
+  const sendMsg = vi.spyOn(messenger, "send").mockImplementation(() => true);
   const sent = () => sendMsg.mock.calls.map(([, msg]) => msg as Wire.ForemanMessage);
   const ofType = <T extends Wire.ForemanMessage["type"]>(type: T) =>
     sent().filter((m): m is Extract<Wire.ForemanMessage, { type: T }> => m.type === type);

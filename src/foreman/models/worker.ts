@@ -358,6 +358,15 @@ export class Worker extends ActiveRecord {
     sockets.get(this.workerId)?.close(WORKER_DISCONNECT_CODE, reason);
   }
 
+  /**
+   * True when the worker can actually receive messages: not marked disconnected
+   * and its socket is OPEN. A worker can be registered on a socket that closed
+   * without the close handler running; treat it as disconnected.
+   */
+  get isLive(): boolean {
+    return this.status !== "disconnected" && sockets.get(this.workerId)?.readyState === WebSocket.OPEN;
+  }
+
   isCurrentSocket(ws: WsSocket): boolean {
     return sockets.get(this.workerId) === ws;
   }

@@ -59,6 +59,7 @@ export class WorkerController {
   }
 
   private async assignWorkForRepo(taskManager: TaskManager): Promise<void> {
+    let undelivered = false;
     for (const outcome of await taskManager.assignIdleWorkers()) {
       if (!outcome.ok) {
         log(`ERROR Failed to persist assignment: ${fmtError(outcome.err)}`);
@@ -66,9 +67,15 @@ export class WorkerController {
         continue;
       }
       const { task, worker } = outcome;
-      await this.sendTaskAssigned(worker, task, taskManager);
+      if (!(await this.sendTaskAssigned(worker, task, taskManager))) {
+        undelivered = true;
+        continue;
+      }
       log(`[worker ${shortWorkerId(worker.workerId)}] → task_assigned #${task.issueNumber} "${task.title}"`);
     }
+    // Undelivered tasks were reverted and their dead workers dropped, so another
+    // pass can hand them to live workers. Terminates: each failure removes a worker.
+    if (undelivered) await this.assignWorkForRepo(taskManager);
   }
 
   /**
@@ -76,19 +83,31 @@ export class WorkerController {
    * apply. If minting fails, the assignment still goes out (the worker falls
    * back to the user's credentials) followed by a github_token error so the
    * worker can warn the human.
+   *
+   * If task_assigned can't be sent (the worker's socket isn't open), the worker
+   * never learns of the task: revert it so it can be reassigned, and drop the
+   * worker from the registry as if its socket had closed. Returns whether the
+   * assignment was delivered.
    */
-  private async sendTaskAssigned(worker: Worker, task: Task, taskManager: TaskManager = worker.repo.taskManager): Promise<void> {
+  private async sendTaskAssigned(worker: Worker, task: Task, taskManager: TaskManager = worker.repo.taskManager): Promise<boolean> {
     const baseSeqId = await WebhookEvent.currentMaxId();
     const comments = await taskManager.fetchIssueComments(task.issueNumber);
     const { githubAuth, error } = await this.mintGithubAuth(worker);
-    this.messenger.send(worker, {
+    const sent = this.messenger.send(worker, {
       type: "task_assigned",
       taskId: task.taskId,
       issue: task.toAssignmentPayload(comments),
       baseSeqId,
       ...(githubAuth && { githubAuth }),
     });
+    if (!sent) {
+      this._workerLog(worker.workerId, `ERROR task_assigned #${task.issueNumber} not sent (socket not open) — reverting task and dropping worker`);
+      if (task.workerId === worker.workerId) await task.revert();
+      worker.remove();
+      return false;
+    }
     if (error) this.messenger.send(worker, { type: "github_token", error }, { logTaskId: task.taskId });
+    return true;
   }
 
   /** Mints bot credentials for `worker`, converting failures into an error message. */
@@ -406,8 +425,9 @@ export class WorkerController {
         await this.reclaimWorker(worker, task);
         // reclaimWorker sends hello_ack { status: "assigned" }.
         // Also send task_assigned so the reviving worker learns its task details.
-        await this.sendTaskAssigned(worker, task);
-        this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
+        if (await this.sendTaskAssigned(worker, task)) {
+          this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
+        }
         return;
       }
 
@@ -538,8 +558,9 @@ export class WorkerController {
       this._workerLog(displaced.workerId, `task #${task.issueNumber} force-claimed by ${shortWorkerId(workerId)} — disconnecting`);
       displaced.disconnect(`Task #${task.issueNumber} was claimed by another worker`);
     }
-    await this.sendTaskAssigned(worker, task);
-    this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
+    if (await this.sendTaskAssigned(worker, task)) {
+      this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
+    }
   }
 
   /**

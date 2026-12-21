@@ -165,8 +165,9 @@ export class TaskManager extends EventEmitter {
 
   /** Claim a specific task for a worker.
    *  Uses the same mutex as assignIdleWorkers() to prevent double-assignment.
-   *  Allows claiming unassigned tasks or tasks assigned to disconnected workers.
-   *  Rejects if the task is assigned to an active (non-disconnected) worker, unless
+   *  Allows claiming unassigned tasks or tasks assigned to workers that aren't live
+   *  (disconnected, or registered on a socket that's no longer open).
+   *  Rejects if the task is assigned to a live worker, unless
    *  force is set: then the task is taken from that worker, which is released
    *  (reserved, so it isn't auto-assigned) and returned as `displaced`.
    *  If no task exists for taskId, looks it up as a GitHub issue number: if the issue
@@ -200,7 +201,7 @@ export class TaskManager extends EventEmitter {
           let displaced: Worker | undefined;
           if (task.workerId && task.workerId !== worker.workerId) {
             const assignedWorker = Worker.fromRegistry(task.workerId);
-            if (assignedWorker && assignedWorker.status !== "disconnected") {
+            if (assignedWorker?.isLive) {
               if (!force) {
                 resolve({
                   ok: false,
