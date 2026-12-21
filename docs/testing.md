@@ -12,7 +12,7 @@ Patterns and pitfalls for writing tests in this repo. Read the relevant section 
 
 ## Waiting for work: no fixed sleeps
 
-`tests/no-fixed-sleeps.test.ts` fails CI if any file under `tests/` sleeps (`setTimeout` resolving a promise, including `Promise.race` against one, or `timers/promises`). A sleep that isn't waiting for work (e.g. spacing out `created_at` timestamps) may stay if its line or the line above carries `// allow-sleep: <reason>`; to test a timeout or debounce itself, prefer fake timers.
+The ESLint rule `brunel/no-fixed-sleeps` (`eslint-rules/no-fixed-sleeps.js`, run by `npm run lint` on `tests/`) flags any test that sleeps: a `new Promise` whose resolver is passed to, or called from, a `setTimeout` callback (including inside `Promise.race`), or any import of `timers/promises`. A timer that only rejects (a deadline that fails the test) is allowed. A sleep that isn't waiting for work (e.g. spacing out `created_at` timestamps) may stay with `// eslint-disable-next-line brunel/no-fixed-sleeps -- <reason>`; the reason is required (`eslint-comments/require-description`). To test a timeout or debounce itself, prefer fake timers.
 
 **Fire-and-forget DB operations** use `vi.waitFor(...)` rather than fixed timeouts — fixed delays are flaky under coverage instrumentation.
 
