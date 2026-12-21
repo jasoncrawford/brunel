@@ -79,6 +79,7 @@ export class Workspace extends EventEmitter {
       } catch (err) {
         if (signal?.aborted) {
           fs.rmSync(this.dir, { recursive: true, force: true });
+          this.isCreated = false;
           throw signal.reason;
         }
         throw err;
@@ -117,44 +118,42 @@ export class Workspace extends EventEmitter {
   }
 
   /**
-   * Reset to a clean main branch.
-   * Retries once on failure. If still failing, destroys and re-clones,
-   * then retries one final time.
+   * Bring the workspace to a clean, up-to-date checkout of main, ready for a
+   * task. With no checkout, clones it (via create()). Otherwise fetches, checks
+   * out main, hard resets, cleans, and installs; retries once on failure, then
+   * falls back to a fresh clone. Writes the PID lockfile.
    *
-   * Aborting `signal` kills the running git/npm process and rejects with the
-   * signal's reason, without retrying or re-cloning.
+   * Repeatable: running it again after a cancel or failure converges on a
+   * clean workspace. Aborting `signal` kills the running git/npm process and
+   * rejects with the signal's reason, without retrying or re-cloning.
    */
-  async reset(signal?: AbortSignal): Promise<void> {
+  async prepare(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
+    if (!fs.existsSync(path.join(this.dir, ".git"))) {
+      await this.create(signal);
+      return;
+    }
     this.emit("reset-start", { dir: this.dir });
-    try {
-      await this._doReset(signal);
-      return;
-    } catch (err) {
-      if (signal?.aborted) throw signal.reason;
-      this.emit("reset-retry", { dir: this.dir, error: fmtError(err) });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this._doReset(signal);
+        break;
+      } catch (err) {
+        if (signal?.aborted) throw signal.reason;
+        if (attempt === 1) {
+          this.emit("reset-retry", { dir: this.dir, error: fmtError(err) });
+          continue;
+        }
+        this.emit("reset-reclone", { dir: this.dir, error: fmtError(err), repoUrl: this.repoUrl });
+        this.isCreated = false;
+        fs.rmSync(this.dir, { recursive: true, force: true });
+        await this.create(signal);
+        return;
+      }
     }
-    try {
-      await this._doReset(signal);
-      return;
-    } catch (err) {
-      if (signal?.aborted) throw signal.reason;
-      this.emit("reset-reclone", { dir: this.dir, error: fmtError(err), repoUrl: this.repoUrl });
-    }
-    try {
-      fs.rmSync(this.dir, { recursive: true, force: true });
-      fs.mkdirSync(path.dirname(this.dir), { recursive: true });
-      this.emit("clone-start", { repoUrl: this.repoUrl, dir: this.dir });
-      await gitExec(["clone", this.repoUrl, this.dir], undefined, signal);
-      signal?.throwIfAborted();
-      await this._configureAuth();
-      fs.writeFileSync(this.lockPath, String(process.pid));
-      this._ensureLocallyIgnored(".brunel.lock");
-      await this._doReset(signal); // throws if still broken — propagates to caller
-    } catch (err) {
-      if (signal?.aborted) throw signal.reason;
-      throw err;
-    }
+    fs.writeFileSync(this.lockPath, String(process.pid));
+    this._ensureLocallyIgnored(".brunel.lock");
+    this.isCreated = true;
   }
 
   private async _doReset(signal?: AbortSignal): Promise<void> {

@@ -15,7 +15,6 @@ import { getConfig } from "../../config.js";
 import type { CommandRegistry } from "./command-controller.js";
 import { Picker, type PickResult } from "../views/picker.js";
 import { WorkspaceController, UserCancelledError } from "./workspace-controller.js";
-import { withCtrlCAbort } from "../views/interrupt.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
 
 const _require = createRequire(import.meta.url);
@@ -50,8 +49,6 @@ export type QueuedPrompt = { prompt: string; fresh: boolean; reviveSessionId?: s
 export type WorkerControllerOptions = {
   /** Inject a WS factory (default: builds from config in start()). */
   wsFactory?: WsFactory;
-  /** Override the afterTask hook (default: derived from workspaceController.onReset). */
-  afterTask?: () => Promise<void>;
   /** GitHub token to include in worker_hello for the foreman. */
   githubToken?: string;
   /** Bot credentials manager: applied while a task is assigned, cleared when it ends. */
@@ -163,7 +160,6 @@ export class WorkerController extends EventEmitter {
   // ── Active session state (set by start(), cleared by stop()) ───────────────
   private _isActive = false;
   private _activeWsFactory: WsFactory | undefined;
-  private _activeAfterTask: (() => Promise<void>) | undefined;
   private _activePingIntervalMs = 25_000;
   private _activeMaxReconnectDelayMs = 300_000;
 
@@ -174,7 +170,6 @@ export class WorkerController extends EventEmitter {
   private pendingPrompts: QueuedPrompt[] = [];
   private prIsClosed = false;
   private issueClosed = false;
-  private _resetPromise: Promise<void> | null = null;
   private lastSeenEventSeqId: number | undefined;
 
   // ── Pending claim (cleared by stop() and after sending) ───────────────────
@@ -202,6 +197,22 @@ export class WorkerController extends EventEmitter {
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   // ── Reserved state ────────────────────────────────────────────────────────
   private _isReserved = false;
+
+  // ── Workspace preparation (see ensureWorkspacePrepared) ───────────────────
+  // True while the workspace is a clean checkout of main. Cleared when a task is
+  // assigned or any query runs. Survives stop/start, so a restart after a
+  // prepared, untouched workspace doesn't redo it.
+  private _workspacePrepared = false;
+  // The user already agreed to discard any work in the workspace (when completing
+  // the task), so the next prepare needn't ask again.
+  private _discardConfirmed = false;
+  // A foreman message needs the workspace prepared; the routing loop runs it
+  // (runPendingPrepare) before taking prompts, so confirmations and ^C reach it.
+  private _prepareRequested = false;
+  private _preparing = false;
+  // A revive was accepted with hello_ack { assigned }: the task_assigned that
+  // follows resumes the dead worker's task, so its checkout must not be reset.
+  private _resumingTask = false;
 
   // ── Query state ───────────────────────────────────────────────────────────
   private currentAc: AbortController | null = null;
@@ -274,6 +285,9 @@ export class WorkerController extends EventEmitter {
    * debounce (those events will drain into the queue via notifyQueryEnd()).
    */
   notifyQueryStart(ac: AbortController): void {
+    // A query can change the workspace, so it is no longer known to be clean.
+    this._workspacePrepared = false;
+    this._discardConfirmed = false;
     this.currentAc = ac;
     this._queryRunning = true;
     if (this.debounceTimer) {
@@ -313,8 +327,16 @@ export class WorkerController extends EventEmitter {
     return this.pendingPrompts.length > 0;
   }
 
-  /** Dequeues and returns the next prompt, or undefined if empty. */
+  /** True when a workspace preparation is waiting for runPendingPrepare(). */
+  get hasPendingPrepare(): boolean { return this._prepareRequested; }
+
+  /**
+   * Dequeues and returns the next prompt, or undefined if empty. Also undefined
+   * while a workspace preparation is pending, so a task never starts in a dirty
+   * workspace: call runPendingPrepare() first.
+   */
   takeNextPrompt(): QueuedPrompt | undefined {
+    if (this._prepareRequested) return undefined;
     return this.pendingPrompts.shift();
   }
 
@@ -393,17 +415,21 @@ export class WorkerController extends EventEmitter {
   reserve(): void {
     if (!this._isActive || this.currentTaskId !== undefined) return;
     this._markReserved();
+    this._sendReserved();
+    this.display.print(c.sageGreen("Reserved — use /worker:claim to pick a task."));
+  }
+
+  private _sendReserved(): void {
     if (this.ws?.readyState === WebSocket.OPEN && this.connectionState === "registered") {
       this.ws.send(JSON.stringify({
         type: "worker_reserved",
         workerId: this.agentStatus.agentId,
       } satisfies Wire.WorkerMessage));
     }
-    this.display.print(c.sageGreen("Reserved — use /worker:claim to pick a task."));
   }
 
   private async buildCompleteGoodbyeOpts(): Promise<{ task_complete: true; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }> {
-    // No afterTask reset here — the workspace will be destroyed when the process exits.
+    // No workspace prep here — the workspace will be destroyed when the process exits.
     const { taskInputTokens, taskOutputTokens, taskCostUsd } = this.agentStatus;
     const hasStats = taskInputTokens > 0 || taskOutputTokens > 0 || taskCostUsd != null;
     const statsStr = fmtTaskStats(taskInputTokens, taskOutputTokens, taskCostUsd);
@@ -480,18 +506,16 @@ export class WorkerController extends EventEmitter {
   }
 
   /**
-   * Complete the current task: send task_complete, reset state, then prompt the user
-   * for what to do next.
+   * Complete the current task, then prompt the user for what to do next.
+   *
+   * First asks (once) before discarding uncommitted or unpushed work in the
+   * workspace: declining throws UserCancelledError and keeps the task open.
+   * Completing doesn't reset the workspace; that happens before the worker
+   * becomes ready or claims a task (ensureWorkspacePrepared), and won't ask again.
    *
    * Always sends nextState: "reserved" to the foreman so it doesn't auto-assign a new
    * task while the picker is showing. promptAfterTaskComplete() calls sendWorkerReady()
-   * only after the user confirms they want to keep waiting.
-   *
-   * For the claim flow (nextState: "reserved"), afterTask runs before task_complete so
-   * a UserCancelledError can abort the completion if the workspace has unsafe changes.
-   * For the default flow (nextState: "ready"), afterTask is deferred to after the picker
-   * so the picker appears immediately; the exit option skips afterTask entirely since
-   * the workspace is about to be destroyed.
+   * only after the user confirms they want to keep waiting and the workspace is prepared.
    *
    * Pass "reserved" explicitly to skip the picker entirely (claim flow — the caller
    * handles the next action, e.g. sendClaimTask).
@@ -501,14 +525,11 @@ export class WorkerController extends EventEmitter {
    */
   async completeCurrentTask(nextState: "ready" | "reserved" = "ready"): Promise<"task-complete" | "exit" | undefined> {
     if (!this.currentTaskId) return undefined;
-    if (nextState === "reserved" && this._activeAfterTask) {
-      // Claim flow: run afterTask before marking complete so UserCancelledError can
-      // abort if the workspace has unsafe changes.
-      try { await this._activeAfterTask(); } catch (err) {
-        if (err instanceof UserCancelledError) throw err;
-        this.display.print(c.amber(`afterTask failed: ${fmtError(err)}`));
-      }
+    if (this.workspaceController && !await this.workspaceController.confirmDiscard()) {
+      this.display.print(c.amber("Task not marked complete."));
+      throw new UserCancelledError();
     }
+    this._discardConfirmed = true;
     const { taskInputTokens, taskOutputTokens, taskCostUsd } = this.agentStatus;
     const hasStats = taskInputTokens > 0 || taskOutputTokens > 0 || taskCostUsd != null;
     // The foreman holds us reserved after task_complete; mirror that locally so a
@@ -538,13 +559,11 @@ export class WorkerController extends EventEmitter {
   /**
    * After completing a task, prompt the user for what to do next.
    *
-   * Calls sendWorkerReady() only when the user confirms they want to keep waiting —
-   * this is what transitions the foreman from "reserved" to auto-assignable.
+   * Waiting and claiming first prepare the workspace; if that is declined,
+   * cancelled or fails, the worker stays reserved. Stopping and exiting skip it:
+   * the next /worker:start prepares the workspace, and exiting destroys it.
    *
    * Option 1 ("Claim a specific task:") uses inline text entry via textEntryIndex: 1.
-   *
-   * afterTask (workspace reset) runs after the picker for all options except Exit,
-   * where it is skipped entirely since the workspace will be destroyed on exit.
    */
   private async promptAfterTaskComplete(): Promise<"task-complete" | "exit"> {
     // task_complete was already sent to the foreman by completeCurrentTask().
@@ -559,43 +578,136 @@ export class WorkerController extends EventEmitter {
 
     if (result.type === "other") {
       const taskId = result.text.trim();
-      await this.runAfterTaskReset();
-      if (taskId) this.claimAfterTask(taskId);
+      if (taskId && await this.prepareForNewTask()) this.claimAfterTask(taskId);
       return "task-complete";
     }
 
     const index = result.type === "selected" ? result.index : -1;
     switch (index) {
       case 2:
-        await this.runAfterTaskReset();
         await this.stop();
         return "task-complete";
       case 3:
-        // exit: skip reset — workspace will be destroyed
         await this.stop();
         return "exit";
       default:
-        await this.runAfterTaskReset();
-        this.sendWorkerReady();
-        this._setIdleState();
-        this._printWaitingMessage();
+        if (await this.prepareForNewTask()) {
+          this.sendWorkerReady();
+          this._setIdleState();
+          this._printWaitingMessage();
+        }
         return "task-complete";
     }
   }
 
-  /** Run afterTask (workspace reset) after the picker, swallowing errors non-fatally. */
-  private async runAfterTaskReset(): Promise<void> {
-    if (!this._activeAfterTask) return;
+  // ── Workspace preparation ─────────────────────────────────────────────────
+
+  /** Whether the workspace must be prepared before the worker takes a new task. */
+  private get needsPrepare(): boolean {
+    return !!this.workspaceController?.workspace && !this._workspacePrepared;
+  }
+
+  /**
+   * Make sure the workspace is a clean checkout of main, preparing it if it
+   * isn't known to be. Asks before discarding work (unless the user already
+   * agreed) and lets ^C cancel. Returns false, having printed why, if
+   * preparing was declined, cancelled or failed.
+   */
+  private async ensureWorkspacePrepared(): Promise<boolean> {
+    if (!this.needsPrepare) return true;
+    this._preparing = true;
     try {
-      await this._activeAfterTask();
-    } catch (err) {
-      if (err instanceof UserCancelledError) {
-        this.display.print(c.amber("Workspace reset cancelled."));
-        return;
-      }
-      // Log but don't abort — task_complete was already sent.
-      this.display.print(c.amber(`afterTask failed: ${fmtError(err)}`));
+      await this.workspaceController!.prepare({ confirmed: this._discardConfirmed });
+    } catch {
+      return false; // prepare() has already said why
+    } finally {
+      this._preparing = false;
     }
+    this._discardConfirmed = false;
+    this._workspacePrepared = true;
+    return true;
+  }
+
+  /**
+   * Prepare the workspace before becoming ready or claiming a task. Returns true
+   * if the caller may go ahead. On failure the worker stays reserved. If a task
+   * was assigned meanwhile (a race with the foreman), returns false: the task's
+   * prompt is already queued, or the task is released if the workspace isn't clean.
+   */
+  private async prepareForNewTask(): Promise<boolean> {
+    const ok = await this.ensureWorkspacePrepared();
+    if (this.currentTaskId) {
+      if (!ok) this.releaseUnstartedTask();
+      return false;
+    }
+    if (!ok) this.holdReserved();
+    return ok;
+  }
+
+  /** Keep the worker out of auto-assignment because the workspace isn't prepared. */
+  private holdReserved(): void {
+    this._markReserved();
+    this._sendReserved();
+    this._setIdleState();
+    this.display.print(c.amber("Not waiting for tasks: the workspace isn't ready. Use /worker:start to prepare it and wait, or /worker:claim to pick a task."));
+  }
+
+  /** Give back an assigned task whose prompt can't start because the workspace couldn't be prepared. */
+  private releaseUnstartedTask(): void {
+    this.display.print(c.amber(`Released task #${this.currentIssue?.number}: it can't start until the workspace is ready.`));
+    this.pendingPrompts = [];
+    this._markReserved();
+    // Same as abandoning for a claim: the goodbye returns the task to the
+    // foreman, and the worker reconnects as reserved.
+    this.sendGoodbye();
+    this.dropTask();
+    this.ws?.close();
+  }
+
+  /**
+   * Registered, but the workspace isn't clean: stay out of auto-assignment and
+   * have the routing loop prepare it, then become ready.
+   */
+  private holdReservedUntilPrepared(): void {
+    this.transitionToRegistered();
+    this._markReserved();
+    this._sendReserved();
+    this._setIdleState();
+    this.requestPrepare();
+  }
+
+  /**
+   * Prepare the workspace, then drop the current task (abandoning it). Returns
+   * false, keeping the task, if preparing was declined, cancelled or failed.
+   */
+  private async abandonTaskWithCleanWorkspace(): Promise<boolean> {
+    if (!await this.ensureWorkspacePrepared()) return false;
+    this.dropTask();
+    return true;
+  }
+
+  /** Ask the routing loop to prepare the workspace (runPendingPrepare) before any prompt. */
+  private requestPrepare(): void {
+    this._prepareRequested = true;
+    this.emit("prompts_ready");
+  }
+
+  /**
+   * Run a workspace preparation requested by a foreman message (a cancelled
+   * task, or a task assigned before the workspace was clean). index.ts calls
+   * this from the routing loop before taking prompts, where no prompt is
+   * reading stdin, so confirmations and ^C reach it. Then becomes ready, or
+   * starts the assigned task; if preparing doesn't succeed, stays reserved and
+   * releases any assigned task.
+   */
+  async runPendingPrepare(): Promise<void> {
+    if (!this._prepareRequested) return;
+    this._prepareRequested = false;
+    if (!this._isActive) return;
+    if (!await this.prepareForNewTask()) return;
+    this.sendWorkerReady();
+    this._setIdleState();
+    this._printWaitingMessage();
   }
 
   private async postTaskPick(options: string[]): Promise<PickResult> {
@@ -628,18 +740,16 @@ export class WorkerController extends EventEmitter {
       ));
       return;
     }
-    try {
-      await this.createWorkspaceInterruptibly();
-    } catch (err) {
-      if (!(err instanceof UserCancelledError)) throw err;
+    if (this._attachedViaRevive) {
+      // Reviving: keep the dead worker's checkout as is, since its task may resume.
+      this._workspacePrepared = false;
+      await this.workspaceController?.onCreate();
+    } else if (!await this.ensureWorkspacePrepared()) {
       this.display.print(c.amber("Worker mode not started."));
       return;
     }
 
     const { options } = this;
-    this._activeAfterTask = options?.afterTask ?? (
-      this.workspaceController ? () => this.workspaceController!.onReset() : undefined
-    );
     this._activeWsFactory = options?.wsFactory ?? this.buildWsFactory();
     this._activePingIntervalMs = getConfig().pingIntervalMs ?? 25_000;
     this._activeMaxReconnectDelayMs = getConfig().maxReconnectDelayMs ?? 300_000;
@@ -656,15 +766,6 @@ export class WorkerController extends EventEmitter {
     });
     void this.agentStatus.refreshBranch();
     this.connect();
-  }
-
-  /**
-   * Create the workspace, letting ^C cancel it. Throws UserCancelledError if the user cancelled.
-   */
-  private async createWorkspaceInterruptibly(): Promise<void> {
-    const { workspaceController } = this;
-    if (!workspaceController) return;
-    await withCtrlCAbort(signal => workspaceController.onCreate(signal));
   }
 
   /** Disconnect from the foreman. Prompts if a task is in progress. */
@@ -740,17 +841,18 @@ export class WorkerController extends EventEmitter {
                   if (err instanceof UserCancelledError) return undefined;
                   throw err;
                 }
-              } else {
-                this.dropTask();
+              } else if (!await this.abandonTaskWithCleanWorkspace()) {
+                return undefined;
               }
             } else {
               this.display.print(c.amber(`\nCurrently assigned task #${taskInfo.taskNumber}. Abandon this task?`));
               const idx = await this.picker!.pick(["Yes, abandon and wait for new tasks", `No, stay with task #${taskInfo.taskNumber}`]);
               if (idx !== 0) return undefined;
-              this.dropTask();
+              if (!await this.abandonTaskWithCleanWorkspace()) return undefined;
             }
           }
         }
+        if (!await this.prepareForNewTask()) return undefined;
         this.sendWorkerReady();
         this.transitionToIdle();
         return undefined;
@@ -792,7 +894,9 @@ export class WorkerController extends EventEmitter {
               }
               // currentTaskId is now cleared; fall through to claim below
             } else {
-              // "claim" — abandon current task: signal foreman and reconnect with new claim
+              // "claim" — abandon current task: signal foreman and reconnect with new claim.
+              // Prepare the workspace first; if that doesn't succeed, keep the task.
+              if (!await this.ensureWorkspacePrepared()) return undefined;
               this._pendingClaim = claim;
               this.sendGoodbye();
               this.dropTask();
@@ -808,6 +912,7 @@ export class WorkerController extends EventEmitter {
           if (!this._isActive) this._pendingClaim = undefined;
           return undefined;
         }
+        if (!await this.prepareForNewTask()) return undefined;
         if (this.connectionState === "registered") {
           this.sendClaimTask(taskId, { force: claim.force });
         } else {
@@ -974,7 +1079,9 @@ export class WorkerController extends EventEmitter {
     this.pendingPrompts = [];
     this.prIsClosed = false;
     this.issueClosed = false;
-    this._resetPromise = null;
+    this._prepareRequested = false;
+    this._resumingTask = false;
+    this._discardConfirmed = false;
     this._pendingClaim = undefined;
     this._isReviving = false;
     this._pendingReviveSessionId = undefined;
@@ -1054,7 +1161,7 @@ export class WorkerController extends EventEmitter {
     if (!this.currentTaskId) void this.clearGithubAuth();
     this._eventsPaused = false;
     this._syncPendingEventsStatus();
-    this.agentStatus.update({ workerReady: true });
+    this.agentStatus.update({ workerReady: !this._isReserved });
   }
 
   private transitionToIdle(opts?: { silent?: boolean }): void {
@@ -1274,6 +1381,8 @@ export class WorkerController extends EventEmitter {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;
+      // A revive resuming its task: don't reset the checkout for the task_assigned that follows.
+      if (this._attachedViaRevive && msg.status === "assigned") this._resumingTask = true;
       this._attachedViaRevive = false; // foreman accepted — workspace is legitimately ours
       if (msg.status === "cancelled") {
         // Task was reassigned while worker was disconnected — stop and reset.
@@ -1297,18 +1406,8 @@ export class WorkerController extends EventEmitter {
         this.agentStatus.resetTaskStats();
         void this.clearGithubAuth();
         this.display.print(c.amber("Task cancelled (reassigned to another worker)."));
-        const workspace = this.workspaceController?.workspace;
-        if (workspace?.isCreated) {
-          this.transitionToRegistered();
-          this.display.print(c.amber("Resetting workspace..."));
-          this._resetPromise = workspace.reset().then(() => {
-            this.display.print(c.amber("Workspace reset."));
-          }).catch((err: unknown) => {
-            this.display.print(c.boldRed(`Workspace reset failed: ${err instanceof Error ? err.message : String(err)}`));
-          }).finally(() => {
-            this._resetPromise = null;
-            this.transitionToIdle();
-          });
+        if (this.needsPrepare) {
+          this.holdReservedUntilPrepared();
         } else {
           this.transitionToIdle();
         }
@@ -1335,7 +1434,10 @@ export class WorkerController extends EventEmitter {
         // "ready", "reserved", or "assigned" with active repoStatus.
         // "reserved" and "assigned" both call transitionToRegistered(), which
         // flushes the buffer and sends any pending claim_task message.
-        if (msg.status === "ready") {
+        if (msg.status === "ready" && this.needsPrepare) {
+          // E.g. a revive with no task to resume: the dead worker's checkout may be dirty.
+          this.holdReservedUntilPrepared();
+        } else if (msg.status === "ready") {
           // Announce waiting on startup; stay silent on reconnects (the status
           // bar already shows it, and repeating it floods the terminal).
           this.transitionToIdle({ silent: !isFirstConnection });
@@ -1350,6 +1452,13 @@ export class WorkerController extends EventEmitter {
     }
 
     if (msg.type === "task_assigned") {
+      const resuming = this._resumingTask;
+      this._resumingTask = false;
+      // A new task needs a clean workspace. If a prepare is already running, it
+      // finishes before the routing loop takes this task's prompt.
+      const mustPrepare = !resuming && this.needsPrepare && !this._preparing;
+      this._workspacePrepared = false;
+      this._discardConfirmed = false;
       this._isReserved = false;
       this.currentTaskId = msg.taskId;
       this.currentIssue = msg.issue;
@@ -1377,14 +1486,8 @@ export class WorkerController extends EventEmitter {
       if (this.options?.githubAppAuth) {
         await (msg.githubAuth ? this.applyGithubAuth(msg.githubAuth) : this.clearGithubAuth());
       }
-      const enqueue = () => this.enqueuePrompt(prompt, !reviveSessionId, reviveSessionId);
-      // If a workspace reset is in progress (from a cancelled hello_ack), defer the
-      // prompt until the reset finishes — otherwise the task could run in a dirty workspace.
-      if (this._resetPromise) {
-        void this._resetPromise.then(enqueue, enqueue);
-      } else {
-        enqueue();
-      }
+      if (mustPrepare) this._prepareRequested = true; // takeNextPrompt() waits for it
+      this.enqueuePrompt(prompt, !reviveSessionId, reviveSessionId);
     } else if (msg.type === "event_notification") {
       if (msg.taskId !== this.currentTaskId) {
         // Ignore stale events forwarded for tasks we're no longer working on.

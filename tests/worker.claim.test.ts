@@ -8,7 +8,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "events";
 import { WorkerController } from "../src/agent/controllers/worker-controller.js";
-import { UserCancelledError } from "../src/agent/controllers/workspace-controller.js";
+import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
+import type { Workspace } from "../src/agent/models/workspace.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
@@ -224,24 +225,40 @@ describe("when has an active task", () => {
     expect(claim?.taskId).toBe("new-task-id");
   });
 
-  it("complete-and-claim: does NOT claim when afterTask throws UserCancelledError", async () => {
+  it("complete-and-claim: does NOT complete or claim when the user declines to discard unsaved work", async () => {
     const pickFn = vi.fn().mockResolvedValue(0); // "Yes, complete first"
-    const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
-    sessionWithPick = new WorkerController(
-      new AgentStatus({ agentId: "test-worker-id" }),
-      display,
-      makeMockPicker(pickFn),
-      undefined,
-      "owner/repo",
-      { wsFactory, afterTask },
-    );
-    await sessionWithPick.start();
-    setupActiveTask(sessionWithPick);
-    fakeWs.send.mockClear();
-    const handler = await getClaimHandler(sessionWithPick);
-    await handler("new-task-id");
-    expect(sentTaskComplete(fakeWs)).toBeUndefined();
-    expect(sentClaimTask(fakeWs)).toBeUndefined();
+    const workspace = {
+      dir: "/tmp/test-workspace",
+      isCreated: true,
+      on: vi.fn(),
+      prepare: vi.fn().mockResolvedValue(undefined),
+      confirm: vi.fn().mockResolvedValue(false),
+      checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false }),
+    } as unknown as Workspace;
+    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    try {
+      sessionWithPick = new WorkerController(
+        new AgentStatus({ agentId: "test-worker-id" }),
+        display,
+        makeMockPicker(pickFn),
+        new WorkspaceController(workspace, display, { verbose: false }),
+        "owner/repo",
+        { wsFactory },
+      );
+      // The workspace was clean when the worker started.
+      (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
+      await sessionWithPick.start();
+      setupActiveTask(sessionWithPick);
+      fakeWs.send.mockClear();
+      const handler = await getClaimHandler(sessionWithPick);
+      await handler("new-task-id");
+      expect(workspace.confirm).toHaveBeenCalledOnce();
+      expect(sentTaskComplete(fakeWs)).toBeUndefined();
+      expect(sentClaimTask(fakeWs)).toBeUndefined();
+      expect(sessionWithPick.hasTask()).toBe(true);
+    } finally {
+      chdirSpy.mockRestore();
+    }
   });
 
   it("quit sends goodbye, clears current task, and sets pending claim for reconnect", async () => {
