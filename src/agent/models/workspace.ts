@@ -93,33 +93,6 @@ export class Workspace extends EventEmitter {
   }
 
   /**
-   * Attach to an existing workspace directory without cloning.
-   * Verifies the directory exists and contains a .git folder, re-applies
-   * git auth, writes a PID lockfile, and marks isCreated = true.
-   * Used by /worker:revive to take over a dead worker's checkout.
-   */
-  async attach(): Promise<void> {
-    if (!fs.existsSync(this.dir)) {
-      throw new Error(`Workspace not found: ${this.dir}`);
-    }
-    if (!fs.existsSync(path.join(this.dir, ".git"))) {
-      throw new Error(`${this.dir} is not a git repository`);
-    }
-    const { lockPath } = this;
-    if (fs.existsSync(lockPath)) {
-      const existing = parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
-      if (!isNaN(existing) && isProcessAlive(existing)) {
-        throw new Error(`Workspace is owned by process ${existing}, which is still running`);
-      }
-    }
-    // Also clears any bot identity a dead worker left behind; the foreman re-sends credentials if they apply.
-    await this._configureAuth({ unsetIfNone: true });
-    fs.writeFileSync(lockPath, String(process.pid));
-    this._ensureLocallyIgnored(".brunel.lock");
-    this.isCreated = true;
-  }
-
-  /**
    * Bring the workspace to a clean, up-to-date checkout of main, ready for a
    * task. With no checkout, clones it (via create()). Otherwise fetches, checks
    * out main, hard resets, cleans, and installs; retries once on failure, then
@@ -328,16 +301,6 @@ export class Workspace extends EventEmitter {
       removed.push(dir);
     }
     return removed;
-  }
-
-  /**
-   * Undo an attach() without deleting the directory. Removes the lock file and
-   * clears isCreated so the workspace is no longer considered owned by this process.
-   * Used when the foreman rejects a resume attempt after attach() has already run.
-   */
-  detach(): void {
-    if (fs.existsSync(this.lockPath)) fs.rmSync(this.lockPath);
-    this.isCreated = false;
   }
 
   /** Remove the entire checkout directory. */

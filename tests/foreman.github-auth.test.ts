@@ -155,17 +155,6 @@ describe("task_assigned carries githubAuth", () => {
     expect(ofType("task_assigned")).toHaveLength(1);
     expect(ofType("task_assigned")[0].githubAuth).toEqual(AUTH);
   });
-
-  it("includes githubAuth on revive with an active task", async () => {
-    await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
-    await seedTask({ task_id: "20", issue_number: 20, repo_id: taskManager.repo.id, worker_id: "w1", assigned_at: new Date().toISOString() });
-    vi.spyOn(Worker.prototype, "mintGithubAuth").mockResolvedValue(AUTH);
-    const { wss, ofType } = makeDeps();
-
-    await wss.handleReviveHello("w1", fakeWs(), taskManager.repo);
-
-    expect(ofType("task_assigned")[0].githubAuth).toEqual(AUTH);
-  });
 });
 
 // ── Delivery on reconnect ──────────────────────────────────────────────────────

@@ -153,12 +153,6 @@ export class AgentStatus extends EventEmitter {
     this.emit("change");
   }
 
-  /** Change the agent ID (used by /worker:revive to assume a dead worker's identity) and emit "change". */
-  setAgentId(id: string): void {
-    this._agentId = id;
-    this.emit("change");
-  }
-
   /** Set whether worker mode is active and emit "change". */
   setWorkerModeActive(active: boolean): void {
     this._workerModeActive = active;

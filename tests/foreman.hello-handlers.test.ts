@@ -356,14 +356,6 @@ describe("socket closed before registration", () => {
     expect(helloAck(sendMsg)).toBeUndefined();
   });
 
-  it("handleReviveHello does not register the worker", async () => {
-    await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
-    await seedTask({ task_id: "10", issue_number: 10, worker_id: "w1", assigned_at: new Date().toISOString() });
-    const { wss, sendMsg } = makeDeps(taskManager);
-    await wss.handleReviveHello("w1", closedWs(), taskManager.repo);
-    expect(Worker.fromRegistry("w1")).toBeUndefined();
-    expect(sendMsg).not.toHaveBeenCalled();
-  });
 });
 
 // ── repo stored on Worker ──────────────────────────────────────────────────────
@@ -931,131 +923,34 @@ describe("handleWorkerHello protocol version", () => {
   });
 });
 
-// ── handleReviveHello ──────────────────────────────────────────────────────────
+// ── revive hello from older workers ─────────────────────────────────────────────
 
-describe("handleReviveHello", () => {
-  it("fatal error when worker is currently connected", async () => {
-    const { wss } = makeDeps(taskManager);
-    // Register worker in the live registry
-    await wss.handleReadyHello("w1", fakeWs(), taskManager.repo);
-    expect(Worker.fromRegistry("w1")).toBeDefined(); // sanity: w1 is connected
-
-    // Now try to revive — should reject because w1 is connected
-    const ws2 = fakeWs();
-    await wss.handleReviveHello("w1", ws2, taskManager.repo);
-
-    const errorCalls = ws2.send.mock.calls.filter(([data]: [string]) => JSON.parse(data).type === "foreman_error");
-    expect(errorCalls).toHaveLength(1);
-    const err = JSON.parse(errorCalls[0][0]);
-    expect(err.fatal).toBe(true);
-    expect(err.message).toMatch(/currently connected/i);
-  });
-
-  it("fatal error when worker not found in DB", async () => {
-    const { wss } = makeDeps(taskManager);
-    const ws = fakeWs();
-    await wss.handleReviveHello("no-such-worker", ws, taskManager.repo);
-
-    const errorCalls = ws.send.mock.calls.filter(([data]: [string]) => JSON.parse(data).type === "foreman_error");
-    expect(errorCalls).toHaveLength(1);
-    const err = JSON.parse(errorCalls[0][0]);
-    expect(err.fatal).toBe(true);
-    expect(err.message).toMatch(/no worker found/i);
-  });
-
-  it("fatal error when repo does not match the worker's recorded repo", async () => {
-    // Seed a second repo and a worker linked to it
-    const otherRepo = await createTestRepo("other/repo");
-    await seedWorker({ worker_id: "w1", repo_id: otherRepo.id });
-
-    const { wss } = makeDeps(taskManager);
-    const ws = fakeWs();
-    // Try to revive as taskManager.repo (test/repo) but worker belongs to other/repo
-    await wss.handleReviveHello("w1", ws, taskManager.repo);
-
-    const errorCalls = ws.send.mock.calls.filter(([data]: [string]) => JSON.parse(data).type === "foreman_error");
-    expect(errorCalls).toHaveLength(1);
-    const err = JSON.parse(errorCalls[0][0]);
-    expect(err.fatal).toBe(true);
-    expect(err.message).toMatch(/repo/i);
-  });
-
-  it("disconnected worker with active task — sends assigned ack + task_assigned", async () => {
+describe("worker_hello with status='revive' (older workers)", () => {
+  it("rejects it with a fatal error and does not register the worker", async () => {
     await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
-    await seedTask({
-      task_id: "20",
-      issue_number: 20,
-      repo_id: taskManager.repo.id,
-      worker_id: "w1",
-      assigned_at: new Date().toISOString(),
-    });
-
-    const { wss, sendMsg } = makeDeps(taskManager);
-    const ws = fakeWs();
-    await wss.handleReviveHello("w1", ws, taskManager.repo);
-
-    const ack = helloAck(sendMsg);
-    expect(ack?.status).toBe("assigned");
-
-    // Also expect task_assigned to be sent (so the reviving worker knows its task)
-    const taskAssignedCalls = sendMsg.mock.calls.filter(
-      ([, msg]) => (msg as { type: string }).type === "task_assigned",
-    );
-    expect(taskAssignedCalls).toHaveLength(1);
-    expect((taskAssignedCalls[0][1] as { taskId: string }).taskId).toBe("20");
-
-    // Worker should be in the registry
-    expect(Worker.fromRegistry("w1")).toBeDefined();
-  });
-
-  it("disconnected worker with no task — sends ready ack", async () => {
-    await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
-
-    const { wss, sendMsg } = makeDeps(taskManager);
-    const ws = fakeWs();
-    await wss.handleReviveHello("w1", ws, taskManager.repo);
-
-    const ack = helloAck(sendMsg);
-    expect(ack?.status).toBe("ready");
-    expect(Worker.fromRegistry("w1")).toBeDefined();
-
-    const taskAssignedCalls = sendMsg.mock.calls.filter(
-      ([, msg]) => (msg as { type: string }).type === "task_assigned",
-    );
-    expect(taskAssignedCalls).toHaveLength(0);
-  });
-
-  it("disconnected worker with completed task — sends ready ack (no task reclaim)", async () => {
-    await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
-    await seedTask({
-      task_id: "30",
-      issue_number: 30,
-      repo_id: taskManager.repo.id,
-      worker_id: "w1",
-      assigned_at: new Date().toISOString(),
-      completed_at: new Date().toISOString(),
-    });
-
-    const { wss, sendMsg } = makeDeps(taskManager);
-    await wss.handleReviveHello("w1", fakeWs(), taskManager.repo);
-
-    const ack = helloAck(sendMsg);
-    expect(ack?.status).toBe("ready");
-  });
-
-  it("routes status='revive' through handleWorkerHello to handleReviveHello", async () => {
-    const { wss } = makeDeps(taskManager);
+    await seedTask({ task_id: "20", issue_number: 20, repo_id: taskManager.repo.id, worker_id: "w1", assigned_at: new Date().toISOString() });
     vi.spyOn(Repo, "findOrCreate").mockResolvedValue(taskManager.repo as unknown as Repo);
-    const spy = vi.spyOn(wss, "handleReviveHello" as any).mockResolvedValue(undefined);
+    const { wss, sendMsg } = makeDeps(taskManager);
+    const ws = fakeWs();
 
-    await wss.handleWorkerHello("w1", fakeWs(), {
+    await wss.handleWorkerHello("w1", ws, {
       type: "worker_hello",
       workerId: "w1",
       repo: "owner/repo",
-      status: "revive",
+      // Removed from the wire type, but published workers can still send it.
+      status: "revive" as unknown as "ready",
     });
 
-    expect(spy).toHaveBeenCalled();
+    const errors = ws.send.mock.calls
+      .map(([data]: [string]) => JSON.parse(data))
+      .filter((m: { type: string }) => m.type === "foreman_error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0].fatal).toBe(true);
+    expect(errors[0].message).toMatch(/revive is no longer supported/i);
+    expect(errors[0].message).toMatch(/worker:claim/);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect(helloAck(sendMsg)).toBeUndefined();
+    expect(sendMsg).not.toHaveBeenCalled();
   });
 });
 

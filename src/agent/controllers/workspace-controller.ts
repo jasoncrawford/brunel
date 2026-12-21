@@ -77,27 +77,6 @@ export class WorkspaceController {
   }
 
   /**
-   * Attach to an existing workspace directory for a dead worker (resume flow).
-   * Creates a new Workspace for the given agentId, calls attach() on it, and
-   * replaces the current workspace. Registers event listeners on the new workspace.
-   */
-  async attachExisting(agentId: string, githubToken?: string): Promise<void> {
-    const current = this._workspace;
-    if (!current) return;
-    const newWorkspace = new Workspace(
-      current.workspaceDir,
-      agentId,
-      current.repoUrl,
-      current.originalCwd,
-      current.confirm,
-      githubToken,
-    );
-    await newWorkspace.attach();
-    this._registerListeners(newWorkspace);
-    this._workspace = newWorkspace;
-  }
-
-  /**
    * Register workspace commands into the given registry (which should already
    * be scoped, e.g. registry.scoped("workspace")). Call this once at startup.
    */
@@ -274,18 +253,6 @@ export class WorkspaceController {
       throw err;
     }
     process.chdir(workspace.dir);
-  }
-
-  /**
-   * Detach from a resume-attached workspace without destroying it. Releases the
-   * lock file, clears isCreated, and returns to the original cwd. Called when
-   * the foreman rejects a resume attempt after attach() has already run.
-   */
-  onDetach(): void {
-    const { workspace } = this;
-    if (!workspace?.isCreated) return;
-    workspace.detach();
-    process.chdir(workspace.originalCwd);
   }
 
   /**
