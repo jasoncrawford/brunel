@@ -310,6 +310,99 @@ describe("completeCurrentTask", () => {
   });
 });
 
+// ── Reconnect after task_complete ─────────────────────────────────────────────
+
+describe("reconnect after task_complete", () => {
+  function sentHello(ws: FakeWs): Record<string, unknown> | undefined {
+    for (const call of ws.send.mock.calls) {
+      const msg = JSON.parse(call[0] as string);
+      if (msg.type === "worker_hello") return msg;
+    }
+    return undefined;
+  }
+
+  /** Close the socket and let the reconnect timer fire, returning the new socket (opened). */
+  function dropAndReconnect(): FakeWs {
+    const newWs = new FakeWs();
+    wsFactory.mockReturnValueOnce(newWs);
+    fakeWs.readyState = 3;
+    fakeWs.emit("close", 1006, Buffer.from(""));
+    vi.advanceTimersByTime(2001);
+    newWs.emit("open");
+    return newWs;
+  }
+
+  let resolvePick: ((index: number) => void) | undefined;
+
+  beforeEach(async () => {
+    resolvePick = undefined;
+    await session.stop();
+    fakeWs = new FakeWs();
+    wsFactory.mockReturnValue(fakeWs);
+    // A picker that stays on screen until the test resolves it.
+    session = new WorkerController(sb, display, makeMockPicker(() => new Promise<number>((r) => { resolvePick = r; })), undefined, "owner/repo", { wsFactory });
+    await session.start();
+    sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue: makeIssue() });
+    session.takeNextPrompt();
+  });
+
+  it("reconnects as 'reserved' while the post-task picker is showing", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const completion = session.completeCurrentTask();
+      await vi.waitFor(() => expect(resolvePick).toBeDefined());
+
+      const newWs = dropAndReconnect();
+      expect(sentHello(newWs)?.status).toBe("reserved");
+
+      resolvePick!(0);
+      await completion;
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reconnects as 'reserved' when task_complete was buffered while the socket was down", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const newWs = new FakeWs();
+      wsFactory.mockReturnValueOnce(newWs);
+      fakeWs.readyState = 3;
+      fakeWs.emit("close", 1006, Buffer.from(""));
+
+      const completion = session.completeCurrentTask();
+      await vi.waitFor(() => expect(resolvePick).toBeDefined());
+
+      vi.advanceTimersByTime(2001);
+      newWs.emit("open");
+      expect(sentHello(newWs)?.status).toBe("reserved");
+
+      resolvePick!(0);
+      await completion;
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reconnects as 'ready' after the user chooses to wait for the next task", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    try {
+      const completion = session.completeCurrentTask();
+      await vi.waitFor(() => expect(resolvePick).toBeDefined());
+      resolvePick!(0);
+      await completion;
+
+      const newWs = dropAndReconnect();
+      expect(sentHello(newWs)?.status).toBe("ready");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
 // ── State isolation ───────────────────────────────────────────────────────────
 
 describe("state after task_complete", () => {

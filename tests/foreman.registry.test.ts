@@ -86,19 +86,23 @@ describe("Worker", () => {
     expect(w.toWire()).toMatchObject({ workerId: "w1", status: "assigned", currentTaskId: "42", repo: "owner/repo" });
   });
 
-  describe("markDisconnected", () => {
+  describe("markGone", () => {
     it("sets status to disconnected and records disconnectedAt", () => {
-      const w = Worker.register("w1", fakeWs(), fakeRepo());
+      const wWs = fakeWs();
+      const w = Worker.register("w1", wWs, fakeRepo());
       w.assign(fakeTask("42"));
-      w.markDisconnected();
+      wWs.readyState = 3; // CLOSED
+      w.markGone();
       expect(w.status).toBe("disconnected");
       expect(w.currentTaskId).toBe("42");
       expect(w.disconnectedAt).toBeInstanceOf(Date);
     });
 
-    it("getIdle does not return a disconnected worker", () => {
-      const w = Worker.register("w1", fakeWs(), fakeRepo());
-      w.markDisconnected();
+    it("removes a worker without a task, so getIdle does not return it", () => {
+      const wWs = fakeWs();
+      const w = Worker.register("w1", wWs, fakeRepo());
+      wWs.readyState = 3; // CLOSED
+      w.markGone();
       expect(Worker.getIdle()).toHaveLength(0);
     });
 
@@ -106,7 +110,6 @@ describe("Worker", () => {
       const ws = fakeWs();
       ws.readyState = 3; // CLOSED
       const w = Worker.register("w1", ws, fakeRepo());
-      w.markDisconnected();
       w.send({ type: "task_assigned", taskId: "1", issue: { number: 1, title: "T", body: "", labels: [], repoUrl: "https://github.com/o/r" } });
       expect(ws.send).not.toHaveBeenCalled();
     });
@@ -120,9 +123,11 @@ describe("Worker", () => {
     });
 
     it("all includes disconnected workers", () => {
-      const w = Worker.register("w1", fakeWs(), fakeRepo());
+      const wWs = fakeWs();
+      const w = Worker.register("w1", wWs, fakeRepo());
       w.assign(fakeTask("42"));
-      w.markDisconnected();
+      wWs.readyState = 3; // CLOSED
+      w.markGone();
       const snapshots = Worker.all().map(x => x.toWire());
       expect(snapshots).toHaveLength(1);
       expect(snapshots[0].status).toBe("disconnected");
@@ -174,11 +179,13 @@ describe("Worker changed events", () => {
     Worker.events.off("changed", changed);
   });
 
-  it("markDisconnected emits changed", () => {
-    const w = Worker.register("w1", fakeWs(), fakeRepo());
+  it("markGone emits changed", () => {
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, fakeRepo());
     const changed = vi.fn();
     Worker.events.on("changed", changed);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     expect(changed).toHaveBeenCalledOnce();
     Worker.events.off("changed", changed);
   });

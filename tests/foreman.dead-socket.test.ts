@@ -6,7 +6,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { WorkerController } from "../src/foreman/controllers/worker-controller.js";
+import http from "http";
 import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js";
+import { ForemanWss } from "../src/foreman/servers/wss.js";
+import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
 import { Worker } from "../src/foreman/models/worker.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { resetDb, seedTask, createTestTaskManager, findTask } from "./helpers/task.js";
@@ -29,7 +32,7 @@ function makeController() {
     config: { taskLabel: "brunel:ready", workerSecret: undefined, pingIntervalMs: 1e9 },
     messenger,
   });
-  return { controller };
+  return { controller, messenger };
 }
 
 function sentTypes(ws: { send: ReturnType<typeof vi.fn> }): string[] {
@@ -49,21 +52,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Worker.isLive", () => {
+describe("Worker.isConnected", () => {
   it("is true for a registered worker on an open socket", () => {
     const worker = Worker.register("w1", fakeWs(), taskManager.repo);
-    expect(worker.isLive).toBe(true);
+    expect(worker.isConnected).toBe(true);
   });
 
   it("is false when the worker's socket isn't open", () => {
     const worker = Worker.register("w1", deadWs(), taskManager.repo);
-    expect(worker.isLive).toBe(false);
-  });
-
-  it("is false once the worker is marked disconnected", () => {
-    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
-    worker.markDisconnected();
-    expect(worker.isLive).toBe(false);
+    expect(worker.isConnected).toBe(false);
   });
 });
 
@@ -121,5 +118,157 @@ describe("task_assigned that can't be sent", () => {
 
     expect((await findTask("10"))?.workerId).toBeNull();
     expect(Worker.fromRegistry("dead")).toBeUndefined();
+  });
+});
+
+function disconnectLogs(spy: { mock: { calls: unknown[][] } }, workerId: string) {
+  return spy.mock.calls
+    .map(([entry]) => entry as { msgType: string; workerId: string | null })
+    .filter((e) => e.msgType === "worker_disconnected" && e.workerId === workerId);
+}
+
+async function holdTask(worker: Worker, taskId: string) {
+  const repo = taskManager.repo;
+  await seedTask({ task_id: taskId, issue_number: Number(taskId), repo_id: repo.id, repo: repo.fullName, worker_id: worker.workerId, assigned_at: new Date().toISOString() });
+  worker.assign((await findTask(taskId))!);
+}
+
+describe("Worker status", () => {
+  it("reads as disconnected as soon as the socket isn't open, before any close handler runs", () => {
+    const ws = fakeWs();
+    const worker = Worker.register("w1", ws, taskManager.repo);
+    expect(worker.status).toBe("ready");
+    ws.readyState = CLOSED;
+    expect(worker.status).toBe("disconnected");
+    expect(worker.isConnected).toBe(false);
+  });
+});
+
+describe("workerGone", () => {
+  it("removes a worker that holds no task", () => {
+    const { controller } = makeController();
+    const worker = Worker.register("w1", deadWs(), taskManager.repo);
+    controller.workerGone(worker);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+  });
+
+  it("keeps a worker that holds a task, as disconnected", async () => {
+    const { controller } = makeController();
+    const worker = Worker.register("w1", deadWs(), taskManager.repo);
+    await holdTask(worker, "10");
+    controller.workerGone(worker);
+    expect(Worker.fromRegistry("w1")).toBe(worker);
+    expect(worker.status).toBe("disconnected");
+    expect(worker.disconnectedAt).toBeInstanceOf(Date);
+  });
+
+  it("is safe to call twice for the same worker", async () => {
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
+    const { controller } = makeController();
+    const idle = Worker.register("idle", deadWs(), taskManager.repo);
+    const busy = Worker.register("busy", deadWs(), taskManager.repo);
+    await holdTask(busy, "10");
+    const changed = vi.fn();
+    Worker.events.on("changed", changed);
+    try {
+      controller.workerGone(idle);
+      controller.workerGone(busy);
+      changed.mockClear();
+      controller.workerGone(idle);
+      controller.workerGone(busy);
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      Worker.events.off("changed", changed);
+    }
+    expect(disconnectLogs(logSpy, "idle")).toHaveLength(1);
+    expect(disconnectLogs(logSpy, "busy")).toHaveLength(1);
+    expect(Worker.fromRegistry("idle")).toBeUndefined();
+    expect(Worker.fromRegistry("busy")).toBe(busy);
+  });
+
+  it("does nothing for a worker whose socket is open", () => {
+    const { controller } = makeController();
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo);
+    controller.workerGone(worker);
+    expect(Worker.fromRegistry("w1")).toBe(worker);
+    expect(worker.status).toBe("ready");
+  });
+});
+
+describe("a failed send of a message other than task_assigned", () => {
+  it("removes an idle worker", () => {
+    const { messenger } = makeController();
+    const worker = Worker.register("w1", deadWs(), taskManager.repo);
+    expect(messenger.send(worker, { type: "repo_activated", workerId: "w1" })).toBe(false);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+  });
+
+  it("keeps a task-holding worker as disconnected and logs worker_disconnected", async () => {
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
+    const { messenger } = makeController();
+    const worker = Worker.register("w1", deadWs(), taskManager.repo);
+    await holdTask(worker, "10");
+    expect(messenger.send(worker, { type: "github_token", error: "x" })).toBe(false);
+    expect(Worker.fromRegistry("w1")).toBe(worker);
+    expect(worker.status).toBe("disconnected");
+    expect(worker.disconnectedAt).toBeInstanceOf(Date);
+    expect(disconnectLogs(logSpy, "w1")).toHaveLength(1);
+    // The task stays with the worker: it may reconnect and resume it.
+    expect((await findTask("10"))?.workerId).toBe("w1");
+  });
+
+  it("runs the routine when the socket reports a send error asynchronously", () => {
+    const { messenger } = makeController();
+    const ws = fakeWs();
+    ws.send = vi.fn((_data: string, cb?: (err?: Error) => void) => {
+      ws.readyState = CLOSED;
+      cb?.(new Error("write EPIPE"));
+    });
+    Worker.register("w1", ws, taskManager.repo);
+    messenger.send(Worker.fromRegistry("w1")!, { type: "repo_activated", workerId: "w1" });
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+  });
+});
+
+describe("ping-tick sweep", () => {
+  const PING_MS = 1000;
+  let foremanWss: ForemanWss;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    foremanWss = new ForemanWss({
+      server: http.createServer(),
+      config: { taskLabel: "brunel:ready", workerSecret: undefined, pingIntervalMs: PING_MS },
+    });
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => foremanWss.wss.close(() => resolve()));
+    vi.useRealTimers();
+  });
+
+  it("removes idle and reserved workers whose socket closed without a close event", () => {
+    Worker.register("idle", deadWs(), taskManager.repo);
+    Worker.register("reserved", deadWs(), taskManager.repo).markReserved();
+    const live = Worker.register("live", fakeWs(), taskManager.repo);
+
+    vi.advanceTimersByTime(PING_MS);
+
+    expect(Worker.fromRegistry("idle")).toBeUndefined();
+    expect(Worker.fromRegistry("reserved")).toBeUndefined();
+    expect(Worker.fromRegistry("live")).toBe(live);
+  });
+
+  it("keeps a task-holding worker as disconnected and logs it once across ticks", async () => {
+    const logSpy = vi.spyOn(ForemanMessage, "log").mockResolvedValue(undefined);
+    const worker = Worker.register("busy", deadWs(), taskManager.repo);
+    await holdTask(worker, "10");
+
+    vi.advanceTimersByTime(PING_MS);
+    vi.advanceTimersByTime(PING_MS);
+
+    expect(Worker.fromRegistry("busy")).toBe(worker);
+    expect(worker.disconnectedAt).toBeInstanceOf(Date);
+    expect(disconnectLogs(logSpy, "busy")).toHaveLength(1);
   });
 });

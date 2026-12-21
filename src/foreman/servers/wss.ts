@@ -9,7 +9,6 @@ import { WorkerMessenger } from "../controllers/worker-messenger.js";
 import { WorkerController } from "../controllers/worker-controller.js";
 import { WebhookController } from "../controllers/webhook-controller.js";
 import { fmtError, log } from "../../utils.js";
-import { shortWorkerId } from "../../../shared/utils.js";
 import type { BrunelConfig } from "../../config.js";
 
 type AdminWssLike = Pick<AdminWss, "broadcastLogEvent">;
@@ -57,6 +56,11 @@ export class ForemanWss {
         }
         isAlive.set(client, false);
         if (client.readyState === WebSocket.OPEN) client.ping();
+      }
+      // Catch registered workers whose socket closed without the close event
+      // being handled (see #1352).
+      for (const worker of Worker.all()) {
+        if (!worker.isConnected) this.workerController.workerGone(worker, { reason: "socket not open" });
       }
     }, config.pingIntervalMs);
     wss.on("close", () => clearInterval(pingTimer));
@@ -115,37 +119,14 @@ export class ForemanWss {
         }));
       });
 
+      // The close event makes cleanup prompt; correctness doesn't depend on it
+      // (failed sends and the ping sweep run the same routine).
       ws.on("close", (code, reason) => enqueue(async () => {
-        if (workerId) {
-          const currentWorker = Worker.fromRegistry(workerId);
-          if (currentWorker && !currentWorker.isCurrentSocket(ws)) return;
-
-          const reasonStr = reason?.length ? `: ${reason}` : "";
-          log(`[worker ${shortWorkerId(workerId)}] disconnected (code ${code}${reasonStr})`);
-          const taskId = currentWorker?.currentTaskId ?? null;
-          const disconnPayload = { code, reason: reason?.toString() ?? null };
-          void ForemanMessage.log({
-            direction: "received",
-            workerId,
-            taskId,
-            repoId: currentWorker?.repo.id ?? null,
-            msgType: "worker_disconnected",
-            payload: disconnPayload,
-          });
-          messenger.broadcastLogEvent({
-            kind: "message",
-            timestamp: new Date().toISOString(),
-            taskId,
-            workerId,
-            repo: currentWorker?.repo.fullName,
-            summary: ForemanMessage.buildSummary("received", "worker_disconnected", taskId, disconnPayload),
-          });
-          if (taskId) {
-            currentWorker?.markDisconnected();
-          } else {
-            currentWorker?.remove();
-          }
-        }
+        if (!workerId) return;
+        const worker = Worker.fromRegistry(workerId);
+        // Ignore a close from a socket the worker has already replaced.
+        if (!worker || !worker.isCurrentSocket(ws)) return;
+        this.workerController.workerGone(worker, { code, reason: reason?.length ? reason.toString() : undefined });
       }));
     });
 

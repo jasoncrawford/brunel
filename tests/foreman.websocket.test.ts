@@ -535,7 +535,7 @@ describe("hello_ack handshake", () => {
     await makeTask(taskManager, 1);
     const t = await findTask("1");
     const fakeWs2 = { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
-    { const w = Worker.register("w1", fakeWs2, fakeRepo()); await t!.assign(w); w.assign(t!); w.markDisconnected(); }
+    { const w = Worker.register("w1", fakeWs2, fakeRepo()); await t!.assign(w); w.assign(t!); fakeWs2.readyState = 3; w.markGone(); }
     vi.spyOn(WebhookEvent, "queryMissedFor").mockResolvedValue([
       WebhookEvent.fromIncoming("evt-1", "issue_comment", {}),
     ]);
@@ -786,7 +786,7 @@ describe("worker disconnect DB logging", () => {
       ws.once("close", resolve);
       ws.close();
     });
-    await waitUntil(() => !Worker.fromRegistry("w-disc-1") || Worker.fromRegistry("w-disc-1")?.status === "disconnected");
+    await waitUntil(() => logSpy.mock.calls.some((c) => c[0].msgType === "worker_disconnected"));
 
     const calls = logSpy.mock.calls;
     const disconnectCall = calls.find((c) => c[0].msgType === "worker_disconnected");
@@ -826,7 +826,7 @@ describe("worker disconnect DB logging", () => {
       ws.once("close", resolve);
       ws.close();
     });
-    await waitUntil(() => Worker.fromRegistry("w-disc-2")?.status === "disconnected");
+    await waitUntil(() => logSpy.mock.calls.some((c) => c[0].msgType === "worker_disconnected"));
 
     const calls = logSpy.mock.calls;
     const disconnectCall = calls.find((c) => c[0].msgType === "worker_disconnected");
@@ -844,7 +844,8 @@ describe("disconnected worker state", () => {
     await helloAndAwaitAssignment(ws);
 
     await closeClient(ws);
-    await waitUntil(() => Worker.fromRegistry("w1")?.status === "disconnected");
+    // Wait for the close handler, not just the status (which reads "disconnected" as soon as the socket closes).
+    await waitUntil(() => !!Worker.fromRegistry("w1")?.disconnectedAt);
 
     const entry = Worker.fromRegistry("w1");
     expect(entry).toBeDefined();
@@ -1346,21 +1347,34 @@ describe("graceful shutdown", () => {
   }, 2000);
 
   it("keeps connections alive when pongs are received", async () => {
-    // Use a short ping interval; the ws library auto-pong keeps the connection alive.
+    // The ws library auto-pongs each ping, which should keep the connection alive.
+    // The interval must be longer than any plausible event-loop stall under a
+    // loaded test run: the server terminates a socket if no pong has arrived
+    // since its previous ping, so a too-short interval terminates healthy sockets.
     const srv = http.createServer();
     const localForemanWss = new ForemanWss({
       server: srv,
-      config: { ...defaultCfg, pingIntervalMs: 30 },
+      config: { ...defaultCfg, pingIntervalMs: 150 },
     });
     const testPort = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
 
     const liveWs = new WebSocket(`ws://localhost:${testPort}/worker`);
     await new Promise<void>((resolve, reject) => { liveWs.once("open", resolve); liveWs.once("error", reject); });
 
-    // Let several ping intervals pass while the ws library auto-pongs.
-    await new Promise<void>((r) => setTimeout(r, 150));
+    // Wait for three pings. The server checks for a pong before every ping after
+    // the first, and terminates instead of pinging if none arrived, so the third
+    // ping proves two liveness checks passed. Fail fast if the socket closes.
+    await new Promise<void>((resolve, reject) => {
+      let pings = 0;
+      const onClose = () => reject(new Error(`connection closed after ${pings} ping(s)`));
+      liveWs.once("close", onClose);
+      liveWs.on("ping", () => {
+        if (++pings < 3) return;
+        liveWs.off("close", onClose);
+        resolve();
+      });
+    });
 
-    // Connection should still be open.
     expect(liveWs.readyState).toBe(WebSocket.OPEN);
 
     liveWs.close();

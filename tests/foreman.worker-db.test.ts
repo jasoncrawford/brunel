@@ -65,10 +65,12 @@ describe("Worker DB persistence", () => {
     expect(data?.current_task_id).toBeNull();
   });
 
-  it("markDisconnected sets status disconnected and disconnected_at", async () => {
+  it("markGone sets status disconnected and disconnected_at", async () => {
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
-    w.markDisconnected();
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     await new Promise((r) => setTimeout(r, 20));
     const { data } = await (db.from as any)("workers")
       .select("*").eq("worker_id", "w1").maybeSingle();
@@ -151,10 +153,12 @@ describe("Worker DB persistence", () => {
   it("allForDashboard includes disconnected workers with assigned tasks from DB", async () => {
     await seedTask({ task_id: "db-w1-active", issue_number: 1001, repo_id: 1, worker_id: "w1" });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     const task = { taskId: "db-w1-active" } as any;
     w.assign(task);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset(); // clear in-memory (simulate reconnect context)
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
@@ -166,9 +170,11 @@ describe("Worker DB persistence", () => {
     // Same taskId exists in another repo, assigned to w1 — but w1's own repo has no such task.
     await seedTask({ task_id: "38", issue_number: 38, repo_id: 2, worker_id: "w1" });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     w.assign({ taskId: "38" } as any);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset();
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
@@ -188,9 +194,11 @@ describe("Worker DB persistence", () => {
   it("allForDashboard excludes disconnected workers whose task is complete", async () => {
     await seedTask({ task_id: "db-w1-done", issue_number: 1002, worker_id: "w1", completed_at: new Date().toISOString() });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     w.assign({ taskId: "db-w1-done" } as any);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset();
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
@@ -200,9 +208,11 @@ describe("Worker DB persistence", () => {
   it("allForDashboard excludes disconnected workers whose task is closed", async () => {
     await seedTask({ task_id: "db-w1-closed", issue_number: 1003, worker_id: "w1", issue_closed_at: new Date().toISOString() });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     w.assign({ taskId: "db-w1-closed" } as any);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset();
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
@@ -212,9 +222,11 @@ describe("Worker DB persistence", () => {
   it("allForDashboard excludes disconnected workers whose task is merged", async () => {
     await seedTask({ task_id: "db-w1-merged", issue_number: 1004, worker_id: "w1", pr_merged_at: new Date().toISOString() });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     w.assign({ taskId: "db-w1-merged" } as any);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset();
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
@@ -224,9 +236,11 @@ describe("Worker DB persistence", () => {
   it("allForDashboard excludes disconnected workers no longer the current worker for their task", async () => {
     await seedTask({ task_id: "db-w1-reassigned", issue_number: 1005, worker_id: "w2" });
     const repo = fakeRepo("owner/repo", 1, "new");
-    const w = Worker.register("w1", fakeWs(), repo);
+    const wWs = fakeWs();
+    const w = Worker.register("w1", wWs, repo);
     w.assign({ taskId: "db-w1-reassigned" } as any);
-    w.markDisconnected();
+    wWs.readyState = 3; // CLOSED
+    w.markGone();
     Worker._reset();
     await new Promise((r) => setTimeout(r, 20));
     const result = await Worker.allForDashboard();
