@@ -18,6 +18,7 @@ import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 import { waitUntil } from "./helpers.js";
+import { connectWorker, nextMsg, collectMessages, roundTrip, spyOnNextDepsLoadedAssignPass, send } from "./helpers/ws.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -36,20 +37,6 @@ async function registerReady(
   tm.markBlockersLoaded(issueNumber);
 }
 
-function connectWorker(port: number): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
-    ws.once("error", reject);
-  });
-}
-
-function nextMsg(ws: WebSocket): Promise<Wire.ForemanMessage> {
-  return new Promise((resolve) => {
-    ws.once("message", (data) => resolve(JSON.parse(data.toString())));
-  });
-}
-
 /** Collects messages until predicate returns true; resolves with the matching message. */
 function nextMsgWhere(ws: WebSocket, predicate: (msg: Wire.ForemanMessage) => boolean): Promise<Wire.ForemanMessage> {
   return new Promise((resolve) => {
@@ -61,18 +48,6 @@ function nextMsgWhere(ws: WebSocket, predicate: (msg: Wire.ForemanMessage) => bo
       }
     };
     ws.on("message", handler);
-  });
-}
-
-function send(ws: WebSocket, msg: object) {
-  ws.send(JSON.stringify(msg));
-}
-
-function closeClient(ws: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
-    if (ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-    ws.once("close", resolve);
-    ws.close();
   });
 }
 
@@ -317,13 +292,10 @@ describe("webhook-triggered task routing", () => {
     await ackP; // consume hello_ack (worker is now registered)
 
     // No message should arrive after an unrelated label event
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "some-other-label"));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-
-    expect(raceResult).toBe("timeout");
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "some-other-label"));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
     expect(await Task.getByRepoIssue(taskManager.repo.id,42)).toBeNull();
   });
 
@@ -391,13 +363,10 @@ describe("webhook-triggered task routing", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await ackP; // consume hello_ack
 
-    foremanWss.webhookController.handleEvent("evt-1", "issues", openedPayload(99, ["bug", "enhancement"]));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-
-    expect(raceResult).toBe("timeout");
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", openedPayload(99, ["bug", "enhancement"]));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
     expect(await Task.getByRepoIssue(taskManager.repo.id,99)).toBeNull();
   });
 
@@ -409,14 +378,14 @@ describe("webhook-triggered task routing", () => {
     await nextMsgWhere(ws, (m) => m.type === "task_assigned"); // task_assigned for issue 1
 
     // New issue arrives via webhook
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(2, "brunel:ready"));
+    const received = collectMessages(ws);
+    const depsLoadedPass = spyOnNextDepsLoadedAssignPass(foremanWss.workerController);
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(2, "brunel:ready"));
+    await depsLoadedPass();
 
     // Worker should NOT receive a new task_assigned while still busy
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await roundTrip(ws);
+    expect(received).toEqual([]);
 
     // But issue 2 should be pending, ready for when the worker finishes
     expect((await Task.getByRepoIssue(taskManager.repo.id,2))?.status).toBe("pending");
@@ -487,15 +456,13 @@ describe("PR event forwarding to workers", () => {
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
     // PR with no linked issue — should be silently ignored
-    foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(99, "A new PR with no issue reference."));
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(99, "A new PR with no issue reference."));
 
     // check_run for that PR should not be forwarded
-    foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(99, "failure"));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(99, "failure"));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
   });
 
   it("pull_request/edited with closing keyword added registers PR and forwards event to worker", async () => {
@@ -577,12 +544,10 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await ackP; // consume hello_ack
 
-    foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(999, "failure"));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(999, "failure"));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
   });
 
   it("check_suite/completed for a registered PR is forwarded to the worker", async () => {
@@ -608,12 +573,10 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await ackP; // consume hello_ack
 
-    foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayload(999, "failure"));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayload(999, "failure"));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
   });
 
   it("check_suite with empty pull_requests is routed by head_branch", async () => {
@@ -654,12 +617,10 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await ackP; // consume hello_ack
 
-    foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayloadByBranch("unknown-branch", "failure"));
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayloadByBranch("unknown-branch", "failure"));
+    await roundTrip(ws);
+    expect(received).toEqual([]);
   });
 
   it("pull_request/closed without merging clears PR from task in TaskQueue", async () => {
@@ -743,17 +704,15 @@ describe("foreman event filtering", () => {
     await nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request");
 
     // synchronize event should be silently dropped
-    foremanWss.webhookController.handleEvent("evt-sync", "pull_request", {
+    const received = collectMessages(ws);
+    await foremanWss.webhookController.handleEvent("evt-sync", "pull_request", {
       action: "synchronize",
       pull_request: { number: 10, title: "PR 10", body: "Closes #42", head: { ref: "branch" } },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
 
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await roundTrip(ws);
+    expect(received).toEqual([]);
   });
 
   it('issues/unlabeled with task label removes a pending task from the queue', async () => {
