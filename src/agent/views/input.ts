@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import stringWidth from "string-width";
 import { c } from "./style.js";
 import type { Display } from "./display.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
@@ -90,7 +91,7 @@ export class Input extends EventEmitter {
       this._inPaste = false;
       this._done = false;
       // Visual length of prompt on the terminal line (excludes any leading \n)
-      this._promptVisualLen = promptStr.slice(promptStr.lastIndexOf("\n") + 1).length;
+      this._promptVisualLen = stringWidth(promptStr.slice(promptStr.lastIndexOf("\n") + 1));
       // Visual part of prompt string used when redrawing
       this._promptLine = promptStr.slice(promptStr.lastIndexOf("\n") + 1);
       // Number of blank rows written above the prompt (from leading \n chars in promptStr)
@@ -133,18 +134,48 @@ export class Input extends EventEmitter {
   // for both wrapping at terminal width and embedded \n characters (pasted
   // multiline content is displayed with a "... " continuation prefix).
   // Row 0 is the line that contains the visual start of the prompt.
+  //
+  // Lays the text out grapheme by grapheme, as the terminal does: wide
+  // characters (CJK, most emoji) take two columns, and one that doesn't fit
+  // in the last column starts the next row. A row that is exactly full leaves
+  // col === cols (the terminal's pending wrap).
 
   private _screenPosOf(pos: number, cols = this._columns()): { row: number; col: number } {
     // Pasted newlines are rendered as \r\n    (CR + LF + 4-space indent)
     const disp = this._buffer.slice(0, pos).replace(/\n/g, "\r\n    ");
     let row = 0;
     let col = this._promptVisualLen;
-    for (const ch of disp) {
-      if (ch === "\r")      { col = 0; }
-      else if (ch === "\n") { row++; col = 0; }
-      else                  { if (col >= cols) { row++; col = 0; } col++; }
+    for (const { segment } of Input.graphemes.segment(disp)) {
+      if (segment === "\r")                          { col = 0; }
+      else if (segment === "\n" || segment === "\r\n") { row++; col = 0; }
+      else {
+        const w = stringWidth(segment);
+        if (w === 0) continue;
+        if (col + w > cols) { row++; col = 0; }
+        col += w;
+      }
     }
     return { row, col };
+  }
+
+  private static readonly graphemes = new Intl.Segmenter();
+
+  /** Buffer index of the grapheme boundary before `pos` (0 if none). */
+  private _prevBoundary(pos: number): number {
+    let prev = 0;
+    for (const { index } of Input.graphemes.segment(this._buffer)) {
+      if (index >= pos) break;
+      prev = index;
+    }
+    return prev;
+  }
+
+  /** Buffer index of the grapheme boundary after `pos` (buffer length if none). */
+  private _nextBoundary(pos: number): number {
+    for (const { index, segment } of Input.graphemes.segment(this._buffer)) {
+      if (index + segment.length > pos) return index + segment.length;
+    }
+    return this._buffer.length;
   }
 
   private _columns(): number {
@@ -182,20 +213,32 @@ export class Input extends EventEmitter {
   private _renderSuggestions(suggestions: CommandSuggestion[], selIdx = -1): string[] {
     if (suggestions.length === 0) return [];
     const cols = this.display.getColumns() || 80;
-    const maxNameLen = Math.max(...suggestions.map(s => s.name.length));
+    const maxNameWidth = Math.max(...suggestions.map(s => stringWidth(s.name)));
     return suggestions.map((s, i) => {
       const isSelected = i === selIdx;
       const marker = isSelected ? "▶ /" : "  /";
-      const prefix = marker + s.name.padEnd(maxNameLen + 2);
-      const remaining = cols - prefix.length;
+      const prefix = marker + s.name + " ".repeat(maxNameWidth + 2 - stringWidth(s.name));
+      const remaining = cols - stringWidth(prefix);
       let desc = s.description;
       if (remaining > 3 && desc) {
-        if (desc.length > remaining) desc = desc.slice(0, remaining - 1) + "…";
+        if (stringWidth(desc) > remaining) desc = Input._truncate(desc, remaining - 1) + "…";
       } else {
         desc = "";
       }
       return isSelected ? prefix + desc : c.darkGray(prefix + desc);
     });
+  }
+
+  /** The longest prefix of `text` (whole graphemes) that fits in `width` columns. */
+  private static _truncate(text: string, width: number): string {
+    let out = "", used = 0;
+    for (const { segment } of Input.graphemes.segment(text)) {
+      const w = stringWidth(segment);
+      if (used + w > width) break;
+      out += segment;
+      used += w;
+    }
+    return out;
   }
 
   // ── Full redraw ─────────────────────────────────────────────────────────────
@@ -401,7 +444,7 @@ export class Input extends EventEmitter {
     const wasEmpty = this._buffer.length === 0;
     const prevRow = this._screenPosOf(this._cursor).row;
     this._buffer = this._buffer.slice(0, this._cursor) + ch + this._buffer.slice(this._cursor);
-    this._cursor++;
+    this._cursor += ch.length;
     this._selectedSuggestion = -1;
     this._fullRedraw(prevRow, this._computeMatches());
     if (wasEmpty) this.emit("firstKeystroke");
@@ -410,8 +453,9 @@ export class Input extends EventEmitter {
   private _deleteBack() {
     if (this._cursor === 0) return;
     const prevRow = this._screenPosOf(this._cursor).row;
-    this._buffer = this._buffer.slice(0, this._cursor - 1) + this._buffer.slice(this._cursor);
-    this._cursor--;
+    const start = this._prevBoundary(this._cursor);
+    this._buffer = this._buffer.slice(0, start) + this._buffer.slice(this._cursor);
+    this._cursor = start;
     this._selectedSuggestion = -1;
     this._fullRedraw(prevRow, this._computeMatches());
   }
@@ -419,7 +463,7 @@ export class Input extends EventEmitter {
   private _deleteForward() {
     if (this._cursor === this._buffer.length) return;
     const prevRow = this._screenPosOf(this._cursor).row;
-    this._buffer = this._buffer.slice(0, this._cursor) + this._buffer.slice(this._cursor + 1);
+    this._buffer = this._buffer.slice(0, this._cursor) + this._buffer.slice(this._nextBoundary(this._cursor));
     this._selectedSuggestion = -1;
     this._fullRedraw(prevRow, this._computeMatches());
   }
@@ -476,7 +520,9 @@ export class Input extends EventEmitter {
   private _bufPosAtRow(targetRow: number, targetCol: number): number {
     let bestPos = -1;
     let bestColDiff = Infinity;
-    for (let pos = 0; pos <= this._buffer.length; pos++) {
+    const positions = [...Input.graphemes.segment(this._buffer)].map(s => s.index);
+    positions.push(this._buffer.length);
+    for (const pos of positions) {
       const { row, col } = this._screenPosOf(pos);
       if (row === targetRow) {
         const diff = Math.abs(col - targetCol);
@@ -519,7 +565,7 @@ export class Input extends EventEmitter {
     process.stdout.write("\x1b[K\r\n\x1b[K");
     this._totalDrawnRows = 1;
     process.stdout.write(`\x1b[1A\r`);
-    if (this._promptLine.length > 0) process.stdout.write(`\x1b[${this._promptLine.length}C`);
+    if (this._promptVisualLen > 0) process.stdout.write(`\x1b[${this._promptVisualLen}C`);
     this._drawnCols = this._columns();
   }
 
@@ -580,8 +626,8 @@ export class Input extends EventEmitter {
       else if (ch === "\x13")                       { this._stashBuffer(); }                  // ^S
       else if (ch === "\x1c")                       { this._moveWordLeft(); }                 // option+←
       else if (ch === "\x1d")                       { this._moveWordRight(); }                // option+→
-      else if (ch === "\x1e")                       { this._moveTo(this._cursor - 1); }       // ←
-      else if (ch === "\x1f")                       { this._moveTo(this._cursor + 1); }       // →
+      else if (ch === "\x1e")                       { this._moveTo(this._prevBoundary(this._cursor)); } // ←
+      else if (ch === "\x1f")                       { this._moveTo(this._nextBoundary(this._cursor)); } // →
       else if (ch === "\x09") {                                                                // Tab
         const matches = this._computeMatches();
         if (this._selectedSuggestion >= 0 && this._selectedSuggestion < matches.length) {
