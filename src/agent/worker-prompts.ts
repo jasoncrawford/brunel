@@ -146,11 +146,11 @@ function section4Closed(): string {
   return `Please review the issue and the PR that was merged.\n\n${FOLLOWUP_CHECKLIST}`;
 }
 
-const SECTION_5_STANDING_INSTRUCTIONS = "Do not work on any other issues: leave task assignment to the foreman. Do not merge any PRs or set them to auto-merge: leave merging to the user after UAT.";
+const SECTION_5_STANDING_INSTRUCTIONS = "Do not work on any other issues: leave task assignment to the foreman. Never add the `brunel:ready` label (or any other label that queues an issue for an agent) to any issue, including issues you file: leave that decision to the user. Do not merge any PRs or set them to auto-merge: leave merging to the user after UAT.";
 
 const FOLLOWUP_CHECKLIST = `Before we end this session, consider:
 
-* Are there any followup issues we should file?
+* Are there any followup issues we should file? (Use your filing-issues skill.)
 * Are there any updates to skills that we should make, or new skills to record?
 * Are there any updates to be made to project documentation?
 * Should we bump any version numbers, and at what level?

@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { buildInitialPrompt, buildEventPrompt } from "../src/agent/worker-prompts.js";
 import * as Wire from "../shared/wire.js";
+import fs from "node:fs";
+import path from "node:path";
+
+const NO_READY = /never add the `brunel:ready` label/i;
 
 describe("buildInitialPrompt", () => {
   it("includes issue number, title, body, labels, and repoUrl", () => {
@@ -664,3 +668,41 @@ describe("buildEventPrompt — pipeline behavior", () => {
   });
 });
 
+
+describe("prohibition on marking issues ready", () => {
+  const issue: Wire.TaskIssue = {
+    number: 7,
+    title: "T",
+    body: "B",
+    labels: [],
+    repoUrl: "https://github.com/x/y",
+    status: "assigned",
+  };
+
+  it.each(["assigned", "pushed", "merged", "closed"] as const)(
+    "initial prompt (%s) forbids adding the ready label",
+    (status) => {
+      expect(buildInitialPrompt({ ...issue, status }, true)).toMatch(NO_READY);
+    },
+  );
+
+  it("PR-closed followup checklist points to the filing-issues skill", () => {
+    const p = buildEventPrompt([{
+      id: "e1",
+      name: "pull_request",
+      payload: { action: "closed", pull_request: { number: 10, merged: true } },
+    }]);
+    expect(p).toContain("filing-issues skill");
+  });
+});
+
+describe("bundled filing-issues skill", () => {
+  it("forbids adding the ready label", () => {
+    const skill = fs.readFileSync(
+      path.join(__dirname, "../.claude-plugin/skills/filing-issues/SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toMatch(/^---\nname: filing-issues\ndescription: .+\n---/);
+    expect(skill).toMatch(NO_READY);
+  });
+});
