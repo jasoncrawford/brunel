@@ -771,8 +771,11 @@ describe("runQuery - interrupt", () => {
     let resolveClose!: () => void;
     const closePromise = new Promise<void>((resolve) => { resolveClose = resolve; });
 
+    let started!: () => void;
+    const startedP = new Promise<void>((resolve) => { started = resolve; });
     (query as any).mockImplementation((_opts: any) => {
       const gen = (async function* () {
+        started();
         await closePromise;
       })();
       (gen as any).close = () => { closeCalls++; resolveClose(); };
@@ -784,7 +787,7 @@ describe("runQuery - interrupt", () => {
     try {
       const ac = new AbortController();
       const queryPromise = testController.runQuery("test", undefined, ac);
-      await new Promise((r) => setTimeout(r, 5));
+      await startedP; // the query is running
       expect(process.stdin.listenerCount("data")).toBe(before); // doesn't read keys itself
       ac.abort();
       await queryPromise;
@@ -800,8 +803,11 @@ describe("runQuery - interrupt", () => {
     let resolveQuery!: () => void;
     const done = new Promise<void>((resolve) => { resolveQuery = resolve; });
     let closed = false;
+    let started!: () => void;
+    const startedP = new Promise<void>((resolve) => { started = resolve; });
     (query as any).mockImplementation((_opts: any) => {
       const gen = (async function* () {
+        started();
         await done;
         yield { type: "result", duration_ms: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } };
       })();
@@ -813,7 +819,7 @@ describe("runQuery - interrupt", () => {
     try {
       const ac = new AbortController();
       const queryPromise = testController.runQuery("test", undefined, ac);
-      await new Promise((r) => setTimeout(r, 5));
+      await startedP; // the query is running
       process.stdin.emit("data", "\x03");
       expect(ac.signal.aborted).toBe(false);
       resolveQuery();

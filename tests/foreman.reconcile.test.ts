@@ -175,6 +175,7 @@ describe("startDepsLoad() error handling", () => {
 
   it("task remains pending with blockersLoaded: false when dep fetch fails", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network error")));
+    const depsLoad = vi.spyOn(taskManager, "fetchAndLoadDeps");
 
     await foremanWss.webhookController.handleEvent("evt-1", "issues", {
       action: "labeled",
@@ -190,7 +191,9 @@ describe("startDepsLoad() error handling", () => {
 
     expect(taskManager.isBlockersLoaded(42)).toBe(false);
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    // deps_loaded isn't emitted on failure, so wait for the load itself to fail.
+    await vi.waitFor(() => expect(depsLoad).toHaveBeenCalledWith(42, "body"));
+    await expect(depsLoad.mock.results[0].value).rejects.toThrow();
 
     expect(taskManager.isBlockersLoaded(42)).toBe(false);
     expect((await findTask("42"))?.status).toBe("pending");

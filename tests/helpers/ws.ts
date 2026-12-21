@@ -3,10 +3,10 @@
  * worker, reading its messages, and waiting deterministically for the foreman
  * to finish work (rather than racing a timeout).
  */
-import { expect, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { WorkerController } from "../../src/foreman/controllers/worker-controller.js";
 import * as Wire from "../../shared/wire.js";
+import { spyOnNextCall } from "./spy.js";
 
 export function connectWorker(port: number): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
@@ -77,15 +77,6 @@ export function spyOnNextAssignPass(controller: WorkerController): () => Promise
 export function spyOnNextDepsLoadedAssignPass(controller: WorkerController): () => Promise<void> {
   // assignWorkForRepo is private; spying on it is the only hook into this pass.
   return spyOnNextCall(controller, "assignWorkForRepo");
-}
-
-function spyOnNextCall(target: object, method: string): () => Promise<void> {
-  const spy = vi.spyOn(target as Record<string, () => Promise<void>>, method);
-  const callsBefore = spy.mock.calls.length;
-  return async () => {
-    await vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(callsBefore));
-    await spy.mock.results[callsBefore].value;
-  };
 }
 
 export function send(ws: WebSocket, msg: object) {

@@ -192,7 +192,7 @@ describe("foreman WebSocket protocol", () => {
 
   it("task_complete completes task and assigns next task", async () => {
     await makeTask(taskManager, 1001);
-    await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 10)); // allow-sleep: spacing created_at timestamps so 1002 is newer
     await makeTask(taskManager, 1002);
     const ws = await connect();
     const q = makeQueue(ws);
@@ -1089,7 +1089,7 @@ describe("worker_goodbye with task_complete: true", () => {
 
   it("does not assign a new task to the completing worker (never enters idle pool)", async () => {
     await makeTask(taskManager, 1001);
-    await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 10)); // allow-sleep: spacing created_at timestamps so 1002 is newer
     await makeTask(taskManager, 1002);
 
     const ws = await connect();
