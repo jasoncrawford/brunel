@@ -367,8 +367,9 @@ describe("foreman WebSocket protocol", () => {
 
   it("invalid JSON from worker does not crash the server", async () => {
     const ws = await connect();
+    // Messages on a connection are handled in order, so the hello below is only
+    // processed after the bad JSON has been.
     ws.send("not valid json {{{");
-    await new Promise((r) => setTimeout(r, 20));
     const received = collectMessages(ws);
     const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
@@ -583,8 +584,10 @@ describe("hello_ack handshake", () => {
     send(wsB, { type: "worker_hello", repo: "owner/repo", workerId: "worker-b", status: "ready" });
     await nextMsg(wsB); // hello_ack (no task to assign)
 
+    // The assign pass runs after the foreman has handled the task_complete.
+    const assignPass = spyOnNextAssignPass();
     send(wsB, { type: "task_complete", workerId: "worker-b", taskId: "1" });
-    await new Promise((r) => setTimeout(r, 20));
+    await assignPass();
 
     expect((await findTask("1"))?.status).toBe("assigned");
     expect((await findTask("1"))?.workerId).toBe("worker-a");
@@ -704,9 +707,14 @@ describe("worker secret enforcement", () => {
     const { server, secretWss, port } = await makeSecretServer("correct-secret");
     try {
       const ws = await connectWorker(port);
-      send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready", workerSecret: "correct-secret" });
-      await new Promise((r) => setTimeout(r, 20));
-      ws.close();
+      try {
+        send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready", workerSecret: "correct-secret" });
+        const msg = await nextMsg(ws);
+        expect(msg).toMatchObject({ type: "hello_ack", status: "ready" });
+        expect(Worker.fromRegistry("w1")?.status).toBe("ready");
+      } finally {
+        await closeClient(ws);
+      }
     } finally {
       await new Promise<void>((r) => secretWss.close(() => server.close(r)));
     }
@@ -1058,13 +1066,16 @@ describe("worker disconnects during hello handshake", () => {
     const q = makeQueue(ws);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     send(ws, { type: "worker_goodbye", workerId: "w1" });
-    await new Promise((r) => setTimeout(r, 20));
+    // The foreman receives the ping after both messages, so once the pong is
+    // back, both are queued behind the delayed repo lookup.
+    await roundTrip(ws);
+    const assignWork = vi.spyOn(foremanWss.workerController, "assignWork");
     release();
 
     expect((await q.next()).type).toBe("hello_ack");
-    await waitUntil(() => !Worker.fromRegistry("w1"));
-    // Let any assignWork() triggered by the handlers settle.
-    await new Promise((r) => setTimeout(r, 50));
+    // Each message is followed by an assign pass; wait for both to finish.
+    await vi.waitFor(() => expect(assignWork).toHaveBeenCalledTimes(2));
+    await Promise.all(assignWork.mock.results.map((r) => r.value));
     expect(Worker.fromRegistry("w1")).toBeUndefined();
     expect((await findTask("1"))?.status).toBe("pending");
   });
@@ -1078,9 +1089,12 @@ describe("worker disconnects during hello handshake", () => {
     await closeClient(ws);
     // Wait for the server side to see the close before letting the hello finish.
     await waitUntil(() => wss.clients.size === 0);
+    const assignWork = vi.spyOn(foremanWss.workerController, "assignWork");
     release();
 
-    await new Promise((r) => setTimeout(r, 50));
+    // Each message is followed by an assign pass; wait for both to finish.
+    await vi.waitFor(() => expect(assignWork).toHaveBeenCalledTimes(2));
+    await Promise.all(assignWork.mock.results.map((r) => r.value));
     expect(Worker.fromRegistry("w1")).toBeUndefined();
     expect((await findTask("1"))?.status).toBe("pending");
   });
