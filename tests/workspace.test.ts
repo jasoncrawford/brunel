@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,12 +8,14 @@ import { WorkspaceController } from "../src/agent/controllers/workspace-controll
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 import { stripAnsi } from "./helpers.js";
 import { CancelledError } from "../src/agent/views/interrupt.js";
+import { makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 
 vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
 }));
 
-const mockExecFile = vi.mocked(execFileCb);
+// execFile is heavily overloaded; the tests mock one call shape, so type the mock loosely.
+const mockExecFile = vi.mocked(execFileCb) as unknown as Mock<(...args: any[]) => any>;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -822,7 +824,7 @@ describe("/workspace:create — ^C", () => {
     const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
     try {
       const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
-      const display = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const display = makeMockDisplay();
       const reg = new CommandRegistry();
       new WorkspaceController(ws, display, { verbose: false }).registerCommands(reg.scoped("workspace"));
       const ac = new AbortController();
@@ -834,7 +836,7 @@ describe("/workspace:create — ^C", () => {
       expect(fs.existsSync(ws.dir)).toBe(false);
       expect(ws.isCreated).toBe(false);
       expect(chdirSpy).not.toHaveBeenCalled();
-      const printed = display.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      const printed = display.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
       expect(printed).toContain("Workspace creation cancelled");
       expect(printed).not.toContain("Workspace created");
     } finally {
@@ -855,7 +857,7 @@ describe("/workspace:create — ^C", () => {
     let rmSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
       const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
-      const display = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const display = makeMockDisplay();
       const reg = new CommandRegistry();
       new WorkspaceController(ws, display, { verbose: false }).registerCommands(reg.scoped("workspace"));
       const ac = new AbortController();
@@ -867,7 +869,7 @@ describe("/workspace:create — ^C", () => {
       expect(err).not.toBeInstanceOf(CancelledError);
       expect(String(err)).toContain("EACCES: permission denied");
       expect(chdirSpy).not.toHaveBeenCalled();
-      const printed = display.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      const printed = display.print.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
       expect(printed).not.toContain("cancelled");
     } finally {
       rmSpy?.mockRestore();

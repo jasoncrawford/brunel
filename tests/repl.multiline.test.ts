@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { PassThrough } from "stream";
 import { Input } from "../src/agent/views/input.js";
 import { Display } from "../src/agent/views/display.js";
@@ -26,7 +26,7 @@ function setColumns(n: number) {
   testDisplay.getColumns = () => n;
 }
 
-function collectOutput(spy: ReturnType<typeof vi.spyOn>): string {
+function collectOutput(spy: MockInstance<typeof process.stdout.write>): string {
   return spy.mock.calls.map(c => String(c[0])).join("");
 }
 

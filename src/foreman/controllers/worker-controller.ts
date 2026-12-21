@@ -15,12 +15,12 @@ import { getConfig } from "../../config.js";
 import type { BrunelConfig } from "../../config.js";
 
 type WorkerControllerOptions = {
-  config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "githubApiUrl" | "workerSecret" | "pingIntervalMs">;
+  config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "workerSecret" | "pingIntervalMs">;
   messenger: WorkerMessenger;
 };
 
 export class WorkerController {
-  private readonly config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "githubApiUrl" | "workerSecret" | "pingIntervalMs">;
+  private readonly config: Pick<BrunelConfig, "taskLabel" | "githubToken" | "workerSecret" | "pingIntervalMs">;
   readonly messenger: WorkerMessenger;
 
   constructor({ config, messenger }: WorkerControllerOptions) {

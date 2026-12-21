@@ -4,7 +4,7 @@
  * Each reconnection case is verified by calling the public methods directly on
  * a WorkerController instance with messenger.send spied out.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { WorkerController } from "../src/foreman/controllers/worker-controller.js";
 import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js";
 import { Worker } from "../src/foreman/models/worker.js";
@@ -34,7 +34,7 @@ function makeDeps(_taskManager: TaskManager) {
 }
 
 /** Returns the hello_ack message from a messenger.send spy's calls. */
-function helloAck(sendMsg: ReturnType<typeof vi.spyOn>) {
+function helloAck(sendMsg: MockInstance<WorkerMessenger["send"]>) {
   const call = sendMsg.mock.calls.find(([, msg]) => (msg as { type: string }).type === "hello_ack");
   return call ? (call[1] as { type: string; status: string }) : undefined;
 }

@@ -10,17 +10,18 @@ import { WorkspaceController } from "../src/agent/controllers/workspace-controll
 import { CommandRegistry, CommandController } from "../src/agent/controllers/command-controller.js";
 import { stripAnsi } from "./helpers.js";
 import { CancelledError } from "../src/agent/views/interrupt.js";
+import { makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 
 const WORKSPACE_DIR = "/base";
 const SESSION_ID = "test-session-uuid";
 const REPO_URL = "https://x@github.com/owner/repo.git";
 const ORIGINAL_CWD = "/original";
 
-let testDisplay: { print: ReturnType<typeof vi.fn>; printForemanMessage: ReturnType<typeof vi.fn> };
+let testDisplay: MockDisplay;
 let testConfig: { verbose: boolean };
 
 beforeEach(() => {
-  testDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+  testDisplay = makeMockDisplay();
   testConfig = { verbose: false };
   vi.spyOn(process, "chdir").mockImplementation(() => undefined);
 });
@@ -55,7 +56,7 @@ describe("workspace:create", () => {
   it("prints error if no workspace (no config)", async () => {
     makeAndRegister(undefined);
     await registry.registry.execute("workspace:create", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("no GitHub repo configured");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("no GitHub repo configured");
   });
 
   it("prints error if workspace already exists", async () => {
@@ -63,7 +64,7 @@ describe("workspace:create", () => {
     ws.isCreated = true;
     makeAndRegister(ws);
     await registry.registry.execute("workspace:create", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace already exists");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("Workspace already exists");
     expect(ws.create).not.toHaveBeenCalled();
   });
 
@@ -73,7 +74,7 @@ describe("workspace:create", () => {
     await registry.registry.execute("workspace:create", "");
     expect(ws.create).toHaveBeenCalledOnce();
     expect(process.chdir).toHaveBeenCalledWith(ws.dir);
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace created");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("Workspace created");
     expect(ws.isCreated).toBe(true);
   });
 });
@@ -84,14 +85,14 @@ describe("workspace:reset", () => {
   it("prints error if no workspace exists", async () => {
     makeAndRegister(undefined);
     await registry.registry.execute("workspace:reset", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("No workspace");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("No workspace");
   });
 
   it("prints error if workspace not yet created", async () => {
     const ws = makeWorkspace();
     makeAndRegister(ws);
     await registry.registry.execute("workspace:reset", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("No workspace");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("No workspace");
     expect(ws.prepare).not.toHaveBeenCalled();
   });
 
@@ -101,7 +102,7 @@ describe("workspace:reset", () => {
     makeAndRegister(ws);
     await registry.registry.execute("workspace:reset", "");
     expect(ws.prepare).toHaveBeenCalled();
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace reset to main");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("Workspace reset to main");
   });
 
   it("^C cancels a running reset", async () => {
@@ -116,7 +117,7 @@ describe("workspace:reset", () => {
     await vi.waitFor(() => expect(ws.prepare).toHaveBeenCalled());
     ac.abort(new CancelledError()); // ^C (see Foreground)
     await expect(p).rejects.toBeInstanceOf(CancelledError);
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Workspace reset cancelled");
     expect(printed).not.toContain("Workspace reset to main");
   });
@@ -133,7 +134,7 @@ describe("workspace:reset", () => {
     await vi.waitFor(() => expect(ws.prepare).toHaveBeenCalled());
     ac.abort(new CancelledError()); // ^C (see Foreground)
     await expect(p).resolves.toBeUndefined();
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Workspace reset failed: disk full");
     expect(printed).not.toContain("cancelled");
   });
@@ -144,7 +145,7 @@ describe("workspace:reset", () => {
     vi.mocked(ws.prepare).mockRejectedValue(new Error("network down"));
     makeAndRegister(ws);
     await expect(registry.registry.execute("workspace:reset", "")).resolves.toBeUndefined();
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Workspace reset failed: network down");
     expect(printed).not.toContain("Workspace reset to main");
   });
@@ -165,14 +166,14 @@ describe("workspace:remove", () => {
   it("prints error if no workspace exists", async () => {
     makeAndRegister(undefined);
     await registry.registry.execute("workspace:remove", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("No workspace in this session");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("No workspace in this session");
   });
 
   it("prints error if workspace not yet created", async () => {
     const ws = makeWorkspace();
     makeAndRegister(ws);
     await registry.registry.execute("workspace:remove", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("No workspace in this session");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("No workspace in this session");
     expect(ws.destroy).not.toHaveBeenCalled();
   });
 
@@ -183,7 +184,7 @@ describe("workspace:remove", () => {
     await registry.registry.execute("workspace:remove", "");
     expect(ws.destroy).toHaveBeenCalled();
     expect(process.chdir).toHaveBeenCalledWith(ORIGINAL_CWD);
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace removed");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("Workspace removed");
     expect(ws.isCreated).toBe(false);
   });
 
@@ -211,14 +212,14 @@ describe("WorkspaceController.onCreate", () => {
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
     expect(ws.create).toHaveBeenCalledOnce();
     expect(process.chdir).toHaveBeenCalledWith(ws.dir);
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Creating workspace...");
   });
 
   it("does not print 'Creating workspace...' when create-start is not emitted (workspace already exists)", async () => {
     const ws = makeWorkspace(); // mock does not emit create-start
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).not.toContain("Creating workspace...");
   });
 
@@ -229,7 +230,7 @@ describe("WorkspaceController.onCreate", () => {
       ws.isCreated = true;
     });
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).not.toContain("Cloning");
     expect(printed).not.toContain(REPO_URL);
   });
@@ -242,7 +243,7 @@ describe("WorkspaceController.onCreate", () => {
     });
     testConfig.verbose = true;
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Cloning");
     expect(printed).toContain(REPO_URL);
   });
@@ -252,7 +253,7 @@ describe("WorkspaceController.onCreate", () => {
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
     testDisplay.print.mockClear();
     ws.emit("reset-start", { dir: ws.dir });
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain("Resetting workspace...");
     expect(printed).not.toContain(ws.dir);
   });
@@ -263,7 +264,7 @@ describe("WorkspaceController.onCreate", () => {
     await new WorkspaceController(ws, testDisplay, testConfig).onCreate();
     testDisplay.print.mockClear();
     ws.emit("reset-start", { dir: ws.dir });
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).toContain(ws.dir);
   });
 
@@ -280,7 +281,7 @@ describe("WorkspaceController.onCreate", () => {
     ws.emit("reset-start", { dir: ws.dir });
     ws.emit("reset-retry", { dir: ws.dir, error: "err" });
     ws.emit("destroy", { dir: ws.dir });
-    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const printed = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(printed).not.toContain("[workspace]");
   });
 });
@@ -297,7 +298,7 @@ describe("WorkspaceController constructor listeners", () => {
     testDisplay.print.mockClear();
     ws.emit("destroy", { dir: WORKSPACE_DIR });
     const destroyMsgs = testDisplay.print.mock.calls
-      .map(([l]: [string]) => stripAnsi(l))
+      .map(([l]) => stripAnsi(l ?? ""))
       .filter((m: string) => m.includes("Destroying workspace"));
     expect(destroyMsgs).toHaveLength(1);
   });
@@ -417,7 +418,7 @@ describe("workspace:prune", () => {
   it("prints error if no workspace (no config)", async () => {
     makeAndRegister(undefined);
     await registry.registry.execute("workspace:prune", "");
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("no workspace directory configured");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("no workspace directory configured");
   });
 
   it("prints 'Nothing to prune' when no orphans found", async () => {
@@ -426,7 +427,7 @@ describe("workspace:prune", () => {
     makeAndRegister(ws);
     await registry.registry.execute("workspace:prune", "");
     expect(ws.prune).toHaveBeenCalled();
-    expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Nothing to prune");
+    expect(stripAnsi(testDisplay.print.mock.calls[0][0] ?? "")).toContain("Nothing to prune");
   });
 
   it("lists removed dirs via prune-remove events and prints summary", async () => {
@@ -445,7 +446,7 @@ describe("workspace:prune", () => {
     testDisplay.print.mockClear();
 
     await registry.registry.execute("workspace:prune", "");
-    const allOutput = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    const allOutput = testDisplay.print.mock.calls.map(([l]) => stripAnsi(l ?? "")).join("\n");
     expect(allOutput).toContain("/base/abc");
     expect(allOutput).toContain("/base/def");
     expect(allOutput).toContain("Pruned 2 orphaned workspace(s)");

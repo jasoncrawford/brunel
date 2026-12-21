@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 
 // ── Module mocks ────────────────────────────────────────────────────────────
 
@@ -37,6 +37,7 @@ const fakeWorkspace = vi.hoisted(() => {
     confirm: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
     checkSafety: ReturnType<typeof vi.fn>;
+    snapshot: ReturnType<typeof vi.fn>;
     prepare: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     prune: ReturnType<typeof vi.fn>;
@@ -82,7 +83,6 @@ vi.mock("../src/agent/models/workspace.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/agent/models/workspace.js")>();
   // Use a regular function (not arrow) so it can be called with `new`.
   // A constructor that returns an object explicitly uses that object (JS spec).
-  // eslint-disable-next-line prefer-arrow-callback
   const MockWorkspace = vi.fn().mockImplementation(function() { return fakeWorkspace; });
   // Keep the static prune method
   (MockWorkspace as any).prune = vi.fn().mockResolvedValue([]);
@@ -148,18 +148,15 @@ afterEach(() => {
 
 function installMocks(runQueryFn = vi.fn().mockResolvedValue(undefined)) {
   // Regular functions required — arrow functions cannot be called with `new`.
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(Input).mockImplementation(function() { return mockInput as unknown as Input; });
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(Picker).mockImplementation(function() { return mockPicker as unknown as Picker; });
-  // eslint-disable-next-line prefer-arrow-callback
   vi.mocked(AgentController).mockImplementation(function() { return { runQuery: runQueryFn } as unknown as AgentController; });
 }
 
 async function runWorkerMain(runQueryFn = vi.fn().mockResolvedValue(undefined)): Promise<{ exitCalled: boolean; exitCode: number | undefined }> {
   installMocks(runQueryFn);
   let exitCode: number | undefined;
-  const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+  const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
     exitCode = typeof code === "number" ? code : 0;
     throw new Error("__process_exit__");
   }) as unknown as ReturnType<typeof vi.spyOn>;
@@ -199,7 +196,7 @@ describe("workerMain startup banner", () => {
 
   it("shows agent id, model, permissions, output mode, protocol version, and hint in the startup banner", async () => {
     installMocks();
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
     const agent = newAgent();
@@ -211,7 +208,7 @@ describe("workerMain startup banner", () => {
     } finally {
       exitSpy.mockRestore();
     }
-    const printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = printSpy.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("(protocol v");
     expect(printed).toContain("bypassPermissions");
     expect(printed).toContain("verbose");
@@ -265,7 +262,7 @@ describe("workerMain query error display", () => {
     }
 
     const errorPrints = printSpy.mock.calls
-      .map(([s]: [unknown]) => stripAnsi(String(s ?? "")))
+      .map(([s]) => stripAnsi(String(s ?? "")))
       .filter((s) => s.includes("ERROR"));
     expect(errorPrints.length).toBeGreaterThan(0);
     expect(errSpy).not.toHaveBeenCalled();
@@ -309,7 +306,7 @@ describe("workerMain command error display", () => {
     } finally {
       exitSpy.mockRestore();
     }
-    const printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s ?? ""))).join("\n");
+    const printed = printSpy.mock.calls.map(([s]) => stripAnsi(String(s ?? ""))).join("\n");
     expect(printed).toContain("/workspace:remove failed: EBUSY: resource busy");
     expect(printed).not.toContain("Workspace removed");
   });
@@ -380,7 +377,7 @@ describe("workerMain exit behavior", () => {
     });
 
     installMocks(runQueryFn);
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
 
@@ -414,7 +411,7 @@ describe("workerMain exit behavior", () => {
   it("does not call workspace.destroy a second time if SIGINT fires after loop exits", async () => {
     // Simulate: user types /exit, cleanup runs, process tries to exit.
     // Before process.exit completes (in our mock it throws), emit SIGINT.
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       // Fire SIGINT to simulate user pressing ^C during or after cleanup
       process.emit("SIGINT");
       throw new Error("__process_exit__");
@@ -632,8 +629,9 @@ describe("workerMain input cancel discipline", () => {
     // Without the fix: runQuery would be called 3 times (once per pending ask).
     expect(runQueryFn.mock.calls.filter(([p]) => p === "user-input").length).toBe(1);
 
-    // Exit cleanly.
-    currentResolve?.("__eof__");
+    // Exit cleanly. (The ask mock has reassigned currentResolve since it was nulled
+    // above, which TypeScript's control-flow narrowing can't see.)
+    (currentResolve as ((val: string | null) => void) | null)?.("__eof__");
     await agentDone;
     exitSpy.mockRestore();
     if (agentError) throw agentError;
@@ -687,7 +685,7 @@ describe("workerMain stall retry exhaustion", () => {
       exitSpy.mockRestore();
     }
 
-    const printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    const printed = printSpy.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("Connection stalled");
     expect(printed).toContain("giving up");
     expect(printed).toContain("retries");
@@ -696,7 +694,7 @@ describe("workerMain stall retry exhaustion", () => {
 
 describe("CLI command dispatch", () => {
   let chdirSpy: ReturnType<typeof vi.spyOn>;
-  let stderrSpy: ReturnType<typeof vi.spyOn>;
+  let stderrSpy: MockInstance<typeof process.stderr.write>;
 
   beforeEach(() => {
     makeMockInput();
@@ -719,7 +717,7 @@ describe("CLI command dispatch", () => {
   it("workspace:prune exits after running (exitAfterRunFromArgs)", async () => {
     installMocks();
     let exitCode: number | undefined;
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       exitCode = typeof code === "number" ? code : undefined;
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
@@ -743,7 +741,7 @@ describe("CLI command dispatch", () => {
   it("unknown command writes to stderr and exits with code 1", async () => {
     installMocks();
     let exitCode: number | undefined;
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       exitCode = typeof code === "number" ? code : undefined;
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
@@ -757,14 +755,14 @@ describe("CLI command dispatch", () => {
     }
 
     expect(exitCode).toBe(1);
-    const stderrOutput = stderrSpy.mock.calls.map(([s]: [unknown]) => String(s)).join("");
+    const stderrOutput = stderrSpy.mock.calls.map(([s]) => String(s)).join("");
     expect(stderrOutput).toContain("Unknown command: nonexistent-command");
   });
 
   it("command without canRunFromArgs writes to stderr and exits with code 1", async () => {
     installMocks();
     let exitCode: number | undefined;
-    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string) => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
       exitCode = typeof code === "number" ? code : undefined;
       throw new Error("__process_exit__");
     }) as unknown as ReturnType<typeof vi.spyOn>;
@@ -779,7 +777,7 @@ describe("CLI command dispatch", () => {
     }
 
     expect(exitCode).toBe(1);
-    const stderrOutput = stderrSpy.mock.calls.map(([s]: [unknown]) => String(s)).join("");
+    const stderrOutput = stderrSpy.mock.calls.map(([s]) => String(s)).join("");
     expect(stderrOutput).toContain("cannot be invoked from command line args");
   });
 
@@ -839,7 +837,7 @@ describe("CLI command dispatch", () => {
     try {
       await agent.start({ command: "help", args: "" });
       startCalled = true;
-      printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      printed = printSpy.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     } finally {
       printSpy.mockRestore();
       stdoutSpy.mockRestore();
@@ -863,7 +861,7 @@ describe("CLI command dispatch", () => {
     let printed = "";
     try {
       await agent.start({ command: "version", args: "" });
-      printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      printed = printSpy.mock.calls.map(([s]) => stripAnsi(String(s))).join("\n");
     } finally {
       printSpy.mockRestore();
       stdoutSpy.mockRestore();

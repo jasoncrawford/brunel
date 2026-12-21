@@ -33,7 +33,7 @@ describe("foreman — blocker transitions via routeEvent", () => {
     taskManager.markBlockersLoaded(10);
     taskManager.setIssueOpenState(5, true); // blocker is open
 
-    const { wss } = new ForemanWss({ server, config: { ...defaultCfg, taskLabel: "brunel:ready", workerReclaimTimeoutMs: 300_000 } });
+    const { wss } = new ForemanWss({ server, config: { ...defaultCfg, taskLabel: "brunel:ready" } });
     wss.close();
 
     const snapshots = await taskManager.getTasksForBroadcast();

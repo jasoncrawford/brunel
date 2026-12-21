@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
@@ -260,7 +260,7 @@ describe("AgentStatus status text", () => {
 });
 
 describe("Display persistent status bar", () => {
-  let stdoutWrite: ReturnType<typeof vi.spyOn>;
+  let stdoutWrite: MockInstance<typeof process.stdout.write>;
   let agentStatus: AgentStatus;
   let display: Display;
 

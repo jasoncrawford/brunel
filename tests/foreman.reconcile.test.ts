@@ -12,7 +12,7 @@ import * as Wire from "../shared/wire.js";
 const TASK_LABEL = "brunel:ready";
 
 function makeIssue(n: number): Wire.TaskIssue {
-  return { number: n, title: `Issue ${n}`, body: "body", labels: [TASK_LABEL], repoUrl: "https://github.com/o/r" };
+  return { number: n, title: `Issue ${n}`, body: "body", labels: [TASK_LABEL], repoUrl: "https://github.com/o/r", status: "pending" };
 }
 
 let taskManager: TaskManager;

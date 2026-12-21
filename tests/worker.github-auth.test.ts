@@ -14,7 +14,7 @@ import { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
-import { spyOnNextMessageHandled } from "./helpers/worker.js";
+import { spyOnNextMessageHandled, makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 
 const AGENT_ID = "test-worker-id";
@@ -60,7 +60,7 @@ function foreman(ws: FakeWs, msg: Wire.ForemanMessage) {
 }
 
 let fakeWs: FakeWs;
-let display: { print: ReturnType<typeof vi.fn>; printForemanMessage: ReturnType<typeof vi.fn> };
+let display: MockDisplay;
 let status: AgentStatus;
 let gh: GithubAppAuth;
 let ghDir: string;
@@ -86,7 +86,7 @@ async function assignTask(githubAuth?: Wire.GithubAuth): Promise<void> {
 
 beforeEach(() => {
   fakeWs = new FakeWs();
-  display = { print: vi.fn(), printForemanMessage: vi.fn() };
+  display = makeMockDisplay();
   status = new AgentStatus({ agentId: AGENT_ID });
   ghDir = path.join(os.tmpdir(), `brunel-gh-worker-test-${process.pid}-${Math.random().toString(36).slice(2)}`);
   gh = new GithubAppAuth({ ghConfigDir: ghDir });

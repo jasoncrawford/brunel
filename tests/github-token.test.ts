@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, type Mock } from "vitest";
 import { execFile } from "node:child_process";
 import { GithubToken } from "../src/agent/models/github-token.js";
 
@@ -6,7 +6,8 @@ vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
 }));
 
-const mockExecFile = vi.mocked(execFile);
+// execFile is heavily overloaded; the tests mock one call shape, so type the mock loosely.
+const mockExecFile = vi.mocked(execFile) as unknown as Mock<(...args: any[]) => any>;
 
 afterEach(() => {
   vi.resetAllMocks();

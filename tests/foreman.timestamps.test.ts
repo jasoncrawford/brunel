@@ -171,7 +171,7 @@ describe("foreman log timestamps", () => {
 
     logLines.length = 0;
     const reply = nextMsg(ws);
-    foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
+    await foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: 1 }, comment: { body: "hi" }, repository: { full_name: "owner/repo" } });
     await reply;
 
     for (const line of logLines) {

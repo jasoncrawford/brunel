@@ -4,7 +4,7 @@
  * had written them — neither live (WebhookController.handleEvent) nor on
  * reconnect replay (WorkerController.replayMissedEvents).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { WebhookController } from "../src/foreman/controllers/webhook-controller.js";
 import { WorkerController } from "../src/foreman/controllers/worker-controller.js";
 import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js";
@@ -21,7 +21,7 @@ function fakeWs() {
   return { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
 }
 
-function notifications(sendMsg: ReturnType<typeof vi.spyOn>) {
+function notifications(sendMsg: MockInstance<WorkerMessenger["send"]>) {
   return sendMsg.mock.calls
     .map(([, msg]) => msg as { type: string; event?: { name: string }; seqId?: number })
     .filter((m) => m.type === "event_notification");

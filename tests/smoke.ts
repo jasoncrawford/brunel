@@ -126,7 +126,7 @@ async function run(): Promise<void> {
   });
   await new Promise<void>((resolve) => mockApi.listen(mockApiPort, resolve));
 
-  const spawnOpts = { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] as const };
+  const spawnOpts = { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
 
   const WEBHOOK_SECRET = "smoke-test-secret";
 

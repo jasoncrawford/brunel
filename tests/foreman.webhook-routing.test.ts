@@ -274,7 +274,7 @@ describe("webhook-triggered task routing", () => {
     // then startDepsLoad completes async → reconcile() assigns the task.
     // Use nextMsgWhere in case startDepsLoad resolves asynchronously before task_assigned.
     const reply = nextMsgWhere(ws, (m) => m.type === "task_assigned");
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
 
     const msg = await reply;
     expect(msg.type).toBe("task_assigned");
@@ -348,7 +348,7 @@ describe("webhook-triggered task routing", () => {
     // then startDepsLoad completes async → reconcile() assigns the task.
     // Use nextMsgWhere in case startDepsLoad resolves asynchronously before task_assigned.
     const reply = nextMsgWhere(ws, (m) => m.type === "task_assigned");
-    foremanWss.webhookController.handleEvent("evt-1", "issues", openedPayload(99, ["brunel:ready", "bug"]));
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", openedPayload(99, ["brunel:ready", "bug"]));
 
     const msg = await reply;
     expect(msg.type).toBe("task_assigned");
@@ -407,7 +407,7 @@ describe("PR event forwarding to workers", () => {
 
     // check_run for that PR should now be forwarded to the worker
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "check_run");
-    foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(10, "failure"));
+    await foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(10, "failure"));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -424,7 +424,7 @@ describe("PR event forwarding to workers", () => {
     await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42"));
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request_review");
-    foremanWss.webhookController.handleEvent("evt-rev", "pull_request_review", prReviewPayload(10));
+    await foremanWss.webhookController.handleEvent("evt-rev", "pull_request_review", prReviewPayload(10));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -441,7 +441,7 @@ describe("PR event forwarding to workers", () => {
     await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Resolves #42"));
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request_review_comment");
-    foremanWss.webhookController.handleEvent("evt-cmt", "pull_request_review_comment", prReviewCommentPayload(10));
+    await foremanWss.webhookController.handleEvent("evt-cmt", "pull_request_review_comment", prReviewCommentPayload(10));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -505,7 +505,7 @@ describe("PR event forwarding to workers", () => {
 
     // check_run for the now-linked PR should be forwarded to the worker
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "check_run");
-    foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(10, "success"));
+    await foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayload(10, "success"));
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
     expect((msg as any).event.name).toBe("check_run");
@@ -525,7 +525,7 @@ describe("PR event forwarding to workers", () => {
 
     // Edited event with no body change (e.g. title changed) — still forwarded to worker
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request");
-    foremanWss.webhookController.handleEvent("evt-pr-edit", "pull_request", {
+    await foremanWss.webhookController.handleEvent("evt-pr-edit", "pull_request", {
       action: "edited",
       pull_request: { number: 10, title: "PR 10 (updated title)", body: "Closes #42", head: { ref: "branch-for-pr-10" } },
       changes: { title: { from: "PR 10" } }, // no body change
@@ -560,7 +560,7 @@ describe("PR event forwarding to workers", () => {
     await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42"));
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "check_suite");
-    foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayload(10, "failure"));
+    await foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayload(10, "failure"));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -588,7 +588,7 @@ describe("PR event forwarding to workers", () => {
     await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42", "fix-issue-42"));
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "check_suite");
-    foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayloadByBranch("fix-issue-42", "failure"));
+    await foremanWss.webhookController.handleEvent("evt-cs", "check_suite", checkSuitePayloadByBranch("fix-issue-42", "failure"));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -604,7 +604,7 @@ describe("PR event forwarding to workers", () => {
     await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42", "fix-issue-42"));
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "check_run");
-    foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayloadByBranch("fix-issue-42", "failure"));
+    await foremanWss.webhookController.handleEvent("evt-cr", "check_run", checkRunPayloadByBranch("fix-issue-42", "failure"));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -646,11 +646,11 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
-    foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
+    await foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
     await nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request");
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request");
-    foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, false));
+    await foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, false));
     const msg = await reply;
     expect((msg as any).event.payload.action).toBe("closed");
   });
@@ -684,7 +684,7 @@ describe("PR event forwarding to workers", () => {
 
     // User posts a top-level comment on PR #10 — issue.number = 10 (the PR number)
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "issue_comment");
-    foremanWss.webhookController.handleEvent("evt-cmt", "issue_comment", issueCommentPayload(10, "Please address the nit above."));
+    await foremanWss.webhookController.handleEvent("evt-cmt", "issue_comment", issueCommentPayload(10, "Please address the nit above."));
 
     const msg = await reply;
     expect(msg.type).toBe("event_notification");
@@ -700,7 +700,7 @@ describe("foreman event filtering", () => {
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
     // Register PR for the task (now also forwarded as event_notification — consume it)
-    foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42"));
+    await foremanWss.webhookController.handleEvent("evt-pr", "pull_request", prOpenedPayload(10, "Closes #42"));
     await nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "pull_request");
 
     // synchronize event should be silently dropped
@@ -737,7 +737,7 @@ describe("foreman event filtering", () => {
     await waitUntil(() => !!Worker.fromRegistry("w1"));
 
     const reply = nextMsgWhere(ws, (m) => m.type === "task_assigned");
-    foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
+    await foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
     await reply; // task_assigned
 
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("assigned");
@@ -795,7 +795,7 @@ describe("foreman event filtering", () => {
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "issues");
-    foremanWss.webhookController.handleEvent("evt-closed", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-closed", "issues", {
       action: "closed",
       issue: { number: 42, title: "Issue 42", body: "Body", labels: [{ name: "brunel:ready" }] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
@@ -812,7 +812,7 @@ describe("foreman event filtering", () => {
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
     const reply = nextMsgWhere(ws, m => m.type === "event_notification" && (m as any).event.name === "issues");
-    foremanWss.webhookController.handleEvent("evt-reopened", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-reopened", "issues", {
       action: "reopened",
       issue: { number: 42, title: "Issue 42", body: "Body", labels: [{ name: "brunel:ready" }] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
