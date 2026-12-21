@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
+import stringWidth from "string-width";
 import { c } from "./style.js";
 import type { Display } from "./display.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
+
+const graphemes = new Intl.Segmenter();
 
 // ── Input class ───────────────────────────────────────────────────────────────
 
@@ -90,7 +93,7 @@ export class Input extends EventEmitter {
       this._inPaste = false;
       this._done = false;
       // Visual length of prompt on the terminal line (excludes any leading \n)
-      this._promptVisualLen = promptStr.slice(promptStr.lastIndexOf("\n") + 1).length;
+      this._promptVisualLen = stringWidth(promptStr.slice(promptStr.lastIndexOf("\n") + 1));
       // Visual part of prompt string used when redrawing
       this._promptLine = promptStr.slice(promptStr.lastIndexOf("\n") + 1);
       // Number of blank rows written above the prompt (from leading \n chars in promptStr)
@@ -139,10 +142,44 @@ export class Input extends EventEmitter {
     const disp = this._buffer.slice(0, pos).replace(/\n/g, "\r\n    ");
     let row = 0;
     let col = this._promptVisualLen;
-    for (const ch of disp) {
-      if (ch === "\r")      { col = 0; }
-      else if (ch === "\n") { row++; col = 0; }
-      else                  { if (col >= cols) { row++; col = 0; } col++; }
+    let pendingWrap = false;
+    if (col >= cols) {
+      const fullRows = Math.floor(col / cols);
+      const rest = col % cols;
+      row = rest === 0 ? fullRows - 1 : fullRows;
+      col = rest === 0 ? cols - 1 : rest;
+      pendingWrap = rest === 0;
+    }
+    for (const { segment } of graphemes.segment(disp)) {
+      if (segment.includes("\r") || segment.includes("\n")) {
+        for (const ch of segment) {
+          if (ch === "\r") {
+            col = 0;
+            pendingWrap = false;
+          } else if (ch === "\n") {
+            row++;
+            col = 0;
+            pendingWrap = false;
+          }
+        }
+        continue;
+      }
+      const width = stringWidth(segment);
+      if (width === 0) continue;
+      if (pendingWrap) {
+        row++;
+        col = 0;
+        pendingWrap = false;
+      }
+      if (width > cols - col) {
+        row++;
+        col = 0;
+      }
+      col += width;
+      if (col >= cols) {
+        col = cols - 1;
+        pendingWrap = true;
+      }
     }
     return { row, col };
   }
@@ -519,7 +556,7 @@ export class Input extends EventEmitter {
     process.stdout.write("\x1b[K\r\n\x1b[K");
     this._totalDrawnRows = 1;
     process.stdout.write(`\x1b[1A\r`);
-    if (this._promptLine.length > 0) process.stdout.write(`\x1b[${this._promptLine.length}C`);
+    if (this._promptVisualLen > 0) process.stdout.write(`\x1b[${this._promptVisualLen}C`);
     this._drawnCols = this._columns();
   }
 
