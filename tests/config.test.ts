@@ -646,6 +646,27 @@ describe("parseCommandFromArgs", () => {
     });
   });
 
+  it("passes unknown flags after the command through to the command's args", () => {
+    expect(parseCommandFromArgs(["node", "brunel.js", "worker:claim", "512", "--force"])).toEqual({
+      command: "worker:claim",
+      args: "512 --force",
+    });
+  });
+
+  it("an unknown flag after the command does not consume the next arg", () => {
+    expect(parseCommandFromArgs(["node", "brunel.js", "worker:claim", "--force", "512"])).toEqual({
+      command: "worker:claim",
+      args: "--force 512",
+    });
+  });
+
+  it("config flags after the command are still consumed with their values", () => {
+    expect(parseCommandFromArgs(["node", "brunel.js", "worker:claim", "--force", "512", "--model", "opus", "--verbose"])).toEqual({
+      command: "worker:claim",
+      args: "--force 512",
+    });
+  });
+
   it("works with alias short names", () => {
     expect(parseCommandFromArgs(["node", "brunel.js", "prune"])).toEqual({
       command: "prune",

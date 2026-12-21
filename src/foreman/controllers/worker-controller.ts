@@ -254,7 +254,10 @@ export class WorkerController {
     const taskId = msg.taskId ?? worker?.currentTaskId;
     if (taskId && worker) {
       const task = await Task.getByRepoTaskId(worker.repo.id, taskId);
-      if (task) {
+      if (task && task.workerId && task.workerId !== workerId) {
+        // Another worker claimed the task meanwhile (e.g. /worker:claim --force).
+        this._workerLog(workerId, `worker_goodbye task #${task.issueNumber} ignored — owned by ${task.workerId}`);
+      } else if (task) {
         if (msg.task_complete && msg.taskId) {
           this._workerLog(workerId, `completing task #${task.issueNumber} via worker_goodbye`);
           await task.complete(msg.stats).catch((err: unknown) =>
@@ -509,8 +512,11 @@ export class WorkerController {
       log(`[worker ${shortWorkerId(workerId)}] claim_task received but worker not in registry`);
       return;
     }
-    this._workerLog(workerId, `claim_task #${msg.taskId}`);
-    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId, msg.confirmImport);
+    this._workerLog(workerId, `claim_task #${msg.taskId}${msg.force ? " (force)" : ""}`);
+    const outcome = await worker.repo.taskManager.claimTask(worker, msg.taskId, {
+      confirmImport: msg.confirmImport,
+      force: msg.force,
+    });
     if (!outcome.ok) {
       if (outcome.importable) {
         this.messenger.send(
@@ -524,7 +530,14 @@ export class WorkerController {
       this.messenger.send(worker, { type: "foreman_error", message: outcome.error, fatal: false }, { logTaskId: msg.taskId });
       return;
     }
-    const { task } = outcome;
+    const { task, displaced } = outcome;
+    if (displaced) {
+      // Drop the displaced worker's connection. It reconnects claiming the task,
+      // and handleAssignedHello replies hello_ack { cancelled } since the task is
+      // now ours, which stops its query and resets it to idle.
+      this._workerLog(displaced.workerId, `task #${task.issueNumber} force-claimed by ${shortWorkerId(workerId)} — disconnecting`);
+      displaced.disconnect(`Task #${task.issueNumber} was claimed by another worker`);
+    }
     await this.sendTaskAssigned(worker, task);
     this._workerLog(workerId, `→ claim task_assigned #${task.issueNumber} "${task.title}"`);
   }

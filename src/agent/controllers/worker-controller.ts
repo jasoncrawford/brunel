@@ -65,7 +65,23 @@ type BufferableMessage = Extract<Wire.WorkerMessage, { type: "task_complete" }>;
 
 // ── Event classification ───────────────────────────────────────────────────────
 
-const BOT_NOISE_LOGINS = new Set(["railway-app[bot]", "vercel[bot]", "socket-security[bot]"]);
+/** A /worker:claim request waiting to be sent as claim_task. */
+type PendingClaim = { taskId: string; force?: boolean };
+
+/** Parses `/worker:claim` args: a task ID plus an optional `--force`/`-f`, in
+ *  either order. Returns null for anything else (missing ID, unknown flags). */
+function parseClaimArgs(args: string): PendingClaim | null {
+  let taskId: string | undefined;
+  let force = false;
+  for (const token of args.trim().split(/\s+/).filter(Boolean)) {
+    if (token === "--force" || token === "-f") force = true;
+    else if (token.startsWith("-") || taskId !== undefined) return null;
+    else taskId = token;
+  }
+  return taskId === undefined ? null : { taskId, force };
+}
+
+const BOT_NOISE_LOGINS =new Set(["railway-app[bot]", "vercel[bot]", "socket-security[bot]"]);
 
 /** Known bot-noise signatures (Railway, Vercel, Socket) on a comment or review payload object. */
 function isBotNoiseComment(comment: unknown): boolean {
@@ -161,7 +177,7 @@ export class WorkerController extends EventEmitter {
   private lastSeenEventSeqId: number | undefined;
 
   // ── Pending claim (cleared by stop() and after sending) ───────────────────
-  private _pendingClaimTaskId: string | undefined;
+  private _pendingClaim: PendingClaim | undefined;
 
   // ── Revive state ───────────────────────────────────────────────────────────
   private _isReviving = false;
@@ -580,7 +596,7 @@ export class WorkerController extends EventEmitter {
     if (this.connectionState === "registered") {
       this.sendClaimTask(taskId);
     } else {
-      this._pendingClaimTaskId = taskId;
+      this._pendingClaim = { taskId };
     }
   }
 
@@ -706,14 +722,15 @@ export class WorkerController extends EventEmitter {
       },
     });
     registry.register("claim", {
-      description: "Claim a specific task by ID",
+      description: "Claim a specific task by ID (--force to take it from another active worker)",
       canRunFromArgs: true,
       handler: async (args: string) => {
-        const taskId = args.trim();
-        if (!taskId) {
-          this.display.print(c.boldRed("Usage: /worker:claim <taskId>"));
+        const claim = parseClaimArgs(args);
+        if (!claim) {
+          this.display.print(c.boldRed("Usage: /worker:claim <taskId> [--force]"));
           return undefined;
         }
+        const { taskId } = claim;
         if (this.hasTask()) {
           const taskInfo = this.getTaskConfirmInfo();
           if (taskInfo) {
@@ -731,7 +748,7 @@ export class WorkerController extends EventEmitter {
               // currentTaskId is now cleared; fall through to claim below
             } else {
               // "claim" — abandon current task: signal foreman and reconnect with new claim
-              this._pendingClaimTaskId = taskId;
+              this._pendingClaim = claim;
               this.sendGoodbye();
               this.dropTask();
               this.ws?.close();
@@ -741,15 +758,15 @@ export class WorkerController extends EventEmitter {
         }
         if (!this._isActive) {
           // Include the claim in the hello so it's atomic with registration.
-          this._pendingClaimTaskId = taskId;
+          this._pendingClaim = claim;
           await this.start();
-          if (!this._isActive) this._pendingClaimTaskId = undefined;
+          if (!this._isActive) this._pendingClaim = undefined;
           return undefined;
         }
         if (this.connectionState === "registered") {
-          this.sendClaimTask(taskId);
+          this.sendClaimTask(taskId, { force: claim.force });
         } else {
-          this._pendingClaimTaskId = taskId;
+          this._pendingClaim = claim;
         }
         return undefined;
       },
@@ -913,7 +930,7 @@ export class WorkerController extends EventEmitter {
     this.prIsClosed = false;
     this.issueClosed = false;
     this._resetPromise = null;
-    this._pendingClaimTaskId = undefined;
+    this._pendingClaim = undefined;
     this._isReviving = false;
     this._pendingReviveSessionId = undefined;
     this._attachedViaRevive = false;
@@ -964,10 +981,10 @@ export class WorkerController extends EventEmitter {
     this.connectionState = "registered";
     this.agentStatus.update({ connectionStatus: "connected", disconnectCode: undefined });
     this.flushBuffer();
-    if (this._pendingClaimTaskId) {
-      const taskId = this._pendingClaimTaskId;
-      this._pendingClaimTaskId = undefined;
-      this.sendClaimTask(taskId);
+    if (this._pendingClaim) {
+      const { taskId, force } = this._pendingClaim;
+      this._pendingClaim = undefined;
+      this.sendClaimTask(taskId, { force });
     }
   }
 
@@ -1014,13 +1031,14 @@ export class WorkerController extends EventEmitter {
     }
   }
 
-  private sendClaimTask(taskId: string, confirmImport?: boolean): void {
+  private sendClaimTask(taskId: string, { confirmImport, force }: { confirmImport?: boolean; force?: boolean } = {}): void {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({
         type: "claim_task",
         workerId: this.agentStatus.agentId,
         taskId,
         confirmImport,
+        force: force || undefined,
       } satisfies Wire.WorkerMessage));
     }
   }
@@ -1044,11 +1062,11 @@ export class WorkerController extends EventEmitter {
       // If a claim is pending, connect as "reserved" so the foreman doesn't
       // auto-assign while we're about to claim a specific task. After hello_ack,
       // transitionToRegistered() will send the claim_task message automatically.
-      // Do NOT put _pendingClaimTaskId in the hello — it will be sent as claim_task.
+      // Do NOT put _pendingClaim in the hello — it will be sent as claim_task.
       // If reviving, use "revive" status once (cleared immediately so reconnects use normal status).
       const isReviving = this._isReviving;
       this._isReviving = false;
-      const hasPendingClaim = !!this._pendingClaimTaskId;
+      const hasPendingClaim = !!this._pendingClaim;
       const isAssigned = !!this.currentTaskId;
       const status = isReviving ? "revive" as const
         : isAssigned ? "assigned" as const
@@ -1155,7 +1173,7 @@ export class WorkerController extends EventEmitter {
     if (msg.type === "claim_task_importable") {
       this.display.print(c.amber(`Issue #${msg.taskId} ("${msg.title}") is not marked ready. Work on it anyway?`));
       const idx = await this.picker!.pick(["Yes, claim task", "No, cancel"]);
-      if (idx === 0) this.sendClaimTask(msg.taskId, true);
+      if (idx === 0) this.sendClaimTask(msg.taskId, { confirmImport: true });
       return;
     }
 

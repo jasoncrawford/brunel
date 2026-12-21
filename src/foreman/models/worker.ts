@@ -39,6 +39,9 @@ type WorkerDbRow = Database["public"]["Tables"]["workers"]["Row"];
 
 const registry = new Map<string, Worker>();
 
+/** WebSocket close code for a foreman-initiated disconnect (4000–4999 is application-defined). */
+const WORKER_DISCONNECT_CODE = 4000;
+
 /** Active WebSocket connections keyed by workerId. */
 const sockets = new Map<string, WsSocket>();
 
@@ -348,6 +351,11 @@ export class Worker extends ActiveRecord {
       goodbye_at: now,
       current_task_id: null,
     }));
+  }
+
+  /** Close this worker's connection (the worker will reconnect on its own). */
+  disconnect(reason: string): void {
+    sockets.get(this.workerId)?.close(WORKER_DISCONNECT_CODE, reason);
   }
 
   isCurrentSocket(ws: WsSocket): boolean {

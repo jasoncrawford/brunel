@@ -27,7 +27,9 @@ export type AssignOutcome =
 
 
 export type ClaimOutcome =
-  | { ok: true; task: Task }
+  /** displaced: the connected worker a forced claim took the task from (now
+   *  released and reserved); the caller should disconnect it so it resets. */
+  | { ok: true; task: Task; displaced?: Worker }
   | { ok: false; error: string; importable?: { issueNumber: number; title: string } };
 
 export class TaskManager extends EventEmitter {
@@ -164,11 +166,17 @@ export class TaskManager extends EventEmitter {
   /** Claim a specific task for a worker.
    *  Uses the same mutex as assignIdleWorkers() to prevent double-assignment.
    *  Allows claiming unassigned tasks or tasks assigned to disconnected workers.
-   *  Rejects if the task is assigned to an active (non-disconnected) worker.
+   *  Rejects if the task is assigned to an active (non-disconnected) worker, unless
+   *  force is set: then the task is taken from that worker, which is released
+   *  (reserved, so it isn't auto-assigned) and returned as `displaced`.
    *  If no task exists for taskId, looks it up as a GitHub issue number: if the issue
    *  exists but isn't tracked as a task, returns `importable` so the caller can ask the
    *  user to confirm; pass confirmImport: true to import it and continue claiming. */
-  async claimTask(worker: Worker, taskId: string, confirmImport = false): Promise<ClaimOutcome> {
+  async claimTask(
+    worker: Worker,
+    taskId: string,
+    { confirmImport = false, force = false }: { confirmImport?: boolean; force?: boolean } = {},
+  ): Promise<ClaimOutcome> {
     return new Promise((resolve) => {
       this.assignLock = this.assignLock.then(async () => {
         try {
@@ -189,17 +197,25 @@ export class TaskManager extends EventEmitter {
             }
             task = imported.task;
           }
+          let displaced: Worker | undefined;
           if (task.workerId && task.workerId !== worker.workerId) {
             const assignedWorker = Worker.fromRegistry(task.workerId);
             if (assignedWorker && assignedWorker.status !== "disconnected") {
-              resolve({ ok: false, error: `Task ${taskId} is already assigned to an active worker` });
-              return;
+              if (!force) {
+                resolve({
+                  ok: false,
+                  error: `Task ${taskId} is already assigned to an active worker (use /worker:claim --force ${taskId} to take it over)`,
+                });
+                return;
+              }
+              displaced = assignedWorker;
             }
           }
           worker.assign(task);
           try {
             await task.assign(worker);
-            resolve({ ok: true, task });
+            if (displaced?.currentTaskId === task.taskId) displaced.releaseReserved();
+            resolve({ ok: true, task, displaced });
           } catch (err) {
             worker.release();
             resolve({ ok: false, error: `Failed to persist assignment: ${String(err)}` });
