@@ -61,6 +61,28 @@ export class WorkerController {
     });
   }
 
+  /**
+   * Run on each ping tick. Treats every registered worker whose socket isn't
+   * open as gone (catching sockets that closed without the close event being
+   * handled, see #1352), then removes disconnected workers whose task is no
+   * longer their own (complete, closed, merged, or taken by another worker).
+   */
+  async sweep(): Promise<void> {
+    for (const worker of Worker.all()) {
+      if (!worker.isConnected) this.workerGone(worker, { reason: "socket not open" });
+    }
+    await Promise.all(Worker.all().map(async (worker) => {
+      const taskId = worker.currentTaskId;
+      try {
+        if (await worker.removeIfTaskLost()) {
+          this._workerLog(worker.workerId, `removed — disconnected, and task #${taskId} is no longer its own`);
+        }
+      } catch (err) {
+        log(`ERROR checking disconnected worker ${shortWorkerId(worker.workerId)}: ${fmtError(err)}`);
+      }
+    }));
+  }
+
   private readonly _onDepsLoaded = (taskManager: TaskManager): void => {
     this.assignWorkForRepo(taskManager).catch((err) => log(`ERROR assignWork after deps_loaded: ${fmtError(err)}`));
   };

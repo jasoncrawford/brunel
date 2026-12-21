@@ -371,6 +371,27 @@ export class Worker extends ActiveRecord {
     return true;
   }
 
+  /**
+   * Remove a disconnected worker (see `markGone`) whose task is no longer its
+   * own: the task is gone, complete, closed, merged, or assigned to another
+   * worker. Keeps it otherwise, so it can reconnect and resume. Returns whether
+   * it was removed; does nothing for a worker that isn't disconnected, or that
+   * reconnects while its task is looked up.
+   */
+  async removeIfTaskLost(): Promise<boolean> {
+    if (!this._isDisconnectedEntry()) return false;
+    const taskId = this.currentTaskId;
+    const task = taskId ? await Task.getByRepoTaskId(this.repo.id, taskId) : null;
+    if (task && task.workerId === this.workerId && !["complete", "closed", "merged"].includes(task.status)) return false;
+    if (!this._isDisconnectedEntry() || this.currentTaskId !== taskId) return false;
+    this.remove();
+    return true;
+  }
+
+  private _isDisconnectedEntry(): boolean {
+    return !this.isConnected && registry.get(this.workerId) === this && this.disconnectedAt !== undefined;
+  }
+
   remove(): void {
     const now = new Date().toISOString();
     registry.delete(this.workerId);

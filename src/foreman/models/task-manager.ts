@@ -4,6 +4,7 @@ import { GithubClient } from "../clients/github.js";
 import { Task } from "./task.js";
 import { Worker } from "./worker.js";
 import { fmtError, log } from "../../utils.js";
+import { shortWorkerId } from "../../../shared/utils.js";
 import { getConfig } from "../../config.js";
 import type { Repo } from "./repo.js";
 
@@ -169,7 +170,8 @@ export class TaskManager extends EventEmitter {
    *  connected (their socket isn't open, whether or not its close was handled).
    *  Rejects if the task is assigned to a live worker, unless
    *  force is set: then the task is taken from that worker, which is released
-   *  (reserved, so it isn't auto-assigned) and returned as `displaced`.
+   *  (reserved, so it isn't auto-assigned) and returned as `displaced`. A previous
+   *  owner that isn't connected is removed from the worker registry.
    *  If no task exists for taskId, looks it up as a GitHub issue number: if the issue
    *  exists but isn't tracked as a task, returns `importable` so the caller can ask the
    *  user to confirm; pass confirmImport: true to import it and continue claiming. */
@@ -199,8 +201,10 @@ export class TaskManager extends EventEmitter {
             task = imported.task;
           }
           let displaced: Worker | undefined;
+          let abandoned: Worker | undefined;
           if (task.workerId && task.workerId !== worker.workerId) {
             const assignedWorker = Worker.fromRegistry(task.workerId);
+            if (assignedWorker && !assignedWorker.isConnected) abandoned = assignedWorker;
             if (assignedWorker?.isConnected) {
               if (!force) {
                 resolve({
@@ -216,6 +220,12 @@ export class TaskManager extends EventEmitter {
           try {
             await task.assign(worker);
             if (displaced?.currentTaskId === task.taskId) displaced.releaseReserved();
+            // The previous owner isn't connected, so there's nothing to release:
+            // drop its registry entry. If it reconnects, it gets hello_ack { cancelled }.
+            if (abandoned?.currentTaskId === task.taskId && !abandoned.isConnected && Worker.fromRegistry(abandoned.workerId) === abandoned) {
+              log(`[worker ${shortWorkerId(abandoned.workerId)}] task #${task.issueNumber} claimed by ${shortWorkerId(worker.workerId)} while disconnected — removing`);
+              abandoned.remove();
+            }
             resolve({ ok: true, task, displaced });
           } catch (err) {
             worker.release();
