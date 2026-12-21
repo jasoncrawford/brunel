@@ -1188,7 +1188,8 @@ describe("hello_ack handshake — buffering", () => {
   it("does not print 'Waiting for tasks...' when reconnecting after post-task wait selection", async () => {
     vi.useFakeTimers();
     try {
-      // Assign and complete a task, then select "wait for next task" (which calls sendWorkerReady)
+      // Initial handshake, then assign and complete a task, then select "wait for next task" (which calls sendWorkerReady)
+      sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
       const issue = makeIssue();
       sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue });
       session.takeNextPrompt();
@@ -2592,11 +2593,24 @@ function makeSessionWithPickResult(pickResult: number): { s: WorkerController; w
 }
 
 describe("transitionToIdle — Waiting for tasks message", () => {
-  it("does NOT print 'Waiting for tasks...' on hello_ack ready (reconnect handshake is silent)", () => {
+  it("prints 'Waiting for tasks...' on the first hello_ack ready after starting worker mode", () => {
     display.print.mockClear();
     sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
     const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
-    expect(printed).not.toContain("Waiting for tasks");
+    expect(printed).toContain("Waiting for tasks");
+  });
+
+  it("prints 'Waiting for tasks...' again after stopping and restarting worker mode", async () => {
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    await session.stop();
+    const newWs = new FakeWs();
+    wsFactory.mockReturnValue(newWs);
+    await session.start();
+    newWs.emit("open");
+    display.print.mockClear();
+    sendMsg(newWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready" });
+    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).toContain("Waiting for tasks");
   });
 
   it("does NOT print 'Waiting for tasks...' on hello_ack busy", () => {

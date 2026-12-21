@@ -179,6 +179,9 @@ export class WorkerController extends EventEmitter {
   private connectionState: "hello_sent" | "registered" = "registered";
   private bufferedMessages: BufferableMessage[] = [];
   private reconnectAttempts = 0;
+  // Whether a hello_ack has been received since worker mode started. The first
+  // "ready" ack announces the waiting state; later ones (reconnects) stay silent.
+  private _hasConnected = false;
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   // ── Reserved state ────────────────────────────────────────────────────────
   private _isReserved = false;
@@ -920,6 +923,7 @@ export class WorkerController extends EventEmitter {
     this.connectionState = "registered";
     this.bufferedMessages = [];
     this.reconnectAttempts = 0;
+    this._hasConnected = false;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -1188,6 +1192,8 @@ export class WorkerController extends EventEmitter {
 
     if (msg.type === "hello_ack") {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
+      const isFirstConnection = !this._hasConnected;
+      this._hasConnected = true;
       this._attachedViaRevive = false; // foreman accepted — workspace is legitimately ours
       if (msg.status === "cancelled") {
         // Task was reassigned while worker was disconnected — stop and reset.
@@ -1250,7 +1256,9 @@ export class WorkerController extends EventEmitter {
         // "reserved" and "assigned" both call transitionToRegistered(), which
         // flushes the buffer and sends any pending claim_task message.
         if (msg.status === "ready") {
-          this.transitionToIdle({ silent: true });
+          // Announce waiting on startup; stay silent on reconnects (the status
+          // bar already shows it, and repeating it floods the terminal).
+          this.transitionToIdle({ silent: !isFirstConnection });
         } else {
           // Reconnect resume: the foreman sends fresh bot credentials with the ack.
           // Without it, fall back to the user's credentials rather than keep a token we can't refresh.
