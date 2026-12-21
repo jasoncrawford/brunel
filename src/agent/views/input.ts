@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import stringWidth from "string-width";
 import { c } from "./style.js";
+import { readKeys, stopReadingKeys } from "./interrupt.js";
 import type { Display } from "./display.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
 
@@ -124,7 +125,7 @@ export class Input extends EventEmitter {
       }
 
       this._dataListener = (chunk: string) => this._onData(chunk);
-      process.stdin.on("data", this._dataListener);
+      readKeys(this._dataListener);
     });
   }
 
@@ -388,7 +389,7 @@ export class Input extends EventEmitter {
     this._statusCallback = null;
     process.stdout.off("resize", this._resizeListener);
     if (this._dataListener) {
-      process.stdin.removeListener("data", this._dataListener);
+      stopReadingKeys(this._dataListener);
       this._dataListener = null;
     }
   }

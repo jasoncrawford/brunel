@@ -24,6 +24,7 @@ import { CommandRegistry, CommandController, formatHelp } from "./controllers/co
 import { SettingsController } from "./controllers/settings-controller.js";
 import { WorkspaceController } from "./controllers/workspace-controller.js";
 import { AgentController, logFull } from "./controllers/agent-controller.js";
+import { Foreground } from "./views/interrupt.js";
 
 // ── BrunelAgent ───────────────────────────────────────────────────────────────
 
@@ -47,6 +48,8 @@ export class BrunelAgent {
   private readonly confirm: (msg: string) => Promise<boolean>;
   /** Bot credentials for worker tasks (see GithubAppAuth). */
   private readonly githubAppAuth: GithubAppAuth;
+  /** The single owner of ^C while a command or query runs (see views/interrupt.ts). */
+  private readonly foreground = new Foreground();
   /** Set in start(); lets githubAppAuth reach the current workspace. */
   private workspaceController: WorkspaceController | undefined;
 
@@ -192,13 +195,14 @@ export class BrunelAgent {
 
     // ── Signal handlers ───────────────────────────────────────────────────────
     //
-    // Registered once; close over `session` so they always see the current state
-    // regardless of when worker mode is started or stopped.
+    // Registered once. Stdin is in raw mode, so a typed ^C arrives as a byte,
+    // not SIGINT; a SIGINT from elsewhere is treated like ^C during an operation.
 
     this.removeSignalHandlers();
+    const { foreground } = this;
     this.signalHandlers = {
       SIGINT: () => {
-        if (!workerController.interrupt()) {
+        if (!foreground.interrupt()) {
           // Nothing to interrupt — print a newline to keep the terminal tidy.
           process.stdout.write("\n");
         }
@@ -329,7 +333,7 @@ export class BrunelAgent {
         process.exit(1);
         return;
       }
-      const result = await registry.execute(slashResult.name, cliCommand.args);
+      const result = await foreground.run(signal => registry.execute(slashResult.name, cliCommand.args, signal));
       if (result === "exit" || entry.exitAfterRunFromArgs) {
         await doExit();
         return;
@@ -337,18 +341,23 @@ export class BrunelAgent {
     }
 
     /**
-     * Run a single prompt through agentController.runQuery. Notifies the session
-     * before/after so it can track the AbortController for interrupt() and drain
-     * pending events when the query finishes. Returns true if the query completed
-     * normally, false if interrupted or errored (caller should stop draining).
+     * Run a single prompt through agentController.runQuery. Aborting `signal`
+     * (^C, via the foreground) interrupts it. Notifies the session before/after
+     * so foreman messages can abort the query and pending events drain when it
+     * finishes. Returns true if the query completed normally, false if
+     * interrupted or errored (caller should stop draining).
      *
      * If runQuery detects a first-message stall (stallRetry: true), retries the
      * same prompt up to MAX_STALL_RETRIES times before giving up.
      */
     const MAX_STALL_RETRIES = 2;
-    const runPrompt = async (prompt: string): Promise<boolean> => {
+    const runPrompt = async (prompt: string, signal: AbortSignal): Promise<boolean> => {
       for (let attempt = 0; attempt <= MAX_STALL_RETRIES; attempt++) {
+        if (signal.aborted) return false;
+        // One controller per attempt (a stall aborts it), aborted by ^C too.
         const ac = new AbortController();
+        const onAbort = () => ac.abort(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
         workerController.notifyQueryStart(ac);
         try {
           const { sessionId: newId, stats, stallRetry } = await this.agentController.runQuery(prompt, sessionId, ac);
@@ -371,6 +380,7 @@ export class BrunelAgent {
           logFull("ERROR", err instanceof Error ? { message: err.message, stack: err.stack } : err);
           return false;
         } finally {
+          signal.removeEventListener("abort", onAbort);
           workerController.notifyQueryEnd(ac.signal.aborted);
         }
       }
@@ -386,11 +396,11 @@ export class BrunelAgent {
      */
     const drainPendingPrompts = async (): Promise<void> => {
       while (true) {
-        await workerController.runPendingPrepare();
+        await foreground.run(signal => workerController.runPendingPrepare(signal));
         const item = workerController.takeNextPrompt();
         if (!item) break;
         if (item.fresh) sessionId = undefined; // new task → fresh conversation
-        const ok = await runPrompt(item.prompt);
+        const ok = await foreground.run(signal => runPrompt(item.prompt, signal));
         if (!ok) break;
       }
     };
@@ -454,21 +464,10 @@ export class BrunelAgent {
         break;
       }
 
-      // ^C on empty buffer — behaviour depends on worker state:
-      // - starting (hello_ack not yet received): cancel the start
-      // - waiting (active, no task, not reserved): reserve instead of stopping
-      // - reserved or active with task: stop (with confirmation if task active)
-      // State 3 with a running query never reaches here — SIGINT handler handles that path.
+      // ^C at a prompt (empty buffer): its meaning depends on the worker state.
+      // ^C while a command or query runs never reaches here: the foreground aborts it.
       if (userInput === "__ctrl_c__") {
-        if (workerController.isStarting) {
-          await workerController.cancelStart();
-        } else if (workerController.isActive) {
-          if (!workerController.hasTask() && !workerController.isReserved) {
-            workerController.reserve();
-          } else {
-            await workerController.stop();
-          }
-        }
+        await workerController.handleCtrlC();
         continue;
       }
 
@@ -488,7 +487,8 @@ export class BrunelAgent {
       }
 
       if (action.type === "command") {
-        const result = await registry.execute(action.name, action.args);
+        // ^C aborts the command's signal; a cancelled command resolves undefined.
+        const result = await foreground.run(signal => registry.execute(action.name, action.args, signal));
         // doExit() is always called here, never inside individual command handlers,
         // so every "exit" return value gets the same terminal cleanup regardless of source.
         if (result === "exit") {
@@ -501,7 +501,7 @@ export class BrunelAgent {
       // User typed a plain prompt → route to AgentController.runQuery.
       if (action.type !== "query") continue;
 
-      await runPrompt(action.prompt);
+      await foreground.run(signal => runPrompt(action.prompt, signal));
 
       // Drain any foreman prompts that arrived during the user's query.
       await drainPendingPrompts();

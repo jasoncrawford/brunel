@@ -11,7 +11,8 @@ import { fmtNum, fmtTaskStats } from "../../../shared/formatters.js";
 import { getConfig } from "../../config.js";
 import type { CommandRegistry } from "./command-controller.js";
 import { Picker, type PickResult } from "../views/picker.js";
-import { WorkspaceController, UserCancelledError } from "./workspace-controller.js";
+import { WorkspaceController } from "./workspace-controller.js";
+import { CancelledError } from "../views/interrupt.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
 
 const _require = createRequire(import.meta.url);
@@ -264,7 +265,8 @@ export class WorkerController extends EventEmitter {
 
   /**
    * Called by main() just before executing a prompt. Stores the AbortController
-   * so interrupt() can abort it, marks the query as running (suppressing the
+   * so foreman messages that end the task (fatal error, cancelled task) can
+   * abort the query (^C aborts it via the routing loop's Foreground), marks the query as running (suppressing the
    * debounce timer from firing a redundant signal), and cancels any pending
    * debounce (those events will drain into the queue via notifyQueryEnd()).
    */
@@ -331,17 +333,24 @@ export class WorkerController extends EventEmitter {
   }
 
   /**
-   * Abort the currently running query, if any.
-   * Returns true if a query was aborted, false if no query was running.
-   * Called by the SIGINT handler so ^C interrupts the current query
-   * rather than shutting down the worker.
+   * Act on ^C typed at a visible prompt (or the empty waiting prompt), which
+   * means something different in each worker state:
+   * - starting (no hello_ack yet): cancel the start
+   * - waiting (no task, not reserved): reserve, so the user gets a prompt
+   * - reserved, or working on a task: stop worker mode (confirming first if a task is active)
+   * - stopped: nothing
+   * ^C while a command or query runs never gets here: it aborts that operation (see Foreground).
    */
-  interrupt(): boolean {
-    if (this.currentAc) {
-      this.currentAc.abort();
-      return true;
+  async handleCtrlC(): Promise<void> {
+    if (this.isStarting) {
+      await this.cancelStart();
+    } else if (!this._isActive) {
+      return;
+    } else if (!this.hasTask() && !this._isReserved) {
+      this.reserve();
+    } else {
+      await this.stop();
     }
-    return false;
   }
 
   /**
@@ -492,7 +501,7 @@ export class WorkerController extends EventEmitter {
    * Complete the current task, then prompt the user for what to do next.
    *
    * First asks (once) before discarding uncommitted or unpushed work in the
-   * workspace: declining throws UserCancelledError and keeps the task open.
+   * workspace: declining throws CancelledError and keeps the task open.
    * Completing doesn't reset the workspace; that happens before the worker
    * becomes ready or claims a task (ensureWorkspacePrepared), or on exit, and
    * won't ask again unless the workspace has changed since (see WorkspaceController.confirmDiscard).
@@ -507,11 +516,11 @@ export class WorkerController extends EventEmitter {
    * Returns 'task-complete' if the worker should remain (or become) idle,
    * 'exit' if the user chose to quit, or undefined if no task was assigned.
    */
-  async completeCurrentTask(nextState: "ready" | "reserved" = "ready"): Promise<"task-complete" | "exit" | undefined> {
+  async completeCurrentTask(nextState: "ready" | "reserved" = "ready", signal?: AbortSignal): Promise<"task-complete" | "exit" | undefined> {
     if (!this.currentTaskId) return undefined;
     if (this.workspaceController && !await this.workspaceController.confirmDiscard()) {
       this.display.print(c.amber("Task not marked complete."));
-      throw new UserCancelledError();
+      throw new CancelledError();
     }
     const { taskInputTokens, taskOutputTokens, taskCostUsd } = this.agentStatus;
     const hasStats = taskInputTokens > 0 || taskOutputTokens > 0 || taskCostUsd != null;
@@ -536,7 +545,7 @@ export class WorkerController extends EventEmitter {
     await this.agentStatus.refreshBranch();
     // When called with "reserved", skip the picker — caller handles next action.
     if (nextState === "reserved") return "task-complete";
-    return this.promptAfterTaskComplete();
+    return this.promptAfterTaskComplete(signal);
   }
 
   /**
@@ -548,7 +557,7 @@ export class WorkerController extends EventEmitter {
    *
    * Option 1 ("Claim a specific task:") uses inline text entry via textEntryIndex: 1.
    */
-  private async promptAfterTaskComplete(): Promise<"task-complete" | "exit"> {
+  private async promptAfterTaskComplete(signal?: AbortSignal): Promise<"task-complete" | "exit"> {
     // task_complete was already sent to the foreman by completeCurrentTask().
     const options = [
       "Wait to be assigned the next task",
@@ -561,7 +570,7 @@ export class WorkerController extends EventEmitter {
 
     if (result.type === "other") {
       const taskId = result.text.trim();
-      if (taskId && await this.prepareForNewTask()) this.claimAfterTask(taskId);
+      if (taskId && await this.prepareForNewTask(signal)) this.claimAfterTask(taskId);
       return "task-complete";
     }
 
@@ -574,7 +583,7 @@ export class WorkerController extends EventEmitter {
         await this.stop();
         return "exit";
       default:
-        if (await this.prepareForNewTask()) {
+        if (await this.prepareForNewTask(signal)) {
           this.sendWorkerReady();
           this._setIdleState();
           this._printWaitingMessage();
@@ -598,11 +607,11 @@ export class WorkerController extends EventEmitter {
    * agreed to discard this same work) and lets ^C cancel. Returns false, having printed why, if
    * preparing was declined, cancelled or failed.
    */
-  private async ensureWorkspacePrepared(): Promise<boolean> {
+  private async ensureWorkspacePrepared(signal?: AbortSignal): Promise<boolean> {
     if (!this.needsPrepare) return true;
     this._preparing = true;
     try {
-      await this.workspaceController!.prepare();
+      await this.workspaceController!.prepare(signal);
     } catch {
       return false; // prepare() has already said why
     } finally {
@@ -618,8 +627,8 @@ export class WorkerController extends EventEmitter {
    * was assigned meanwhile (a race with the foreman), returns false: the task's
    * prompt is already queued, or the task is released if the workspace isn't clean.
    */
-  private async prepareForNewTask(): Promise<boolean> {
-    const ok = await this.ensureWorkspacePrepared();
+  private async prepareForNewTask(signal?: AbortSignal): Promise<boolean> {
+    const ok = await this.ensureWorkspacePrepared(signal);
     if (!this._isActive) return false; // worker mode stopped meanwhile (e.g. fatal foreman_error)
     if (this.currentTaskId) {
       if (!ok) this.releaseUnstartedTask();
@@ -667,8 +676,8 @@ export class WorkerController extends EventEmitter {
    * Prepare the workspace, then drop the current task (abandoning it). Returns
    * false, keeping the task, if preparing was declined, cancelled or failed.
    */
-  private async abandonTaskWithCleanWorkspace(): Promise<boolean> {
-    if (!await this.ensureWorkspacePrepared()) return false;
+  private async abandonTaskWithCleanWorkspace(signal?: AbortSignal): Promise<boolean> {
+    if (!await this.ensureWorkspacePrepared(signal)) return false;
     this.dropTask();
     return true;
   }
@@ -687,11 +696,11 @@ export class WorkerController extends EventEmitter {
    * starts the assigned task; if preparing doesn't succeed, stays reserved and
    * releases any assigned task.
    */
-  async runPendingPrepare(): Promise<void> {
+  async runPendingPrepare(signal?: AbortSignal): Promise<void> {
     if (!this._prepareRequested) return;
     this._prepareRequested = false;
     if (!this._isActive) return;
-    if (!await this.prepareForNewTask()) return;
+    if (!await this.prepareForNewTask(signal)) return;
     this.sendWorkerReady();
     this._setIdleState();
     this._printWaitingMessage();
@@ -712,7 +721,7 @@ export class WorkerController extends EventEmitter {
   // ── Lifecycle ─────────────────────────────────────────────────────────────
 
   /** Connect to the foreman and begin accepting tasks. */
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
     if (this._isActive) {
       this.display.print(c.amber("Worker mode is already active."));
       return;
@@ -727,7 +736,7 @@ export class WorkerController extends EventEmitter {
       ));
       return;
     }
-    if (!await this.ensureWorkspacePrepared()) {
+    if (!await this.ensureWorkspacePrepared(signal)) {
       this.display.print(c.amber("Worker mode not started."));
       return;
     }
@@ -761,7 +770,7 @@ export class WorkerController extends EventEmitter {
       if (choice === "cancel") return;
       if (choice === "complete-and-quit") {
         try { goodbyeOpts = await this.buildCompleteGoodbyeOpts(); } catch (err) {
-          if (err instanceof UserCancelledError) return;
+          if (err instanceof CancelledError) return;
           throw err;
         }
       }
@@ -802,9 +811,9 @@ export class WorkerController extends EventEmitter {
       description: "Start accepting tasks from the foreman",
       aliases: ["ready"],
       canRunFromArgs: true,
-      handler: async () => {
+      handler: async (_args, signal) => {
         if (!this._isActive) {
-          await this.start();
+          await this.start(signal);
           return undefined;
         }
         if (this.hasTask()) {
@@ -815,24 +824,19 @@ export class WorkerController extends EventEmitter {
               const idx = await this.picker!.pick(["Yes, complete and wait for new tasks", "No, just wait for new tasks", "Cancel"]);
               if (idx === 2) return undefined;
               if (idx === 0) {
-                try {
-                  await this.completeCurrentTask("reserved");
-                } catch (err) {
-                  if (err instanceof UserCancelledError) return undefined;
-                  throw err;
-                }
-              } else if (!await this.abandonTaskWithCleanWorkspace()) {
+                await this.completeCurrentTask("reserved", signal);
+              } else if (!await this.abandonTaskWithCleanWorkspace(signal)) {
                 return undefined;
               }
             } else {
               this.display.print(c.amber(`\nCurrently assigned task #${taskInfo.taskNumber}. Abandon this task?`));
               const idx = await this.picker!.pick(["Yes, abandon and wait for new tasks", `No, stay with task #${taskInfo.taskNumber}`]);
               if (idx !== 0) return undefined;
-              if (!await this.abandonTaskWithCleanWorkspace()) return undefined;
+              if (!await this.abandonTaskWithCleanWorkspace(signal)) return undefined;
             }
           }
         }
-        if (!await this.prepareForNewTask()) return undefined;
+        if (!await this.prepareForNewTask(signal)) return undefined;
         this.sendWorkerReady();
         this.transitionToIdle();
         return undefined;
@@ -851,7 +855,7 @@ export class WorkerController extends EventEmitter {
     registry.register("claim", {
       description: "Claim a specific task by ID (--force to take it from another active worker)",
       canRunFromArgs: true,
-      handler: async (args: string) => {
+      handler: async (args, signal) => {
         const claim = parseClaimArgs(args);
         if (!claim) {
           this.display.print(c.boldRed("Usage: /worker:claim <taskId> [--force]"));
@@ -864,19 +868,14 @@ export class WorkerController extends EventEmitter {
             const choice = await this.confirmTaskClaim(taskInfo);
             if (choice === "cancel") return undefined;
             if (choice === "complete-and-claim") {
-              try {
-                // Complete with "reserved" so foreman doesn't auto-assign
-                // while we're about to claim a specific task.
-                await this.completeCurrentTask("reserved");
-              } catch (err) {
-                if (err instanceof UserCancelledError) return undefined;
-                throw err;
-              }
+              // Complete with "reserved" so foreman doesn't auto-assign
+              // while we're about to claim a specific task.
+              await this.completeCurrentTask("reserved", signal);
               // currentTaskId is now cleared; fall through to claim below
             } else {
               // "claim" — abandon current task: signal foreman and reconnect with new claim.
               // Prepare the workspace first; if that doesn't succeed, keep the task.
-              if (!await this.ensureWorkspacePrepared()) return undefined;
+              if (!await this.ensureWorkspacePrepared(signal)) return undefined;
               this._pendingClaim = claim;
               this.sendGoodbye();
               this.dropTask();
@@ -888,11 +887,11 @@ export class WorkerController extends EventEmitter {
         if (!this._isActive) {
           // Include the claim in the hello so it's atomic with registration.
           this._pendingClaim = claim;
-          await this.start();
+          await this.start(signal);
           if (!this._isActive) this._pendingClaim = undefined;
           return undefined;
         }
-        if (!await this.prepareForNewTask()) return undefined;
+        if (!await this.prepareForNewTask(signal)) return undefined;
         if (this.connectionState === "registered") {
           this.sendClaimTask(taskId, { force: claim.force });
         } else {
@@ -904,15 +903,12 @@ export class WorkerController extends EventEmitter {
     registry.register("complete", {
       description: "Mark the current task as done",
       aliases: ["done"],
-      handler: async () => {
+      handler: async (_args, signal) => {
         if (!this._isActive) {
           this.display.print(c.boldRed("Not connected to a foreman."));
           return undefined;
         }
-        try { return await this.completeCurrentTask(); } catch (err) {
-          if (err instanceof UserCancelledError) return undefined;
-          throw err;
-        }
+        return this.completeCurrentTask("ready", signal);
       },
     });
     registry.register("resume-events", {

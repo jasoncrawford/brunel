@@ -7,6 +7,7 @@ import { Workspace, confirmIfUnsafe } from "../src/agent/models/workspace.js";
 import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 import { stripAnsi } from "./helpers.js";
+import { CancelledError } from "../src/agent/views/interrupt.js";
 
 vi.mock("node:child_process", () => ({
   execFile: vi.fn(),
@@ -774,12 +775,11 @@ describe("/workspace:create — ^C", () => {
       const display = { print: vi.fn(), printForemanMessage: vi.fn() };
       const reg = new CommandRegistry();
       new WorkspaceController(ws, display, { verbose: false }).registerCommands(reg.scoped("workspace"));
-      const listenersBefore = process.stdin.listenerCount("data");
-
-      const p = reg.execute("workspace:create", "");
+      const ac = new AbortController();
+      const p = reg.execute("workspace:create", "", ac.signal);
       await vi.waitFor(() => expect(fs.existsSync(path.join(ws.dir, ".git"))).toBe(true));
-      process.stdin.emit("data", "\x03");
-      await p;
+      ac.abort(new CancelledError()); // ^C (see Foreground)
+      await expect(p).rejects.toBeInstanceOf(CancelledError);
 
       expect(fs.existsSync(ws.dir)).toBe(false);
       expect(ws.isCreated).toBe(false);
@@ -787,7 +787,6 @@ describe("/workspace:create — ^C", () => {
       const printed = display.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
       expect(printed).toContain("Workspace creation cancelled");
       expect(printed).not.toContain("Workspace created");
-      expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
     } finally {
       chdirSpy.mockRestore();
     }

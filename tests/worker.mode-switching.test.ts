@@ -46,9 +46,9 @@ const capturedControllers = vi.hoisted(() => ({
 vi.mock("../src/agent/controllers/worker-controller.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/agent/controllers/worker-controller.js")>();
   class CapturingController extends actual.WorkerController {
-    override async start(): Promise<void> {
+    override async start(signal?: AbortSignal): Promise<void> {
       const wasActive = this.isActive;
-      await super.start();
+      await super.start(signal);
       if (!wasActive && this.isActive) capturedControllers.list.push(this);
     }
   }
@@ -97,6 +97,7 @@ import { Input } from "../src/agent/views/input.js";
 import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
+import { Workspace } from "../src/agent/models/workspace.js";
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -480,5 +481,87 @@ describe("worker mode switching", () => {
     }
 
     expect(exitCalled).toBe(false);
+  });
+});
+
+// ── ^C while a foreground operation runs ─────────────────────────────────────
+
+describe("^C while a command or query runs (the routing loop owns ^C)", () => {
+  beforeEach(() => {
+    capturedControllers.list = [];
+    createdSockets.list = [];
+    makeMocks();
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("aborts a slow command that honours its signal, returns to the prompt, and leaves no stdin listener behind", async () => {
+    const promptsUsed: string[] = [];
+    let listenersAtFirstPrompt = 0;
+    let listenersAfterCommand = -1;
+    let prepareSignal: AbortSignal | undefined;
+    mockInput.ask.mockImplementation((promptStr: string) => {
+      promptsUsed.push(promptStr);
+      if (promptsUsed.length === 1) {
+        listenersAtFirstPrompt = process.stdin.listenerCount("data");
+        // The workspace's clone blocks until its signal aborts.
+        const ws = vi.mocked(Workspace).mock.results.at(-1)!.value as { prepare: ReturnType<typeof vi.fn> };
+        ws.prepare.mockImplementation((signal: AbortSignal) => new Promise((_resolve, reject) => {
+          prepareSignal = signal;
+          signal.addEventListener("abort", () => reject(signal.reason));
+        }));
+        void vi.waitFor(() => expect(prepareSignal).toBeDefined()).then(() => process.stdin.emit("data", "\x03"));
+        return Promise.resolve("/worker:start");
+      }
+      if (promptsUsed.length === 2) listenersAfterCommand = process.stdin.listenerCount("data");
+      return Promise.resolve("__eof__");
+    });
+    const agent = newAgent();
+    const printSpy = vi.spyOn(agent.display, "print");
+
+    await runAgent(false, agent);
+
+    expect(prepareSignal!.aborted).toBe(true);
+    expect(createdSockets.list).toHaveLength(0); // never connected
+    expect(promptsUsed[1]).toBe("\n> "); // back at the REPL prompt
+    expect(listenersAfterCommand).toBe(listenersAtFirstPrompt);
+    const output = printSpy.mock.calls.map(c => String(c[0])).join("\n");
+    expect(output).toContain("Workspace creation cancelled");
+    expect(output).toContain("Worker mode not started.");
+  });
+
+  it("interrupts a running query exactly once, without also reserving or stopping the worker", async () => {
+    let queryAborts = 0;
+    const runQuery = vi.fn().mockImplementation((_prompt: string, _sid: unknown, ac: AbortController) =>
+      new Promise((resolve) => {
+        ac.signal.addEventListener("abort", () => {
+          queryAborts++;
+          resolve({ sessionId: undefined, stats: { inputTokens: 0, outputTokens: 0 }, stallRetry: false });
+        });
+      }));
+    vi.mocked(AgentController).mockImplementation(function() {
+      return { runQuery } as unknown as AgentController;
+    });
+
+    const promptsUsed: string[] = [];
+    mockInput.ask.mockImplementation((promptStr: string) => {
+      promptsUsed.push(promptStr);
+      if (promptsUsed.length === 1) return Promise.resolve("/worker:start");
+      if (promptsUsed.length === 2) {
+        ackHello();
+        void vi.waitFor(() => expect(runQuery).toHaveBeenCalled()).then(() => process.stdin.emit("data", "\x03"));
+        return Promise.resolve("do some work"); // typed while waiting
+      }
+      return Promise.resolve("__eof__");
+    });
+
+    await runAgent(false);
+
+    expect(runQuery).toHaveBeenCalledOnce();
+    expect(queryAborts).toBe(1);
+    expect(sentTypes()).not.toContain("worker_reserved");
+    expect(promptsUsed[2]).toBe(""); // still waiting for a task, not reserved or stopped
   });
 });

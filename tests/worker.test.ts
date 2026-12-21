@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "events";
 import { WorkerController, WorkerControllerOptions } from "../src/agent/controllers/worker-controller.js";
-import { UserCancelledError } from "../src/agent/controllers/workspace-controller.js";
+import { CancelledError } from "../src/agent/views/interrupt.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
@@ -71,10 +71,13 @@ function sentMessageTypes(ws: FakeWs, from = 0): string[] {
 }
 
 /** Collect the handlers a WorkerController registers, keyed by command name. */
-function commandHandlers(ctrl: WorkerController): Record<string, (args: string) => Promise<unknown>> {
-  const handlers: Record<string, (args: string) => Promise<unknown>> = {};
+type TestHandler = (args: string, signal?: AbortSignal) => Promise<unknown>;
+function commandHandlers(ctrl: WorkerController): Record<string, TestHandler> {
+  const handlers: Record<string, TestHandler> = {};
   ctrl.registerCommands({
-    register: (name: string, def: { handler: (args: string) => Promise<unknown> }) => { handlers[name] = def.handler; },
+    register: (name: string, def: { handler: (args: string, signal: AbortSignal) => Promise<unknown> }) => {
+      handlers[name] = (args, signal = new AbortController().signal) => def.handler(args, signal);
+    },
   } as unknown as import("../src/agent/controllers/command-controller.js").CommandRegistry);
   return handlers;
 }
@@ -1202,9 +1205,10 @@ describe("hello_ack handshake — buffering", () => {
       (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
 
       sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "cancelled" });
-      const preparing = ctrl.runPendingPrepare();
+      const ac = new AbortController();
+      const preparing = ctrl.runPendingPrepare(ac.signal);
       await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
-      process.stdin.emit("data", "\x03");
+      ac.abort(new CancelledError()); // ^C (see Foreground)
       await preparing;
 
       expect(sentMessageTypes(ws)).not.toContain("worker_ready");
@@ -1475,14 +1479,6 @@ describe("debounce", () => {
 // ── notifyQueryStart / notifyQueryEnd ─────────────────────────────────────────
 
 describe("notifyQueryStart / notifyQueryEnd", () => {
-  it("notifyQueryStart stores the AbortController for interrupt()", () => {
-    const ac = new AbortController();
-    session.notifyQueryStart(ac);
-    expect(session.interrupt()).toBe(true);
-    expect(ac.signal.aborted).toBe(true);
-    session.notifyQueryEnd(true);
-  });
-
   it("notifyQueryEnd with aborted=true does not drain pending events into prompts", () => {
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue: makeIssue() });
     session.takeNextPrompt();
@@ -1505,40 +1501,6 @@ describe("notifyQueryStart / notifyQueryEnd", () => {
 
     session.notifyQueryEnd(false); // not aborted
     expect(session.hasPendingPrompts()).toBe(true);
-  });
-
-  it("notifyQueryEnd clears interrupt() (returns false after query ends)", () => {
-    const ac = new AbortController();
-    session.notifyQueryStart(ac);
-    session.notifyQueryEnd(false);
-    expect(session.interrupt()).toBe(false);
-  });
-});
-
-// ── interrupt() ───────────────────────────────────────────────────────────────
-
-describe("interrupt()", () => {
-  it("returns false when no query is running", () => {
-    expect(session.interrupt()).toBe(false);
-  });
-
-  it("returns true and aborts the AbortController when a query is running", () => {
-    const ac = new AbortController();
-    session.notifyQueryStart(ac);
-
-    const result = session.interrupt();
-    expect(result).toBe(true);
-    expect(ac.signal.aborted).toBe(true);
-
-    session.notifyQueryEnd(true); // clean up
-  });
-
-  it("returns false after the query finishes", () => {
-    const ac = new AbortController();
-    session.notifyQueryStart(ac);
-    session.notifyQueryEnd(false);
-
-    expect(session.interrupt()).toBe(false);
   });
 });
 
@@ -1881,7 +1843,7 @@ describe("workspace slash commands in WorkerController", () => {
     const wc = new WorkspaceController(workspace, display, { verbose: false });
     const wsReg2 = new CommandRegistry();
     wc.registerCommands(wsReg2.scoped("workspace"));
-    await wsReg2.execute("workspace:reset", "");
+    await expect(wsReg2.execute("workspace:reset", "")).rejects.toBeInstanceOf(CancelledError);
     expect(workspace.prepare).not.toHaveBeenCalled();
   });
 
@@ -1929,11 +1891,11 @@ describe("start(): ^C during workspace creation", () => {
     const workspace = makeSlowWorkspace();
     const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
     const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: localWsFactory });
-    const listenersBefore = process.stdin.listenerCount("data");
-    const started = ctrl.start();
+    const ac = new AbortController();
+    const started = ctrl.start(ac.signal);
     await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
 
-    process.stdin.emit("data", "\x03");
+    ac.abort(new CancelledError()); // ^C (see Foreground)
     await started;
 
     const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
@@ -1944,20 +1906,6 @@ describe("start(): ^C during workspace creation", () => {
     const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
     expect(printed).toContain("Workspace creation cancelled");
     expect(printed).toContain("Worker mode not started");
-    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
-  });
-
-  it("ignores other keystrokes during creation", async () => {
-    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
-    const workspace = makeSlowWorkspace();
-    const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
-    const ctrl = new WorkerController(new AgentStatus({}), localDisplay, undefined, wc, "owner/repo", { wsFactory: vi.fn() });
-    void ctrl.start();
-    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
-    process.stdin.emit("data", "x");
-    const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
-    expect(signal.aborted).toBe(false);
-    process.stdin.emit("data", "\x03"); // clean up
   });
 });
 
@@ -1988,7 +1936,7 @@ describe("completing a task with a workspace", () => {
     const { ws, ctrl } = await startWithTask(workspace);
     (workspace.confirm as ReturnType<typeof vi.fn>).mockResolvedValue(false);
 
-    await expect(ctrl.completeCurrentTask(nextState)).rejects.toBeInstanceOf(UserCancelledError);
+    await expect(ctrl.completeCurrentTask(nextState)).rejects.toBeInstanceOf(CancelledError);
     expect(sentMessageTypes(ws)).not.toContain("task_complete");
     expect(ctrl.hasTask()).toBe(true);
     expect(workspace.prepare).not.toHaveBeenCalled();
@@ -2033,11 +1981,10 @@ describe("completing a task with a workspace", () => {
     const workspace = makeMockWorkspace();
     const { ws, ctrl } = await startWithTask(workspace);
     (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
-    const listenersBefore = process.stdin.listenerCount("data");
-
-    const completing = ctrl.completeCurrentTask();
+    const ac = new AbortController();
+    const completing = ctrl.completeCurrentTask("ready", ac.signal);
     await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
-    process.stdin.emit("data", "\x03");
+    ac.abort(new CancelledError()); // ^C (see Foreground)
     await completing;
 
     const signal = (workspace.prepare as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
@@ -2046,7 +1993,6 @@ describe("completing a task with a workspace", () => {
     expect(sentMessageTypes(ws)).not.toContain("worker_ready");
     expect(ctrl.hasTask()).toBe(false);
     expect(ctrl.isReserved).toBe(true);
-    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
   });
 
   it("'Stop working for now' doesn't reset; the next /worker:start does", async () => {
@@ -2436,7 +2382,7 @@ describe("stop — complete-and-quit", () => {
   it("complete-and-quit: skips afterTask (workspace is about to be destroyed anyway)", async () => {
     // afterTask (workspace reset) is not called during complete-and-quit because
     // the workspace will be destroyed when the process exits — resetting first is wasteful.
-    const afterTask = vi.fn().mockRejectedValue(new UserCancelledError());
+    const afterTask = vi.fn().mockRejectedValue(new CancelledError());
     const s = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory, afterTask });
     await s.start();
     sendMsg(fakeWs, { type: "task_assigned", taskId: "42", issue: makeIssue() });
@@ -3774,9 +3720,10 @@ describe("/worker:claim: ^C during the workspace reset after completing", () => 
       (workspace as unknown as { prepare: unknown }).prepare = blockUntilAborted();
       const sendCountBefore = fakeWs.send.mock.calls.length;
 
-      const claiming = commandHandlers(ctrl)["claim"]!("7");
+      const ac = new AbortController();
+      const claiming = commandHandlers(ctrl)["claim"]!("7", ac.signal);
       await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
-      process.stdin.emit("data", "\x03");
+      ac.abort(new CancelledError()); // ^C (see Foreground)
       await claiming;
 
       const types = sentMessageTypes(fakeWs, sendCountBefore);

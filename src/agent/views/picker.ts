@@ -1,6 +1,7 @@
 import stringWidth from "string-width";
 import stripAnsi from "strip-ansi";
 import { s } from "./style.js";
+import { readKeys, stopReadingKeys } from "./interrupt.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -294,7 +295,7 @@ export class Picker {
         done = true;
         unsubscribeAbort();
         menu.close();
-        process.stdin.removeListener("data", onData);
+        stopReadingKeys(onData);
         display?.stopPicker();
       }
 
@@ -363,7 +364,7 @@ export class Picker {
         }
       }
 
-      process.stdin.on("data", onData);
+      readKeys(onData);
     });
   }
 
@@ -404,7 +405,7 @@ export class Picker {
         done = true;
         unsubscribeAbort();
         menu.close();
-        process.stdin.removeListener("data", onData);
+        stopReadingKeys(onData);
         display?.stopPicker();
       }
 
@@ -441,7 +442,7 @@ export class Picker {
         }
       }
 
-      process.stdin.on("data", onData);
+      readKeys(onData);
     });
   }
 
@@ -526,7 +527,7 @@ export class Picker {
         done = true;
         unsubscribeAbort();
         menu.close();
-        process.stdin.removeListener("data", onData);
+        stopReadingKeys(onData);
         display?.stopPicker();
       }
 
@@ -597,7 +598,7 @@ export class Picker {
         }
       }
 
-      process.stdin.on("data", onData);
+      readKeys(onData);
     });
   }
 
@@ -681,7 +682,7 @@ export class Picker {
       const { display } = this;
       function finish(erase: boolean) {
         done = true;
-        process.stdin.removeListener("data", onData);
+        stopReadingKeys(onData);
         if (erase) { eraseMenu(); } else { redraw(true); }
         menu.close();
         display?.stopPicker();
@@ -713,7 +714,7 @@ export class Picker {
         }
       }
 
-      process.stdin.on("data", onData);
+      readKeys(onData);
     });
   }
 }

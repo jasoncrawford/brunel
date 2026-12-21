@@ -11,7 +11,6 @@ import { Settings } from "../models/settings.js";
 import type { ModelInfo } from "../models/settings.js";
 import { QueryStats, STALL_THRESHOLD_SECS } from "../models/query-stats.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
-import { onCtrlC } from "../views/interrupt.js";
 
 // ── Plugin path ───────────────────────────────────────────────────────────────
 
@@ -125,6 +124,9 @@ export class AgentController {
    * Run a single prompt through the Claude SDK. Manages the status bar,
    * streams output, handles tool permissions, and returns the session ID
    * so the next turn can resume the same conversation.
+   *
+   * Aborting `abortController` interrupts the query. The routing loop aborts
+   * it on ^C (see Foreground); this method doesn't listen for keys itself.
    */
   async runQuery(
     prompt: string,
@@ -211,11 +213,10 @@ export class AgentController {
       qm.supportedModels().then(models => { this.settings.setCachedModels(models); }).catch(() => {});
     }
 
-    // Register a temporary raw-stdin listener to catch ^C and abort the query.
-    const stopListeningForInterrupt = onCtrlC(() => {
-      (iterable as unknown as { close?: () => void }).close?.();
-      ac.abort();
-    });
+    // However the query is aborted (^C, a stall, the foreman ending the task), stop the SDK process.
+    const closeQuery = () => { (iterable as unknown as { close?: () => void }).close?.(); };
+    if (ac.signal.aborted) closeQuery();
+    else ac.signal.addEventListener("abort", closeQuery, { once: true });
 
     let capturedSessionId = sessionId;
     let resultReceived = false;
@@ -238,7 +239,6 @@ export class AgentController {
         if (!receivedSubstantiveContent) {
           stallRetry = true;
           display.print(c.amber("\n⚠ Connection stalled before receiving a response — retrying…"));
-          (iterable as unknown as { close?: () => void }).close?.();
           ac.abort();
         }
       }
@@ -286,7 +286,7 @@ export class AgentController {
       if (!(err instanceof Error && /aborted by user/i.test(err.message))) throw err;
     } finally {
       clearInterval(stallWatcher);
-      stopListeningForInterrupt();
+      ac.signal.removeEventListener("abort", closeQuery);
       this.currentAbortController = null;
       display.stopBar();
     }

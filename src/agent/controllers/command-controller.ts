@@ -3,7 +3,12 @@
 import fs from "fs";
 
 export type HandlerResult = void | "exit" | "task-complete";
-export type CommandHandler = (args: string) => Promise<HandlerResult>;
+/**
+ * A command handler. `signal` aborts when the user presses ^C while the command
+ * runs (see Foreground in views/interrupt.ts): pass it down to anything slow.
+ * Throwing CancelledError reports that the command was cancelled.
+ */
+export type CommandHandler = (args: string, signal: AbortSignal) => Promise<HandlerResult>;
 
 // ── Argument application ─────────────────────────────────────────────────────
 
@@ -451,11 +456,12 @@ export class CommandRegistry {
   /**
    * Execute a registered command by name.
    * Returns the handler's result, or undefined if the command is not found.
+   * `signal` cancels it (by default, it can't be cancelled).
    */
-  async execute(name: string, args: string): Promise<HandlerResult | undefined> {
+  async execute(name: string, args: string, signal: AbortSignal = new AbortController().signal): Promise<HandlerResult | undefined> {
     const entry = this._root._entries.get(name);
     if (!entry) return undefined;
-    return entry.handler(args);
+    return entry.handler(args, signal);
   }
 
   /**

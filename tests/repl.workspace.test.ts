@@ -9,6 +9,7 @@ import { Workspace } from "../src/agent/models/workspace.js";
 import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
 import { CommandRegistry, CommandController } from "../src/agent/controllers/command-controller.js";
 import { stripAnsi } from "./helpers.js";
+import { CancelledError } from "../src/agent/views/interrupt.js";
 
 const WORKSPACE_DIR = "/base";
 const SESSION_ID = "test-session-uuid";
@@ -110,12 +111,24 @@ describe("workspace:reset", () => {
       signal?.addEventListener("abort", () => reject(signal.reason));
     }));
     makeAndRegister(ws);
-    const p = registry.registry.execute("workspace:reset", "");
+    const ac = new AbortController();
+    const p = registry.registry.execute("workspace:reset", "", ac.signal);
     await vi.waitFor(() => expect(ws.prepare).toHaveBeenCalled());
-    process.stdin.emit("data", "\x03");
-    await p;
+    ac.abort(new CancelledError()); // ^C (see Foreground)
+    await expect(p).rejects.toBeInstanceOf(CancelledError);
     const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
     expect(printed).toContain("Workspace reset cancelled");
+    expect(printed).not.toContain("Workspace reset to main");
+  });
+
+  it("reports a failed reset without throwing out of the command", async () => {
+    const ws = makeWorkspace();
+    ws.isCreated = true;
+    vi.mocked(ws.prepare).mockRejectedValue(new Error("network down"));
+    makeAndRegister(ws);
+    await expect(registry.registry.execute("workspace:reset", "")).resolves.toBeUndefined();
+    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).toContain("Workspace reset failed: network down");
     expect(printed).not.toContain("Workspace reset to main");
   });
 
@@ -124,7 +137,7 @@ describe("workspace:reset", () => {
     ws.isCreated = true;
     vi.mocked(ws.checkSafety).mockResolvedValue({ uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false });
     makeAndRegister(ws);
-    await registry.registry.execute("workspace:reset", "");
+    await expect(registry.registry.execute("workspace:reset", "")).rejects.toBeInstanceOf(CancelledError);
     expect(ws.prepare).not.toHaveBeenCalled();
   });
 });
