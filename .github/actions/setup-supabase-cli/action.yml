@@ -1,0 +1,16 @@
+name: Set up Supabase CLI
+description: >-
+  Install the Supabase CLI at the version pinned by the `supabase`
+  devDependency in package-lock.json, so Dependabot manages upgrades.
+  Requires the repo to be checked out first; does not need `npm ci`.
+
+runs:
+  using: composite
+  steps:
+    - id: supabase-version
+      shell: bash
+      run: echo "version=$(jq -r '.packages["node_modules/supabase"].version' package-lock.json)" >> "$GITHUB_OUTPUT"
+
+    - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+      with:
+        version: ${{ steps.supabase-version.outputs.version }}

@@ -134,10 +134,12 @@ git tag vX.Y.Z && git push --tags
 Supabase (hosted Postgres). Migrations live in `supabase/migrations/`. After adding a migration, `src/database.types.ts` is regenerated automatically by CI (`.github/workflows/regen-db-types.yml`) and committed back to the PR branch. To regenerate locally:
 
 ```
-supabase gen types typescript > src/database.types.ts   # Supabase CLI v3: local stack by default
+npx supabase gen types typescript > src/database.types.ts   # Supabase CLI v3: local stack by default
 ```
 
-Most tests run without Supabase. DB tests (`db.*.test.ts`, `pipeline.test.ts`) require `supabase start`.
+Most tests run without Supabase. DB tests (`db.*.test.ts`, `pipeline.test.ts`) require `npx supabase start`.
+
+**Supabase CLI version** is pinned by the `supabase` devDependency. Workflows install it via the local composite action `.github/actions/setup-supabase-cli`, which reads the exact version from `package-lock.json` and passes it to `supabase/setup-cli`, so Dependabot upgrades the CLI the same way it upgrades other packages. Never use `version: latest` (`tests/workflows.supabase-cli.test.ts` enforces this). Run `npx supabase` locally to use the same version as CI.
 
 ## Type system
 

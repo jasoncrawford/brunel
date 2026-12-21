@@ -21,7 +21,10 @@ updates:
           - "@types/*"
 
   - package-ecosystem: "github-actions"
-    directory: "/"
+    # "/" covers .github/workflows; local composite actions must be listed.
+    directories:
+      - "/"
+      - "/.github/actions/setup-supabase-cli"
     schedule:
       interval: "weekly"
       day: "monday"

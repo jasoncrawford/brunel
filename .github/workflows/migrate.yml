@@ -15,9 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
-        with:
-          version: latest
+      - uses: ./.github/actions/setup-supabase-cli
 
       # Supabase CLI v3: `db push` targets the local stack unless --remote is
       # passed. --remote=<ref> resolves the project via the Management API
