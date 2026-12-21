@@ -322,6 +322,50 @@ describe("handleReadyHello", () => {
   });
 });
 
+// ── socket closed before registration ─────────────────────────────────────────
+
+describe("socket closed before registration", () => {
+  // The hello path awaits network/DB calls before registering. If the socket
+  // closed meanwhile, its close event has already fired, so a registered worker
+  // would never be removed. The handlers must not register it.
+  function closedWs() {
+    return { send: vi.fn(), close: vi.fn(), readyState: 3 } as any;
+  }
+
+  it("handleReadyHello does not register the worker or send hello_ack", async () => {
+    const { wss, sendMsg } = makeDeps(taskManager);
+    await wss.handleReadyHello("w1", closedWs(), taskManager.repo);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect(helloAck(sendMsg)).toBeUndefined();
+  });
+
+  it("handleReservedHello does not register the worker", async () => {
+    const { wss, sendMsg } = makeDeps(taskManager);
+    await wss.handleReservedHello("w1", closedWs(), taskManager.repo);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect(helloAck(sendMsg)).toBeUndefined();
+  });
+
+  it("handleAssignedHello does not register the worker or reclaim the task", async () => {
+    await seedTask({ task_id: "10", issue_number: 10, worker_id: "w1", assigned_at: new Date().toISOString() });
+    const assignSpy = vi.spyOn(Task.prototype, "assign");
+    const { wss, sendMsg } = makeDeps(taskManager);
+    await wss.handleAssignedHello("w1", "10", closedWs(), taskManager.repo);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect(assignSpy).not.toHaveBeenCalled();
+    expect(helloAck(sendMsg)).toBeUndefined();
+  });
+
+  it("handleReviveHello does not register the worker", async () => {
+    await seedWorker({ worker_id: "w1", repo_id: taskManager.repo.id });
+    await seedTask({ task_id: "10", issue_number: 10, worker_id: "w1", assigned_at: new Date().toISOString() });
+    const { wss, sendMsg } = makeDeps(taskManager);
+    await wss.handleReviveHello("w1", closedWs(), taskManager.repo);
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect(sendMsg).not.toHaveBeenCalled();
+  });
+});
+
 // ── repo stored on Worker ──────────────────────────────────────────────────────
 
 describe("repo stored on Worker", () => {

@@ -970,6 +970,29 @@ describe("worker_goodbye", () => {
     expect(Worker.fromRegistry("w1")).toBeUndefined();
   });
 
+  it("reverts the worker's current task when goodbye has no taskId", async () => {
+    // The worker may say goodbye before it receives a task_assigned the foreman already sent.
+    await makeTask(taskManager, 1);
+    const ws = await connect();
+    await helloAndAwaitAssignment(ws);
+
+    send(ws, { type: "worker_goodbye", workerId: "w1" });
+    await waitUntil(() => !Worker.fromRegistry("w1"));
+
+    expect((await findTask("1"))?.status).toBe("pending");
+  });
+
+  it("does not complete the worker's current task when goodbye has task_complete but no taskId", async () => {
+    await makeTask(taskManager, 1);
+    const ws = await connect();
+    await helloAndAwaitAssignment(ws);
+
+    send(ws, { type: "worker_goodbye", workerId: "w1", task_complete: true });
+    await waitUntil(() => !Worker.fromRegistry("w1"));
+
+    expect((await findTask("1"))?.status).toBe("pending");
+  });
+
   it("reverted task is immediately assigned to a waiting idle worker", async () => {
     await makeTask(taskManager, 1);
 
@@ -993,6 +1016,54 @@ describe("worker_goodbye", () => {
     expect(Worker.fromRegistry("worker-a")).toBeUndefined();
     expect((await findTask("1"))?.status).toBe("assigned");
     expect((await findTask("1"))?.workerId).toBe("worker-b");
+  });
+});
+
+describe("worker disconnects during hello handshake", () => {
+  /** Delay Repo.findOrCreate until the returned release() is called. */
+  function delayRepoLookup(): { release: () => void } {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const original = Repo.findOrCreate.bind(Repo);
+    vi.spyOn(Repo, "findOrCreate").mockImplementation(async (fullName: string) => {
+      await gate;
+      return original(fullName);
+    });
+    return { release };
+  }
+
+  it("goodbye sent right after hello removes the worker and no task is assigned", async () => {
+    await makeTask(taskManager, 1);
+    const { release } = delayRepoLookup();
+    const ws = await connect();
+    const q = makeQueue(ws);
+    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
+    send(ws, { type: "worker_goodbye", workerId: "w1" });
+    await new Promise((r) => setTimeout(r, 20));
+    release();
+
+    expect((await q.next()).type).toBe("hello_ack");
+    await waitUntil(() => !Worker.fromRegistry("w1"));
+    // Let any assignWork() triggered by the handlers settle.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect((await findTask("1"))?.status).toBe("pending");
+  });
+
+  it("socket closed during hello leaves no worker registered and no task assigned", async () => {
+    await makeTask(taskManager, 1);
+    const { release } = delayRepoLookup();
+    const ws = await connect();
+    send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
+    send(ws, { type: "worker_goodbye", workerId: "w1" });
+    await closeClient(ws);
+    // Wait for the server side to see the close before letting the hello finish.
+    await waitUntil(() => wss.clients.size === 0);
+    release();
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(Worker.fromRegistry("w1")).toBeUndefined();
+    expect((await findTask("1"))?.status).toBe("pending");
   });
 });
 
