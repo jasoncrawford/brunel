@@ -114,6 +114,7 @@ import { Input } from "../src/agent/views/input.js";
 import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
+import { WorkerController } from "../src/agent/controllers/worker-controller.js";
 import { stripAnsi } from "./helpers.js";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -238,7 +239,7 @@ describe("workerMain query error display", () => {
   });
 
   it("query errors are routed through display.print, not console.error", async () => {
-    // runQuery throws → runPrompt catch should call display.print, not console.error.
+    // runQuery throws → the foreground runner should call display.print, not console.error.
     // This prevents status bar text from being appended to the error line (issue #962).
     const runQueryFn = vi.fn().mockRejectedValue(new Error("API Error: Connection refused"));
     installMocks(runQueryFn);
@@ -263,7 +264,7 @@ describe("workerMain query error display", () => {
 
     const errorPrints = printSpy.mock.calls
       .map(([s]) => stripAnsi(String(s ?? "")))
-      .filter((s) => s.includes("ERROR"));
+      .filter((s) => s.includes("Query failed"));
     expect(errorPrints.length).toBeGreaterThan(0);
     expect(errSpy).not.toHaveBeenCalled();
   });
@@ -869,5 +870,210 @@ describe("CLI command dispatch", () => {
 
     expect(printed).not.toContain("brunel-agent");
     expect(printed).not.toContain("Permissions:");
+  });
+});
+
+// Every foreground operation (CLI command, interactive command, query,
+// foreman-requested workspace preparation) runs through one runner that
+// reports its failure once and carries on (issue #1419).
+describe("foreground operation failures", () => {
+  let chdirSpy: ReturnType<typeof vi.spyOn>;
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    makeMockInput();
+    chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("__process_exit__");
+    }) as unknown as ReturnType<typeof vi.spyOn>;
+    vi.mocked(confirmIfUnsafe).mockResolvedValue(true);
+    fakeWorkspace.isCreated = false;
+    vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
+    vi.mocked(fakeWorkspace.checkSafety).mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
+    vi.mocked(fakeWorkspace.create).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+    vi.mocked(fakeWorkspace.prune).mockResolvedValue([]);
+    capturedSession.current = null;
+  });
+
+  afterEach(() => {
+    exitSpy.mockRestore();
+    chdirSpy.mockRestore();
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  function printedBy(agent: BrunelAgent): () => string[] {
+    const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
+    return () => printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s ?? "")));
+  }
+
+  it("a CLI command with exitAfterRunFromArgs that throws prints the error, cleans up, and exits non-zero", async () => {
+    installMocks();
+    fakeWorkspace.isCreated = true; // so doExit() has a workspace to clean up
+    vi.mocked(fakeWorkspace.prune).mockRejectedValueOnce(new Error("EACCES: permission denied"));
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    const code = await agent.start({ command: "workspace:prune", args: "" });
+
+    expect(code).not.toBe(0);
+    expect(printed().filter(l => l.includes("/workspace:prune failed: EACCES: permission denied"))).toHaveLength(1);
+    expect(printed().join("\n")).not.toContain("    at "); // no stack trace
+    expect(fakeWorkspace.destroy).toHaveBeenCalledOnce(); // doExit() ran
+    expect(mockInput.ask).not.toHaveBeenCalled();
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it("a successful CLI command with exitAfterRunFromArgs exits zero", async () => {
+    installMocks();
+    const agent = newAgent();
+    printedBy(agent);
+    expect(await agent.start({ command: "workspace:prune", args: "" })).toBe(0);
+  });
+
+  it("a CLI command without exitAfterRunFromArgs that throws prints the error and starts the REPL", async () => {
+    installMocks();
+    vi.spyOn(WorkerController.prototype, "start").mockRejectedValueOnce(new Error("socket hang up"));
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    const code = await agent.start({ command: "worker:start", args: "" });
+
+    expect(code).toBe(0);
+    expect(printed().filter(l => l.includes("/worker:start failed: socket hang up"))).toHaveLength(1);
+    expect(mockInput.ask).toHaveBeenCalled();
+  });
+
+  it("^C during a CLI command reports nothing as an error", async () => {
+    installMocks();
+    vi.spyOn(WorkerController.prototype, "start").mockImplementationOnce(async (signal?: AbortSignal) => {
+      process.stdin.emit("data", "\x03");
+      throw signal!.reason;
+    });
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    await agent.start({ command: "worker:start", args: "" });
+
+    expect(printed().join("\n")).not.toContain("failed");
+    expect(mockInput.ask).toHaveBeenCalled();
+  });
+
+  it("a query that throws prints its error once and the loop continues", async () => {
+    installMocks(vi.fn().mockRejectedValue(new Error("API Error: Connection refused")));
+    mockInput.ask
+      .mockResolvedValueOnce("/worker:start")
+      .mockResolvedValueOnce("do some work")
+      .mockResolvedValue("__eof__");
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    await agent.start(null);
+
+    expect(printed().filter(l => l.includes("API Error: Connection refused"))).toHaveLength(1);
+    expect(printed().join("\n")).toContain("Query failed: API Error: Connection refused");
+    expect(mockInput.ask).toHaveBeenCalledTimes(3);
+  });
+
+  it("^C during a query reports nothing as an error", async () => {
+    installMocks(vi.fn().mockImplementation(async (_p: string, _s: string | undefined, ac: AbortController) => {
+      process.stdin.emit("data", "\x03");
+      throw ac.signal.reason;
+    }));
+    mockInput.ask
+      .mockResolvedValueOnce("do some work")
+      .mockResolvedValue("__eof__");
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    await agent.start(null);
+
+    expect(printed().join("\n")).not.toMatch(/failed|ERROR/);
+    expect(mockInput.ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("an interactive command that throws prints its error once and the loop continues", async () => {
+    installMocks();
+    vi.mocked(fakeWorkspace.prune).mockRejectedValueOnce(new Error("EACCES: permission denied"));
+    mockInput.ask
+      .mockResolvedValueOnce("/workspace:prune")
+      .mockResolvedValue("__eof__");
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    await agent.start(null);
+
+    expect(printed().filter(l => l.includes("EACCES"))).toEqual(["/workspace:prune failed: EACCES: permission denied"]);
+    expect(mockInput.ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("^C during an interactive command reports nothing as an error", async () => {
+    installMocks();
+    vi.spyOn(WorkerController.prototype, "start").mockImplementationOnce(async (signal?: AbortSignal) => {
+      process.stdin.emit("data", "\x03");
+      throw signal!.reason;
+    });
+    mockInput.ask
+      .mockResolvedValueOnce("/worker:start")
+      .mockResolvedValue("__eof__");
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    await agent.start(null);
+
+    expect(printed().join("\n")).not.toContain("failed");
+    expect(mockInput.ask).toHaveBeenCalledTimes(2);
+  });
+
+  it("a foreman-requested workspace preparation that throws prints its error once and the loop continues", async () => {
+    installMocks();
+    const asks: Array<(v: string | null) => void> = [];
+    mockInput.ask.mockImplementation(() => new Promise<string | null>(r => asks.push(r)));
+    mockInput.cancel.mockImplementation(() => asks.pop()?.(null));
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    const done = agent.start({ command: "worker:start", args: "" });
+    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    const session = capturedSession.current!;
+    vi.spyOn(session, "runPendingPrepare").mockImplementationOnce(async () => {
+      (session as any)._prepareRequested = false;
+      throw new Error("git fetch failed");
+    });
+    (session as any).requestPrepare();
+
+    await vi.waitFor(() => expect(asks).toHaveLength(1)); // back at a prompt
+    await vi.waitFor(() => expect(printed().join("\n")).toContain("git fetch failed"));
+    expect(printed().filter(l => l.includes("git fetch failed"))).toHaveLength(1);
+    asks.pop()!("__eof__");
+    expect(await done).toBe(0);
+  });
+
+  it("^C during a foreman-requested workspace preparation reports nothing as an error", async () => {
+    installMocks();
+    const asks: Array<(v: string | null) => void> = [];
+    mockInput.ask.mockImplementation(() => new Promise<string | null>(r => asks.push(r)));
+    mockInput.cancel.mockImplementation(() => asks.pop()?.(null));
+    const agent = newAgent();
+    const printed = printedBy(agent);
+
+    const done = agent.start({ command: "worker:start", args: "" });
+    await vi.waitFor(() => expect(asks).toHaveLength(1));
+    const session = capturedSession.current!;
+    let prepared = false;
+    vi.spyOn(session, "runPendingPrepare").mockImplementationOnce(async (signal?: AbortSignal) => {
+      (session as any)._prepareRequested = false;
+      prepared = true;
+      process.stdin.emit("data", "\x03");
+      throw signal!.reason;
+    });
+    (session as any).requestPrepare();
+
+    await vi.waitFor(() => expect(prepared).toBe(true));
+    await vi.waitFor(() => expect(asks).toHaveLength(1)); // back at a prompt
+    expect(printed().join("\n")).not.toContain("failed");
+    asks.pop()!("__eof__");
+    await done;
   });
 });

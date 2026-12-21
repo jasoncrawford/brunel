@@ -101,9 +101,11 @@ export class BrunelAgent {
    * to the user typing that slash command). Commands with exitAfterRunFromArgs will
    * exit after running instead of entering the REPL loop. Commands must have
    * canRunFromArgs: true to be invocable this way.
+   *
+   * Resolves with the process exit code once the agent should exit.
    */
 
-  async start(cliCommand: { command: string; args: string } | null): Promise<void> {
+  async start(cliCommand: { command: string; args: string } | null): Promise<number> {
     // Always detect the repo so /worker:start can use it at runtime.
     const repo = await AgentStatus.getRemoteRepo();
     // Show current branch in the minimal status bar before worker mode activates.
@@ -271,15 +273,42 @@ export class BrunelAgent {
       },
     });
 
+    // ── CLI command ───────────────────────────────────────────────────────────
+    //
+    // A command from CLI args (e.g. `brunel worker:start`) is resolved like a
+    // typed one (suffix matching, aliases) and must have canRunFromArgs. An
+    // invalid one is a startup error. A valid one becomes the routing loop's
+    // first action, so it runs (and fails) exactly like a typed command.
+    let pendingCliCommand: { name: string; args: string; exitAfter: boolean } | null = null;
+    if (cliCommand) {
+      const slashResult = this.controller.parseSlashCommand(`/${cliCommand.command}`);
+      let error: string | undefined;
+      if (!slashResult || slashResult.type === "unknown_command") {
+        error = `Unknown command: ${cliCommand.command}`;
+      } else if (slashResult.type === "ambiguous_command") {
+        const options = slashResult.matches.map(m => `/${m}`).join(", ");
+        error = `Ambiguous command: ${cliCommand.command} — did you mean one of: ${options}`;
+      } else if (!registry.lookup(slashResult.name)?.canRunFromArgs) {
+        error = `Command cannot be invoked from command line args: /${slashResult.name}`;
+      } else {
+        pendingCliCommand = {
+          name: slashResult.name,
+          args: cliCommand.args,
+          exitAfter: !!registry.lookup(slashResult.name)?.exitAfterRunFromArgs,
+        };
+      }
+      if (error) {
+        process.stderr.write(`Error: ${error}\n`);
+        await doExit();
+        process.exit(1);
+        return 1;
+      }
+    }
+
     // exitAfterRunFromArgs commands run non-interactively; skip the startup banner,
     // status bar, and stdin setup so they produce only their own output.
-    const skipStartupUI = (() => {
-      if (!cliCommand) return false;
-      const slashResult = this.controller.parseSlashCommand(`/${cliCommand.command}`);
-      if (!slashResult || slashResult.type !== "command") return false;
-      const entry = registry.lookup(slashResult.name);
-      return !!(entry?.exitAfterRunFromArgs);
-    })();
+    // (display.print() falls back to plain console output without them.)
+    const skipStartupUI = !!pendingCliCommand?.exitAfter;
 
     if (!skipStartupUI) {
       tuiStarted = true;
@@ -304,48 +333,13 @@ export class BrunelAgent {
       process.stdin.setEncoding("utf8");
     }
 
-    // ── CLI command dispatch ──────────────────────────────────────────────────
-    //
-    // If a command was specified in CLI args (e.g. `brunel worker:start`), execute
-    // it now using the same resolution logic as the REPL (suffix matching, aliases).
-    // Commands must have canRunFromArgs: true; exitAfterRunFromArgs: true commands
-    // exit after running instead of entering the routing loop.
-
-    if (cliCommand) {
-      const slashResult = this.controller.parseSlashCommand(`/${cliCommand.command}`);
-      if (!slashResult || slashResult.type === "unknown_command") {
-        process.stderr.write(`Error: Unknown command: ${cliCommand.command}\n`);
-        await doExit();
-        process.exit(1);
-        return;
-      }
-      if (slashResult.type === "ambiguous_command") {
-        const options = slashResult.matches.map(m => `/${m}`).join(", ");
-        process.stderr.write(`Error: Ambiguous command: ${cliCommand.command} — did you mean one of: ${options}\n`);
-        await doExit();
-        process.exit(1);
-        return;
-      }
-      const entry = registry.lookup(slashResult.name);
-      if (!entry?.canRunFromArgs) {
-        process.stderr.write(`Error: Command cannot be invoked from command line args: /${slashResult.name}\n`);
-        await doExit();
-        process.exit(1);
-        return;
-      }
-      const result = await foreground.run(signal => registry.execute(slashResult.name, cliCommand.args, signal));
-      if (result === "exit" || entry.exitAfterRunFromArgs) {
-        await doExit();
-        return;
-      }
-    }
-
     /**
      * Run a single prompt through agentController.runQuery. Aborting `signal`
      * (^C, via the foreground) interrupts it. Notifies the session before/after
      * so foreman messages can abort the query and pending events drain when it
      * finishes. Returns true if the query completed normally, false if
-     * interrupted or errored (caller should stop draining).
+     * interrupted (caller should stop draining). Errors propagate to the
+     * foreground runner, which reports them.
      *
      * If runQuery detects a first-message stall (stallRetry: true), retries the
      * same prompt up to MAX_STALL_RETRIES times before giving up.
@@ -375,16 +369,51 @@ export class BrunelAgent {
             return false;
           }
           return !ac.signal.aborted;
-        } catch (err) {
-          this.display.print(c.boldRed(`\nERROR: ${fmtError(err)}`));
-          logFull("ERROR", err instanceof Error ? { message: err.message, stack: err.stack } : err);
-          return false;
         } finally {
           signal.removeEventListener("abort", onAbort);
           workerController.notifyQueryEnd(ac.signal.aborted);
         }
       }
       return false;
+    };
+
+    /**
+     * Run a foreground operation (see Foreground): ^C aborts it. The one place
+     * a foreground operation's failure is reported: a cancellation is silent,
+     * any other error is printed with `label` and logged. `ok` is false only if
+     * it failed; `value` is undefined if it failed or was cancelled.
+     */
+    const runForeground = async <T>(
+      label: string,
+      fn: (signal: AbortSignal) => Promise<T>,
+    ): Promise<{ ok: boolean; value: T | undefined }> => {
+      try {
+        return { ok: true, value: await foreground.run(fn) };
+      } catch (err) {
+        this.display.print(c.boldRed(`${label} failed: ${fmtError(err)}`));
+        logFull("ERROR", err instanceof Error ? { message: err.message, stack: err.stack } : err);
+        return { ok: false, value: undefined };
+      }
+    };
+
+    /**
+     * Run a slash command, typed or from CLI args. Returns the process exit
+     * code if the agent should exit afterwards: when the command returns
+     * "exit", or always for an `exitAfter` CLI command (non-zero if it failed).
+     * doExit() is always called here, never inside individual command
+     * handlers, so every exit gets the same terminal cleanup.
+     */
+    const runCommand = async (name: string, args: string, exitAfter = false): Promise<number | undefined> => {
+      const { ok, value } = await runForeground(`/${name}`, signal => registry.execute(name, args, signal));
+      if (exitAfter) {
+        // Non-interactive: there's no REPL to return to, so exit even if
+        // cleanup was declined.
+        await doExit();
+        return ok ? 0 : 1;
+      }
+      if (value !== "exit") return undefined;
+      if (!await doExit()) return undefined; // user cancelled data-loss confirmation — stay in loop
+      return 0;
     };
 
     /**
@@ -396,12 +425,12 @@ export class BrunelAgent {
      */
     const drainPendingPrompts = async (): Promise<void> => {
       while (true) {
-        await foreground.run(signal => workerController.runPendingPrepare(signal));
+        await runForeground("Workspace preparation", signal => workerController.runPendingPrepare(signal));
         const item = workerController.takeNextPrompt();
         if (!item) break;
         if (item.fresh) sessionId = undefined; // new task → fresh conversation
-        const ok = await foreground.run(signal => runPrompt(item.prompt, signal));
-        if (!ok) break;
+        const { value: completed } = await runForeground("Query", signal => runPrompt(item.prompt, signal));
+        if (!completed) break;
       }
     };
 
@@ -429,6 +458,15 @@ export class BrunelAgent {
     };
 
     while (true) {
+      // A command from CLI args is the first action.
+      if (pendingCliCommand) {
+        const { name, args, exitAfter } = pendingCliCommand;
+        pendingCliCommand = null;
+        const exitCode = await runCommand(name, args, exitAfter);
+        if (exitCode !== undefined) return exitCode;
+        continue;
+      }
+
       // Skip showing the prompt when session prompts are already queued
       // (avoids briefly flashing the prompt before immediately cancelling it).
       if (workerController.hasPendingPrompts() || workerController.hasPendingPrepare) {
@@ -461,7 +499,7 @@ export class BrunelAgent {
           if (workerController.isActive) continue; // user cancelled — stay in loop
         }
         if (!await doExit()) continue; // user cancelled data-loss confirmation — stay in loop
-        break;
+        return 0;
       }
 
       // ^C at a prompt (empty buffer): its meaning depends on the worker state.
@@ -487,29 +525,15 @@ export class BrunelAgent {
       }
 
       if (action.type === "command") {
-        // ^C aborts the command's signal; a cancelled command resolves undefined.
-        // Any other failure is shown, and the REPL carries on.
-        let result: Awaited<ReturnType<typeof registry.execute>>;
-        try {
-          result = await foreground.run(signal => registry.execute(action.name, action.args, signal));
-        } catch (err) {
-          this.display.print(c.boldRed(`/${action.name} failed: ${fmtError(err)}`));
-          logFull("ERROR", err instanceof Error ? { message: err.message, stack: err.stack } : err);
-          continue;
-        }
-        // doExit() is always called here, never inside individual command handlers,
-        // so every "exit" return value gets the same terminal cleanup regardless of source.
-        if (result === "exit") {
-          if (!await doExit()) continue; // user cancelled data-loss confirmation — stay in loop
-          break;
-        }
+        const exitCode = await runCommand(action.name, action.args);
+        if (exitCode !== undefined) return exitCode;
         continue;
       }
 
       // User typed a plain prompt → route to AgentController.runQuery.
       if (action.type !== "query") continue;
 
-      await foreground.run(signal => runPrompt(action.prompt, signal));
+      await runForeground("Query", signal => runPrompt(action.prompt, signal));
 
       // Drain any foreman prompts that arrived during the user's query.
       await drainPendingPrompts();
@@ -522,9 +546,9 @@ export class BrunelAgent {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const config = await loadConfig(process.argv);
   const cliCommand = parseCommandFromArgs(process.argv);
-  await new BrunelAgent(config).start(cliCommand);
+  const exitCode = await new BrunelAgent(config).start(cliCommand);
   // Force exit: after the routing loop ends, residual handles (WebSocket ping
   // timer, open sockets) can keep the event loop alive indefinitely. SIGTERM
   // already calls process.exit(0); this ensures the same for normal exits.
-  process.exit(0);
+  process.exit(exitCode);
 }
