@@ -116,6 +116,7 @@ import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
 import { WorkerController } from "../src/agent/controllers/worker-controller.js";
 import { stripAnsi } from "./helpers.js";
+import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -347,6 +348,33 @@ describe("workerMain exit behavior", () => {
     const { exitCalled } = await runWorkerMain();
     expect(exitCalled).toBe(false);
   });
+
+  // Issue #1372: the persistent status bar was left on screen after exit, so
+  // the shell prompt appeared next to a leftover green bar.
+  for (const [how, input] of [["/exit", "/exit"], ["^D", "__eof__"]] as const) {
+    it(`erases the status bar from the screen on ${how}`, async () => {
+      const term = new VirtualTerminal(80);
+      let written = "";
+      vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => { term.write(a.join(" ") + "\n"); });
+      const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+        written += String(chunk);
+        term.write(String(chunk));
+        return true;
+      });
+      mockInput.ask.mockResolvedValue(input);
+      try {
+        await runWorkerMain();
+      } finally {
+        writeSpy.mockRestore();
+      }
+      // Everything from the cursor row down — where the shell prompt will
+      // be drawn — must be blank.
+      const rows = term.lines().slice(term.cursor().row);
+      expect(rows.every(r => r === "")).toBe(true);
+      // And the cursor (hidden while the bar is drawn) is visible again.
+      expect(written.lastIndexOf("\x1b[?25h")).toBeGreaterThan(written.lastIndexOf("\x1b[?25l"));
+    });
+  }
 
   it("destroys workspace before exiting when workspace is safe", async () => {
     await runWorkerMain();
