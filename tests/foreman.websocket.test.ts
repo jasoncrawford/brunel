@@ -1346,21 +1346,34 @@ describe("graceful shutdown", () => {
   }, 2000);
 
   it("keeps connections alive when pongs are received", async () => {
-    // Use a short ping interval; the ws library auto-pong keeps the connection alive.
+    // The ws library auto-pongs each ping, which should keep the connection alive.
+    // The interval must be longer than any plausible event-loop stall under a
+    // loaded test run: the server terminates a socket if no pong has arrived
+    // since its previous ping, so a too-short interval terminates healthy sockets.
     const srv = http.createServer();
     const localForemanWss = new ForemanWss({
       server: srv,
-      config: { ...defaultCfg, pingIntervalMs: 30 },
+      config: { ...defaultCfg, pingIntervalMs: 150 },
     });
     const testPort = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
 
     const liveWs = new WebSocket(`ws://localhost:${testPort}/worker`);
     await new Promise<void>((resolve, reject) => { liveWs.once("open", resolve); liveWs.once("error", reject); });
 
-    // Let several ping intervals pass while the ws library auto-pongs.
-    await new Promise<void>((r) => setTimeout(r, 150));
+    // Wait for three pings. The server checks for a pong before every ping after
+    // the first, and terminates instead of pinging if none arrived, so the third
+    // ping proves two liveness checks passed. Fail fast if the socket closes.
+    await new Promise<void>((resolve, reject) => {
+      let pings = 0;
+      const onClose = () => reject(new Error(`connection closed after ${pings} ping(s)`));
+      liveWs.once("close", onClose);
+      liveWs.on("ping", () => {
+        if (++pings < 3) return;
+        liveWs.off("close", onClose);
+        resolve();
+      });
+    });
 
-    // Connection should still be open.
     expect(liveWs.readyState).toBe(WebSocket.OPEN);
 
     liveWs.close();
