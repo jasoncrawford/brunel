@@ -233,6 +233,15 @@ export class WorkerController {
       return;
     }
 
+    // Workers before /worker:revive was removed may still send it. Reject rather
+    // than fall through to a ready hello, which would register a fresh worker
+    // under the dead worker's ID.
+    if ((msg.status as string) === "revive") {
+      log(`[worker ${shortWorkerId(workerId)}] worker_hello status=revive is no longer supported — rejecting`);
+      this.messenger.sendError(ws, "/worker:revive is no longer supported. To take over a crashed worker's task, run /worker:claim <taskId> from a new worker.", true, workerId, repo.id);
+      return;
+    }
+
     const { appId, appPrivateKey } = getConfig();
     let githubUser: GithubIdentity | undefined;
 
@@ -287,9 +296,7 @@ export class WorkerController {
 
     const connectionInfo: ConnectionInfo = { version: msg.version, protocolVersion: msg.protocolVersion, githubUser, capabilities: msg.capabilities };
 
-    if (msg.status === "revive") {
-      await this.handleReviveHello(workerId, ws, repo, connectionInfo);
-    } else if (msg.status === "assigned" && msg.taskId) {
+    if (msg.status === "assigned" && msg.taskId) {
       await this.handleAssignedHello(workerId, msg.taskId, ws, repo, msg.lastSeenEventSeqId, connectionInfo);
     } else if (msg.status === "reserved") {
       await this.handleReservedHello(workerId, ws, repo, connectionInfo);
@@ -439,64 +446,6 @@ export class WorkerController {
       return null;
     }
     return Worker.register(workerId, ws, repo, connectionInfo);
-  }
-
-  /**
-   * Handles the "revive" branch of a worker_hello — a new process is taking
-   * over the identity of a dead worker. Validates the worker exists in the DB
-   * and belongs to the connecting repo, then either reclaims the active task
-   * (sending both hello_ack and task_assigned) or registers fresh (ready).
-   */
-  async handleReviveHello(workerId: string, ws: WebSocket, repo: Repo, connectionInfo?: ConnectionInfo): Promise<void> {
-    try {
-      // Fatal if the worker is currently connected
-      if (Worker.fromRegistry(workerId)) {
-        this._workerLog(workerId, "revive rejected — worker is currently connected");
-        this.messenger.sendError(ws, `Worker ${workerId} is currently connected — cannot revive`, true, workerId, repo.id);
-        return;
-      }
-
-      // Fatal if not found in DB
-      const dbWorker = await Worker.get(workerId);
-      if (!dbWorker) {
-        this._workerLog(workerId, "revive rejected — no DB record found");
-        this.messenger.sendError(ws, `No worker found with ID ${workerId} — cannot revive`, true, workerId, repo.id);
-        return;
-      }
-
-      // Fatal if the connecting repo doesn't match the worker's recorded repo
-      if (dbWorker.repoId !== repo.id) {
-        this._workerLog(workerId, `revive rejected — repo mismatch (worker repo_id=${dbWorker.repoId}, connecting repo_id=${repo.id})`);
-        this.messenger.sendError(ws, `Worker ${workerId} belongs to a different repo — cannot revive as ${repo.fullName}`, true, workerId, repo.id);
-        return;
-      }
-
-      // Look up active task by worker_id column (not the worker's current_task_id field,
-      // which may be null even if the task is assigned to this worker).
-      const task = await Task.getByWorker(workerId);
-      if (task && task.status !== "complete") {
-        this._workerLog(workerId, `revive: reclaiming active task #${task.issueNumber}`);
-        const worker = this._register(workerId, ws, repo, connectionInfo);
-        if (!worker) return;
-        await this.reclaimWorker(worker, task);
-        // reclaimWorker sends hello_ack { status: "assigned" }.
-        // Also send task_assigned so the reviving worker learns its task details.
-        if (await this.sendTaskAssigned(worker, task)) {
-          this._workerLog(workerId, `revive → task_assigned #${task.issueNumber}`);
-        }
-        return;
-      }
-
-      // No active task (or task is complete) — register fresh with ready status.
-      // _registerFresh reverts any stale complete task assignment.
-      const worker = await this._registerFresh(workerId, ws, repo, connectionInfo);
-      if (!worker) return;
-      this._workerLog(workerId, "revive: no active task, registering fresh");
-      this.messenger.send(worker, { type: "hello_ack", workerId: worker.workerId, status: "ready", repoStatus: repo.status });
-    } catch (err) {
-      log(`ERROR handleReviveHello ${workerId}: ${fmtError(err)}`);
-      this.messenger.sendError(ws, `Internal error during revive: ${fmtError(err)}`, false, workerId, repo.id);
-    }
   }
 
   /**

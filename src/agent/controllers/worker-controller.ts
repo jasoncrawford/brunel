@@ -1,13 +1,10 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { WebSocket } from "ws";
 import { c } from "../views/style.js";
 import { AgentStatus } from "../models/agent-status.js";
 import type { Display } from "../views/display.js";
-import { buildInitialPrompt, buildRevivePrompt, buildEventPrompt } from "../worker-prompts.js";
+import { buildInitialPrompt, buildEventPrompt } from "../worker-prompts.js";
 import * as Wire from "../../../shared/wire.js";
 import { fmtError } from "../../utils.js";
 import { fmtNum, fmtTaskStats } from "../../../shared/formatters.js";
@@ -43,7 +40,7 @@ export type TaskConfirmInfo = {
 };
 
 /** A prompt queued by WorkerController for main() to execute. */
-export type QueuedPrompt = { prompt: string; fresh: boolean; reviveSessionId?: string };
+export type QueuedPrompt = { prompt: string; fresh: boolean };
 
 /** Options for overriding WorkerController internals, primarily for testing. */
 export type WorkerControllerOptions = {
@@ -175,13 +172,6 @@ export class WorkerController extends EventEmitter {
   // ── Pending claim (cleared by stop() and after sending) ───────────────────
   private _pendingClaim: PendingClaim | undefined;
 
-  // ── Revive state ───────────────────────────────────────────────────────────
-  private _isReviving = false;
-  private _pendingReviveSessionId: string | undefined;
-  // True from attach() until the foreman accepts or rejects — lets the fatal
-  // error handler detach (not destroy) the workspace on rejection.
-  private _attachedViaRevive = false;
-
   // ── Connection state (cleared by stop()) ──────────────────────────────────
   private ws: WebSocket | undefined;
   // Handshake lifecycle: "registered" = hello_ack received (or initial state);
@@ -207,9 +197,6 @@ export class WorkerController extends EventEmitter {
   // (runPendingPrepare) before taking prompts, so confirmations and ^C reach it.
   private _prepareRequested = false;
   private _preparing = false;
-  // A revive was accepted with hello_ack { assigned }: the task_assigned that
-  // follows resumes the dead worker's task, so its checkout must not be reset.
-  private _resumingTask = false;
 
   // ── Query state ───────────────────────────────────────────────────────────
   private currentAc: AbortController | null = null;
@@ -740,11 +727,7 @@ export class WorkerController extends EventEmitter {
       ));
       return;
     }
-    if (this._attachedViaRevive) {
-      // Reviving: keep the dead worker's checkout as is, since its task may resume.
-      this._workspacePrepared = false;
-      await this.workspaceController?.onCreate();
-    } else if (!await this.ensureWorkspacePrepared()) {
+    if (!await this.ensureWorkspacePrepared()) {
       this.display.print(c.amber("Worker mode not started."));
       return;
     }
@@ -795,9 +778,6 @@ export class WorkerController extends EventEmitter {
    */
   async cancelStart(): Promise<void> {
     if (!this.isStarting) return;
-    // A revive the foreman never accepted: release the workspace lock without
-    // destroying the directory, as a rejected revive does.
-    if (this._attachedViaRevive) this.workspaceController?.onDetach();
     await this.disconnect();
     this.display.print(c.amber("Worker mode not started."));
     await this.agentStatus.refreshBranch();
@@ -969,89 +949,6 @@ export class WorkerController extends EventEmitter {
         return undefined;
       },
     });
-    registry.register("revive", {
-      description: "Revive a dead worker's session by workspace directory prefix",
-      canRunFromArgs: true,
-      handler: async (args: string) => {
-        const prefix = args.trim();
-        if (!prefix) {
-          this.display.print(c.boldRed("Usage: /worker:revive <prefix>"));
-          return undefined;
-        }
-        if (this._isActive) {
-          this.display.print(c.amber("Worker mode is already active. Stop it first with /worker:stop."));
-          return undefined;
-        }
-
-        const workspaceDir = this.workspaceController?.workspace?.workspaceDir;
-        if (!workspaceDir) {
-          this.display.print(c.boldRed("No workspace directory configured."));
-          return undefined;
-        }
-
-        // Find workspace directories matching the prefix
-        let matches: string[] = [];
-        try {
-          matches = fs.readdirSync(workspaceDir, { withFileTypes: true })
-            .filter(e => e.isDirectory() && e.name.startsWith(prefix))
-            .map(e => e.name);
-        } catch (err) {
-          this.display.print(c.boldRed(`Error reading workspace directory: ${fmtError(err)}`));
-          return undefined;
-        }
-
-        if (matches.length === 0) {
-          this.display.print(c.boldRed("No worker workspace found matching the prefix."));
-          return undefined;
-        }
-        if (matches.length > 1) {
-          this.display.print(c.boldRed(`Ambiguous prefix "${prefix}": matches ${matches.join(", ")}`));
-          return undefined;
-        }
-
-        const agentId = matches[0];
-
-        // Take on the dead worker's identity
-        this.agentStatus.setAgentId(agentId);
-
-        // Attach to the existing workspace directory. attach() enforces the
-        // live-lock check and throws if the workspace is still owned by a live
-        // process — no need to duplicate that check here.
-        try {
-          await this.workspaceController!.attachExisting(agentId, this.options?.githubToken);
-        } catch (err) {
-          this.display.print(c.boldRed(`Cannot revive: ${fmtError(err)}`));
-          return undefined;
-        }
-        this._attachedViaRevive = true;
-
-        // Look up the last Claude session for this workspace
-        const workspaceDir2 = this.workspaceController!.workspace!.dir;
-        this._pendingReviveSessionId = WorkerController._findLastClaudeSessionId(workspaceDir2);
-
-        // Connect with status="revive" on the first connection
-        this._isReviving = true;
-        await this.start();
-
-        return undefined;
-      },
-    });
-  }
-
-  /** Find the most recently used Claude session ID for a workspace directory. */
-  private static _findLastClaudeSessionId(workspaceDir: string): string | undefined {
-    const encoded = workspaceDir.replace(/\//g, "-");
-    const claudeProjectsDir = path.join(os.homedir(), ".claude", "projects", encoded);
-    try {
-      if (!fs.existsSync(claudeProjectsDir)) return undefined;
-      const entries = fs.readdirSync(claudeProjectsDir)
-        .filter(f => f.endsWith(".jsonl"))
-        .map(f => ({ name: f, mtime: fs.statSync(path.join(claudeProjectsDir, f)).mtimeMs }))
-        .sort((a, b) => b.mtime - a.mtime);
-      return entries.length > 0 ? path.basename(entries[0].name, ".jsonl") : undefined;
-    } catch {
-      return undefined;
-    }
   }
 
   // ── Private ───────────────────────────────────────────────────────────────
@@ -1080,11 +977,7 @@ export class WorkerController extends EventEmitter {
     this.prIsClosed = false;
     this.issueClosed = false;
     this._prepareRequested = false;
-    this._resumingTask = false;
     this._pendingClaim = undefined;
-    this._isReviving = false;
-    this._pendingReviveSessionId = undefined;
-    this._attachedViaRevive = false;
     this._isReserved = false;
     this.lastSeenEventSeqId = undefined;
     this.ws = undefined;
@@ -1111,10 +1004,9 @@ export class WorkerController extends EventEmitter {
    * Push a prompt to the queue and emit "prompts_ready" so index.ts's routing
    * loop can cancel any live ask() and drain the queue.
    * fresh=true means the session should reset its conversationId (new task).
-   * reviveSessionId, if set, causes index.ts to resume an existing Claude session.
    */
-  private enqueuePrompt(prompt: string, fresh: boolean, reviveSessionId?: string): void {
-    this.pendingPrompts.push({ prompt, fresh, reviveSessionId });
+  private enqueuePrompt(prompt: string, fresh: boolean): void {
+    this.pendingPrompts.push({ prompt, fresh });
     this.emit("prompts_ready");
   }
 
@@ -1227,16 +1119,12 @@ export class WorkerController extends EventEmitter {
       // auto-assign while we're about to claim a specific task. After hello_ack,
       // transitionToRegistered() will send the claim_task message automatically.
       // Do NOT put _pendingClaim in the hello — it will be sent as claim_task.
-      // If reviving, use "revive" status once (cleared immediately so reconnects use normal status).
-      const isReviving = this._isReviving;
-      this._isReviving = false;
       const hasPendingClaim = !!this._pendingClaim;
       const isAssigned = !!this.currentTaskId;
       // A pending claim means we're reserved until a task is assigned, so a
       // failed claim leaves us reserved on both sides.
       if (hasPendingClaim && !isAssigned) this._markReserved();
-      const status = isReviving ? "revive" as const
-        : isAssigned ? "assigned" as const
+      const status = isAssigned ? "assigned" as const
         : this._isReserved ? "reserved" as const
         : "ready" as const;
       ws.send(JSON.stringify({
@@ -1347,12 +1235,6 @@ export class WorkerController extends EventEmitter {
 
     if (msg.type === "foreman_error") {
       if (msg.fatal) {
-        // If we attached a workspace for this revive but the foreman rejected us,
-        // detach (release the lock) without destroying the directory.
-        if (this._attachedViaRevive) {
-          this.workspaceController?.onDetach();
-          this._attachedViaRevive = false;
-        }
         this._deactivate();
         this.currentAc?.abort(); // abort any running query immediately
         this.ws?.close();
@@ -1380,9 +1262,6 @@ export class WorkerController extends EventEmitter {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;
-      // A revive resuming its task: don't reset the checkout for the task_assigned that follows.
-      this._resumingTask = this._attachedViaRevive && msg.status === "assigned";
-      this._attachedViaRevive = false; // foreman accepted — workspace is legitimately ours
       if (msg.status === "cancelled") {
         // Task was reassigned while worker was disconnected — stop and reset.
         this.currentAc?.abort(); // abort any running query immediately
@@ -1434,7 +1313,7 @@ export class WorkerController extends EventEmitter {
         // "reserved" and "assigned" both call transitionToRegistered(), which
         // flushes the buffer and sends any pending claim_task message.
         if (msg.status === "ready" && this.needsPrepare) {
-          // E.g. a revive with no task to resume: the dead worker's checkout may be dirty.
+          // The workspace isn't known to be clean: prepare it before becoming ready.
           this.holdReservedUntilPrepared();
         } else if (msg.status === "ready") {
           // Announce waiting on startup; stay silent on reconnects (the status
@@ -1451,11 +1330,9 @@ export class WorkerController extends EventEmitter {
     }
 
     if (msg.type === "task_assigned") {
-      const resuming = this._resumingTask;
-      this._resumingTask = false;
       // A new task needs a clean workspace. If a prepare is already running, it
       // finishes before the routing loop takes this task's prompt.
-      const mustPrepare = !resuming && this.needsPrepare && !this._preparing;
+      const mustPrepare = this.needsPrepare && !this._preparing;
       this._workspacePrepared = false;
       this._isReserved = false;
       this.currentTaskId = msg.taskId;
@@ -1471,13 +1348,8 @@ export class WorkerController extends EventEmitter {
       this.agentStatus.resetTaskStats();
       this._syncPendingEventsStatus();
       void this.agentStatus.refreshBranch();
-      const reviveSessionId = this._pendingReviveSessionId;
-      this._pendingReviveSessionId = undefined;
-      // Revive: use a short "pick up where you left off" prompt in the existing session.
       // New task: use the full initial prompt and start a fresh session.
-      const prompt = reviveSessionId
-        ? buildRevivePrompt(msg.issue)
-        : buildInitialPrompt(msg.issue, !!this.workspaceController?.workspace);
+      const prompt = buildInitialPrompt(msg.issue, !!this.workspaceController?.workspace);
       this.display.print(c.sageGreen(prompt));
       // Act as the bot for this task when the foreman sent credentials; otherwise
       // fall back to the user's own. Done before queuing so the first query uses them.
@@ -1485,7 +1357,7 @@ export class WorkerController extends EventEmitter {
         await (msg.githubAuth ? this.applyGithubAuth(msg.githubAuth) : this.clearGithubAuth());
       }
       if (mustPrepare) this._prepareRequested = true; // takeNextPrompt() waits for it
-      this.enqueuePrompt(prompt, !reviveSessionId, reviveSessionId);
+      this.enqueuePrompt(prompt, true);
     } else if (msg.type === "event_notification") {
       if (msg.taskId !== this.currentTaskId) {
         // Ignore stale events forwarded for tasks we're no longer working on.

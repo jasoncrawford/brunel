@@ -47,7 +47,7 @@ export class BrunelAgent {
   private readonly confirm: (msg: string) => Promise<boolean>;
   /** Bot credentials for worker tasks (see GithubAppAuth). */
   private readonly githubAppAuth: GithubAppAuth;
-  /** Set in start(); lets githubAppAuth reach the current workspace (which revive can replace). */
+  /** Set in start(); lets githubAppAuth reach the current workspace. */
   private workspaceController: WorkspaceController | undefined;
 
   private signalHandlers: { SIGINT: () => void; SIGTERM: () => Promise<void> } | null = null;
@@ -389,11 +389,7 @@ export class BrunelAgent {
         await workerController.runPendingPrepare();
         const item = workerController.takeNextPrompt();
         if (!item) break;
-        if (item.reviveSessionId) {
-          sessionId = item.reviveSessionId; // resume the dead worker's Claude session
-        } else if (item.fresh) {
-          sessionId = undefined; // new task → fresh conversation
-        }
+        if (item.fresh) sessionId = undefined; // new task → fresh conversation
         const ok = await runPrompt(item.prompt);
         if (!ok) break;
       }
