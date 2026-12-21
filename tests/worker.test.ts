@@ -3155,6 +3155,87 @@ describe("reserve()", () => {
   });
 });
 
+// ── cancelStart() — ^C before hello_ack ───────────────────────────────────────
+
+describe("cancelStart()", () => {
+  function sentTypes(): string[] {
+    return fakeWs.send.mock.calls.map((c: unknown[]) => JSON.parse(c[0] as string).type);
+  }
+
+  it("isStarting is true after worker_hello and before hello_ack", () => {
+    fakeWs.emit("open");
+    expect(session.isStarting).toBe(true);
+  });
+
+  it("isStarting is false once hello_ack arrives", () => {
+    fakeWs.emit("open");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    expect(session.isStarting).toBe(false);
+  });
+
+  it("isStarting stays false while reconnecting after the first hello_ack", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    fakeWs.emit("open");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    fakeWs.emit("close", 1006, Buffer.from(""));
+    vi.advanceTimersByTime(1);
+    fakeWs.readyState = 1;
+    fakeWs.emit("open");
+    expect(session.isStarting).toBe(false);
+  });
+
+  it("isStarting is false when worker mode is not active", () => {
+    const inactive = new WorkerController(sb, display, undefined, undefined, "owner/repo", { wsFactory });
+    expect(inactive.isStarting).toBe(false);
+  });
+
+  it("stops worker mode without reserving, and prints 'Worker mode not started.'", async () => {
+    fakeWs.emit("open");
+    display.print.mockClear();
+
+    await session.cancelStart();
+
+    expect(session.isActive).toBe(false);
+    expect(session.isReserved).toBe(false);
+    expect(sb.workerModeActive).toBe(false);
+    expect(sentTypes()).not.toContain("worker_reserved");
+    const printed = display.print.mock.calls.map((c: unknown[]) => stripAnsi(String(c[0]))).join("\n");
+    expect(printed).toContain("Worker mode not started.");
+    expect(printed).not.toContain("Reserved");
+  });
+
+  it("sends worker_goodbye and closes the socket", async () => {
+    fakeWs.emit("open");
+    await session.cancelStart();
+    expect(sentTypes()).toContain("worker_goodbye");
+    expect(fakeWs.close).toHaveBeenCalled();
+  });
+
+  it("does not reconnect after cancelling", async () => {
+    vi.useFakeTimers();
+    fakeWs.emit("open");
+    await session.cancelStart();
+    vi.advanceTimersByTime(600_000);
+    expect(wsFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a late hello_ack after cancelling", async () => {
+    fakeWs.emit("open");
+    await session.cancelStart();
+    fakeWs.send.mockClear();
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    expect(session.isActive).toBe(false);
+  });
+
+  it("does nothing once hello_ack has arrived", async () => {
+    fakeWs.emit("open");
+    sendMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    await session.cancelStart();
+    expect(session.isActive).toBe(true);
+  });
+});
+
 // ── onForceDestroy — skips confirmation ───────────────────────────────────────
 
 describe("WorkspaceController.onForceDestroy", () => {

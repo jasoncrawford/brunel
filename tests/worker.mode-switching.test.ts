@@ -2,17 +2,40 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ── Module mocks ─────────────────────────────────────────────────────────────
 
+// Every socket the worker opens, so tests can play the foreman (e.g. send hello_ack).
+const createdSockets = vi.hoisted(() => ({
+  list: [] as Array<import("node:events").EventEmitter & { sent: string[] }>,
+}));
+
 vi.mock("ws", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     WebSocket: class FakeWebSocket extends EventEmitter {
+      static OPEN = 1;
       readyState = 1;
-      send = () => {};
+      sent: string[] = [];
+      send = (data: string) => { this.sent.push(data); };
       close = () => {};
       terminate = () => {};
+      constructor() {
+        super();
+        createdSockets.list.push(this);
+      }
     },
   };
 });
+
+/** Play the foreman: open the latest socket and acknowledge the worker's hello. */
+function ackHello(): void {
+  const ws = createdSockets.list.at(-1)!;
+  ws.emit("open");
+  ws.emit("message", Buffer.from(JSON.stringify({ type: "hello_ack", status: "ready", repoStatus: "active" })));
+}
+
+/** Message types the worker has sent on any socket. */
+function sentTypes(): string[] {
+  return createdSockets.list.flatMap(ws => ws.sent.map(d => JSON.parse(d).type as string));
+}
 
 // Captures WorkerController instances created by BrunelAgent.start() so tests
 // can inspect state directly (e.g. inject task IDs for ^C tests).
@@ -130,6 +153,7 @@ async function runAgent(workerMode: boolean, agentOverride?: BrunelAgent): Promi
 describe("worker mode switching", () => {
   beforeEach(() => {
     capturedControllers.list = [];
+    createdSockets.list = [];
     makeMocks();
   });
 
@@ -250,15 +274,51 @@ describe("worker mode switching", () => {
     mockInput.ask.mockImplementation(() => {
       askCallCount++;
       if (askCallCount === 1) return Promise.resolve("/worker:start");
-      if (askCallCount === 2) return Promise.resolve("__ctrl_c__"); // ^C while waiting (no task)
+      if (askCallCount === 2) {
+        ackHello();
+        return Promise.resolve("__ctrl_c__"); // ^C while waiting (no task)
+      }
       return Promise.resolve("__eof__");
     });
 
     await runAgent(false);
-    // Worker mode stays active (reserved, not stopped)
-    // After ^D the loop exits but worker had been reserved, not stopped by ^C
-    // The key check: worker was still active after ^C (it reserved, not stopped)
+    // ^C reserved the worker (the later ^D is what stops it).
     expect(capturedControllers.list).toHaveLength(1);
+    expect(sentTypes()).toContain("worker_reserved");
+  });
+
+  it("__ctrl_c__ after worker_hello but before hello_ack cancels the start without reserving", async () => {
+    let capturedStatus: AgentStatus | undefined;
+    vi.mocked(AgentController).mockImplementation(function(this: unknown, display: unknown) {
+      capturedStatus = (display as { agentStatus: AgentStatus }).agentStatus;
+      return { runQuery: vi.fn().mockResolvedValue(undefined) } as unknown as AgentController;
+    });
+
+    const promptsUsed: string[] = [];
+    let activeAfterCtrlC: boolean | undefined;
+    mockInput.ask.mockImplementation((promptStr: string) => {
+      promptsUsed.push(promptStr);
+      if (promptsUsed.length === 1) return Promise.resolve("/worker:start");
+      if (promptsUsed.length === 2) {
+        createdSockets.list.at(-1)!.emit("open"); // worker_hello sent; no hello_ack yet
+        return Promise.resolve("__ctrl_c__");
+      }
+      activeAfterCtrlC ??= capturedStatus?.workerModeActive;
+      return Promise.resolve("__eof__");
+    });
+    const agent = newAgent();
+    const printSpy = vi.spyOn(agent.display, "print");
+
+    await runAgent(false, agent);
+
+    expect(sentTypes()).toContain("worker_hello");
+    expect(sentTypes()).not.toContain("worker_reserved");
+    expect(activeAfterCtrlC).toBe(false);
+    // Back at the REPL prompt, not the reserved [agent] prompt.
+    expect(promptsUsed[2]).toBe("\n> ");
+    const output = printSpy.mock.calls.map(c => String(c[0])).join("\n");
+    expect(output).toContain("Worker mode not started.");
+    expect(output).not.toContain("Reserved");
   });
 
   it("__ctrl_c__ while waiting shows agent prompt afterwards (isReserved=true)", async () => {
@@ -293,7 +353,8 @@ describe("worker mode switching", () => {
     await vi.waitFor(() => expect(promptsUsed.length).toBeGreaterThanOrEqual(1));
     expect(promptsUsed[0]).toBe("");
 
-    // Press ^C — should reserve (not stop)
+    // Press ^C after the foreman acknowledges — should reserve (not stop)
+    ackHello();
     pendingResolvers.pop()!("__ctrl_c__");
 
     // After reserve(), the next ask() should show the agent prompt (reserved state = visible prompt)
@@ -320,7 +381,10 @@ describe("worker mode switching", () => {
     mockInput.ask.mockImplementation(() => {
       askCallCount++;
       if (askCallCount === 1) return Promise.resolve("/worker:start");
-      if (askCallCount === 2) return Promise.resolve("__ctrl_c__"); // first ^C → reserves
+      if (askCallCount === 2) {
+        ackHello();
+        return Promise.resolve("__ctrl_c__"); // first ^C → reserves
+      }
       if (askCallCount === 3) return Promise.resolve("__ctrl_c__"); // second ^C → stops
       return Promise.resolve("__eof__");
     });
@@ -341,6 +405,7 @@ describe("worker mode switching", () => {
       askCallCount++;
       if (askCallCount === 1) return Promise.resolve("/worker:start");
       if (askCallCount === 2) {
+        ackHello();
         // Inject a task into the captured controller before returning ^C
         const ctrl = capturedControllers.list[0];
         if (ctrl) {

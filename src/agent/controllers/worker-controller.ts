@@ -241,6 +241,11 @@ export class WorkerController extends EventEmitter {
   get agentId(): string { return this.agentStatus.agentId; }
   /** True when worker mode is active (connected or connecting). */
   get isActive(): boolean { return this._isActive; }
+  /**
+   * True while worker mode is starting: worker_hello may be sent, but the
+   * foreman hasn't answered with hello_ack yet. Reconnects don't count.
+   */
+  get isStarting(): boolean { return this._isActive && !this._hasConnected; }
   /** True when the worker has been reserved (waiting but not auto-assignable). */
   get isReserved(): boolean { return this._isReserved; }
   /** True when event auto-processing is paused (after ^C or first keystroke). */
@@ -683,6 +688,28 @@ export class WorkerController extends EventEmitter {
         }
       }
     }
+    await this.disconnect(goodbyeOpts);
+    this.display.print(c.sageGreen("Worker mode stopped."));
+    await this.agentStatus.refreshBranch();
+  }
+
+  /**
+   * Cancel worker mode while it is still starting (before the first hello_ack),
+   * e.g. on ^C. The user meant "never mind", so don't reserve: just disconnect
+   * and return to the REPL. No-op once the foreman has acknowledged the worker.
+   */
+  async cancelStart(): Promise<void> {
+    if (!this.isStarting) return;
+    // A revive the foreman never accepted: release the workspace lock without
+    // destroying the directory, as a rejected revive does.
+    if (this._attachedViaRevive) this.workspaceController?.onDetach();
+    await this.disconnect();
+    this.display.print(c.amber("Worker mode not started."));
+    await this.agentStatus.refreshBranch();
+  }
+
+  /** Say goodbye, close the socket, and clear all session state. */
+  private async disconnect(goodbyeOpts?: { task_complete?: boolean; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }): Promise<void> {
     this.sendGoodbye(goodbyeOpts);
     this._deactivate();
     this.ws?.close();
@@ -692,8 +719,6 @@ export class WorkerController extends EventEmitter {
     }
     this.resetSessionState();
     await this.clearGithubAuth();
-    this.display.print(c.sageGreen("Worker mode stopped."));
-    await this.agentStatus.refreshBranch();
   }
 
   /** Register worker slash commands into the given (already-scoped) registry. */
@@ -1161,6 +1186,7 @@ export class WorkerController extends EventEmitter {
     });
 
     ws.on("message", (data: Buffer | string) => {
+      if (ws !== this.ws) return; // late message on a socket we've closed or replaced
       let msg: Wire.ForemanMessage;
       try { msg = JSON.parse(data.toString()); } catch { return; }
       void this.handleMessage(msg);
