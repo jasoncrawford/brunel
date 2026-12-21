@@ -3,6 +3,7 @@ import type { CommandRegistry } from "./command-controller.js";
 import type { WorkerDisplay } from "./worker-controller.js";
 import { Workspace, confirmIfUnsafe } from "../models/workspace.js";
 import { fmtError } from "../../utils.js";
+import { withCtrlCAbort } from "../views/interrupt.js";
 
 /** Thrown when the user explicitly cancels an operation (e.g. workspace reset). */
 export class UserCancelledError extends Error {
@@ -112,8 +113,12 @@ export class WorkspaceController {
           display.print(c.amber(`Workspace already exists: ${workspace.dir}`));
           return;
         }
-        await workspace.create();
-        process.chdir(workspace.dir);
+        try {
+          await withCtrlCAbort(signal => ctrl.onCreate(signal));
+        } catch (err) {
+          if (err instanceof UserCancelledError) return;
+          throw err;
+        }
         display.print(c.sageGreen(`Workspace created: ${workspace.dir}`));
       },
     });
@@ -128,7 +133,13 @@ export class WorkspaceController {
         }
         const ok = await confirmIfUnsafe(workspace, workspace.confirm);
         if (!ok) return;
-        await workspace.reset();
+        try {
+          await ctrl.resetInterruptibly(workspace);
+        } catch (err) {
+          if (!(err instanceof UserCancelledError)) throw err;
+          display.print(c.amber("Workspace reset cancelled."));
+          return;
+        }
         display.print(c.sageGreen("Workspace reset to main."));
       },
     });
@@ -200,6 +211,7 @@ export class WorkspaceController {
    * Reset the workspace to a clean state after a task completes. Used as the
    * `afterTask` callback in WorkerSession — throws on cancellation or failure
    * so the task is NOT marked complete when reset fails.
+   * ^C while the reset runs cancels it and throws UserCancelledError.
    * No-op if no workspace is configured.
    */
   async onReset(): Promise<void> {
@@ -212,11 +224,27 @@ export class WorkspaceController {
       throw new UserCancelledError();
     }
     try {
-      await workspace.reset();
+      await this.resetInterruptibly(workspace);
     } catch (err) {
+      if (err instanceof UserCancelledError) {
+        display.print(c.amber("Workspace reset cancelled. Task not marked complete."));
+        throw err;
+      }
       display.print(c.boldRed(`Workspace reset failed: ${fmtError(err)}. Task not marked complete.`));
       throw err;
     }
+  }
+
+  /** Reset the workspace, letting ^C cancel it. Throws UserCancelledError if the user cancelled. */
+  private async resetInterruptibly(workspace: Workspace): Promise<void> {
+    await withCtrlCAbort(async signal => {
+      try {
+        await workspace.reset(signal);
+      } catch (err) {
+        if (signal.aborted) throw new UserCancelledError();
+        throw err;
+      }
+    });
   }
 
   /**

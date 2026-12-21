@@ -102,6 +102,22 @@ describe("workspace:reset", () => {
     expect(stripAnsi(testDisplay.print.mock.calls[0][0])).toContain("Workspace reset to main");
   });
 
+  it("^C cancels a running reset", async () => {
+    const ws = makeWorkspace();
+    ws.isCreated = true;
+    vi.mocked(ws.reset).mockImplementation((signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    }));
+    makeAndRegister(ws);
+    const p = registry.registry.execute("workspace:reset", "");
+    await vi.waitFor(() => expect(ws.reset).toHaveBeenCalled());
+    process.stdin.emit("data", "\x03");
+    await p;
+    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).toContain("Workspace reset cancelled");
+    expect(printed).not.toContain("Workspace reset to main");
+  });
+
   it("skips reset if user declines confirmation", async () => {
     const ws = makeWorkspace(vi.fn().mockResolvedValue(false));
     ws.isCreated = true;

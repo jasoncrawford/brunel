@@ -3530,3 +3530,50 @@ describe("_deactivate() — unified teardown invariant", () => {
     expect(workerModeActiveAtClose).toBe(false);
   });
 });
+
+// ── ^C during the post-task workspace reset ──────────────────────────────────
+
+describe("completeCurrentTask: ^C during workspace reset", () => {
+  /** A created workspace whose reset() blocks until its signal aborts, then rejects (as Workspace.reset does). */
+  function makeSlowResetWorkspace(): Workspace {
+    return {
+      dir: "/tmp/test-workspace",
+      isCreated: true,
+      on: vi.fn(),
+      confirm: vi.fn().mockResolvedValue(true),
+      checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
+      reset: vi.fn().mockImplementation((signal?: AbortSignal) => new Promise((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      })),
+    } as unknown as Workspace;
+  }
+
+  it("claim flow: aborts the reset and does not complete the task", async () => {
+    const localDisplay = { print: vi.fn(), printForemanMessage: vi.fn() };
+    const workspace = makeSlowResetWorkspace();
+    const wc = new WorkspaceController(workspace, localDisplay, { verbose: false });
+    vi.spyOn(wc, "onCreate").mockResolvedValue(undefined);
+    const ctrl = new WorkerController(sb, localDisplay, undefined, wc, "owner/repo", { wsFactory });
+    await ctrl.start();
+    sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue: makeIssue() });
+    ctrl.takeNextPrompt();
+    const listenersBefore = process.stdin.listenerCount("data");
+    const sendCountBefore = fakeWs.send.mock.calls.length;
+
+    const completing = ctrl.completeCurrentTask("reserved");
+    await vi.waitFor(() => expect(workspace.reset).toHaveBeenCalled());
+    process.stdin.emit("data", "\x03");
+    await expect(completing).rejects.toBeInstanceOf(UserCancelledError);
+
+    const signal = (workspace.reset as ReturnType<typeof vi.fn>).mock.calls[0][0] as AbortSignal;
+    expect(signal.aborted).toBe(true);
+    const taskCompleteSent = fakeWs.send.mock.calls
+      .slice(sendCountBefore)
+      .some(([data]: [string]) => JSON.parse(data).type === "task_complete");
+    expect(taskCompleteSent).toBe(false);
+    expect(ctrl.hasTask()).toBe(true);
+    const printed = localDisplay.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+    expect(printed).toContain("Task not marked complete");
+    expect(process.stdin.listenerCount("data")).toBe(listenersBefore);
+  });
+});
