@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 
 // Fixed sleeps make tests flaky: the work they wait for usually finishes in
 // time, until a slow CI run (e.g. under coverage) proves otherwise. Wait for a
-// positive sign that the work is done instead (see CLAUDE.md, "Tests"). A sleep
+// positive sign that the work is done instead (see docs/testing.md). A sleep
 // that isn't waiting for anything (e.g. spacing out timestamps) may stay if the
 // line, or the line above it, carries `// allow-sleep: <reason>`.
 

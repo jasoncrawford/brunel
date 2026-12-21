@@ -1,0 +1,30 @@
+# Worker lifecycle: states, workspace preparation and the keyboard
+
+How the worker (`src/agent/`) moves between states, when it prepares its workspace, and what `^C`/`^D` do in each situation. Read this before changing worker states, keyboard handling, or workspace preparation. `CLAUDE.md` carries only the rules; this is the reference. For the messages exchanged with the foreman, see `docs/protocol.md`.
+
+## State model
+
+`WorkerController` has three explicit states — stopped (REPL prompt `>`), waiting (connected, no task), and active (task assigned). `_deactivate()` is the canonical entry for the stopped state — every deactivation path (`stop()`, fatal `foreman_error`) must call it; it sets `_isActive`, `workerModeActive`, `connectionStatus`, and `reconnectAt` atomically. `_setIdleState()` is the canonical entry point for the waiting state — every code path that enters waiting must call it; `transitionToIdle()` wraps it for reconnect paths that also need connection setup. The waiting state has two sub-states tracked by `_isReserved`: ready (auto-assignable, status bar shows "waiting for task") and reserved (not auto-assignable, status bar shows "no current task"). The `workerReady` field on `AgentStatus` carries this distinction to the renderer. The foreman keeps reserved state only in memory, so the worker owns it: a reserved worker (including one that sent `claim_task`, even if the claim failed, or one that sent `task_complete` and is showing the post-task picker) reconnects with `worker_hello { status: "reserved" }` until `worker_ready` or a task assignment clears it.
+
+## Clean workspace before a task
+
+A clean workspace (on main, up to date, installed) is a precondition of taking a task, not a side effect of completing one. `Workspace.prepare(signal)` is the one repeatable operation (clones if there's no checkout, otherwise fetch/checkout/reset/clean/install, falling back to a re-clone via `create()`); re-running it after a cancel or failure converges. The worker prepares the workspace (asking before discarding unsaved work, ^C cancels) before `worker_ready`, before a claim, and before a newly assigned task's first prompt, and skips it while the workspace is known clean. If preparing is declined, cancelled or fails, the worker stays reserved and `/worker:start` or `/worker:claim` tries again. Completing a task asks about unsaved work once, before `task_complete` (declining keeps the task); the reset after it can't un-complete the task. `WorkspaceController` remembers an agreed discard as a `Workspace.snapshot()` (HEAD, upstream and file contents), so a later reset or removal (e.g. after "Stop working for now" or "Exit") doesn't ask again unless the workspace has changed since. Preparations triggered by foreman messages (`hello_ack { cancelled }`, a task assigned while the workspace isn't clean) are requested via `requestPrepare()` and run by the routing loop in `index.ts` (`runPendingPrepare()`) before it takes prompts, so the confirmation and ^C reach them; `takeNextPrompt()` returns nothing until then.
+
+## ^C has one owner
+
+Stdin is in raw mode, so ^C arrives as a `\x03` byte, not SIGINT, and exactly one thing acts on each ^C. Prompts and pickers read keys via `readKeys`/`stopReadingKeys` (`views/interrupt.ts`), which claims the keyboard, and handle ^C themselves (^C in a picker cancels the picker). Otherwise, the routing loop in `index.ts` runs every command, query and foreman-requested workspace preparation inside `Foreground.run()`, which aborts that operation's `AbortSignal` on ^C (and on an external SIGINT). Command handlers receive the signal as their second argument (`(args, signal)`), so every command is cancellable by default: pass the signal down to anything slow (`Workspace` methods, git/npm, fetch) and never add a stdin listener of your own. Queries get it as their `AbortController`. Cancellation is reported one way, as `CancelledError` (also the abort reason), and is decided by the error, never by whether the signal aborted: a real failure after ^C (e.g. removing a partial checkout fails) is still shown. Translate a cancellation into `CancelledError` once, where it arises (e.g. `Workspace`'s git/npm helpers turn Node's abort error into the signal's reason; `runQuery` recognises the SDK's abort errors). `Foreground.run()` swallows `CancelledError` and rethrows anything else; the routing loop prints a failed command's error and carries on. A declined confirmation inside a command may throw `CancelledError` too. What ^C means at a prompt depends on the worker state, decided by `WorkerController.handleCtrlC()`.
+
+## Keyboard rules
+
+| Situation | Key | Effect |
+|---|---|---|
+| A visible prompt (stopped, active at a prompt, or waiting while reserved) | `^C` / `^D` | Quit: calls `stop()` (with task-quit confirmation if active), then attempts exit on `^D`/`/exit`. |
+| A command or query is running (no prompt or picker reading keys) | `^C` | Abort it (see above). |
+| A picker is open | `^C` | Cancel the picker. |
+| Worker mode is connecting (before the first `hello_ack`) | `^C` | Cancel the start: sends `worker_goodbye`, closes the socket, and returns to the REPL without reserving. |
+| Waiting with no visible prompt (`ask("")`) | `^C` | Reserve: calls `workerController.reserve()`, sends `worker_reserved` to the foreman, and transitions to a visible prompt so the user can `/worker:claim`. |
+| Waiting with no visible prompt (`ask("")`) | `^D` | No-op. |
+| `/worker:start` or `/workspace:create` is creating the workspace (git clone + npm install) | `^C` | Cancel: kills the child process, removes the partial checkout, and returns to the REPL without connecting. |
+| The workspace is being prepared (reset before the worker becomes ready or claims, or `/workspace:reset`) | `^C` | Cancel it; the worker stays reserved, and a task completed just before stays complete. |
+
+Exit may be cancelled: if a workspace exists with uncommitted or unpushed work the user hasn't already agreed to discard, the user is prompted; choosing "No, cancel" returns to the REPL prompt without exiting.

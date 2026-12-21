@@ -1,0 +1,52 @@
+# Testing guide
+
+Patterns and pitfalls for writing tests in this repo. Read the relevant section before writing or fixing tests, especially WebSocket, TUI, browser or DB tests. `CLAUDE.md` carries only the headline rules; this is the reference. For which script runs which tests, see "Useful scripts" in `CLAUDE.md`.
+
+## Setup and helpers
+
+- The DB is initialised globally with an in-memory shim (`tests/setup.ts`).
+- Helper utilities live in `tests/helpers/` — look there for seed functions, repo/task factories, and reset helpers. Shared spy-based waits live in `tests/helpers/spy.ts`.
+- Repos start as `"new"`; call `repo.activate()` before any test that expects task assignment.
+- `Repo.activate()` creates the task label on the GitHub repo. `tests/setup.ts` stubs this GitHub call globally so activating a repo doesn't hit the network or consume fetch mocks.
+- The in-memory DB shim (`tests/helpers/memory-db.ts`) is generic — it works for any table and needs no changes when the schema evolves. When adding a new table with `NOT NULL DEFAULT` columns that models read, add an entry to `columnDefaultFns` in `memory-db.ts` so the shim mirrors those defaults.
+
+## Waiting for work: no fixed sleeps
+
+`tests/no-fixed-sleeps.test.ts` fails CI if any file under `tests/` sleeps (`setTimeout` resolving a promise, including `Promise.race` against one, or `timers/promises`). A sleep that isn't waiting for work (e.g. spacing out `created_at` timestamps) may stay if its line or the line above carries `// allow-sleep: <reason>`; to test a timeout or debounce itself, prefer fake timers.
+
+**Fire-and-forget DB operations** use `vi.waitFor(...)` rather than fixed timeouts — fixed delays are flaky under coverage instrumentation.
+
+**Negative assertions inside `vi.waitFor`**: a negative assertion (`not.toContain`, `toBeNull`) passes at once inside `vi.waitFor`, before the write lands. So first wait for a positive sign that the write has landed (e.g. the row's final status), then assert the negative once.
+
+## WebSocket protocol tests
+
+- A `ready` `worker_hello` gets `hello_ack` *before* any `task_assigned`, so buffer messages with a queue (see `makeQueue` in `tests/helpers/ws.ts` and `helloAndAwaitAssignment` in `foreman.websocket.test.ts`) rather than assuming the first message is the assignment.
+- **Asserting that *no* message was sent**: don't race against a fixed timeout. Wait for the foreman's post-message `assignWork` pass to finish, then do a ping/pong round trip, and assert on the full list of received messages (see `spyOnNextAssignPass` / `roundTrip` / `collectMessages` in `tests/helpers/ws.ts`).
+- **When the work isn't triggered by a worker message** (a webhook, `reconcile()`): await the call that triggers it (e.g. `handleEvent()`) before the round trip. If it starts a blocker load (`issues/labeled`, `issues/opened`), also await the assignment pass that follows (`spyOnNextDepsLoadedAssignPass`), since `handleEvent()` returns before it runs.
+- **Never sleep as a stand-in for "the foreman has processed this"**: to know a worker message has been *handled*, await its `assignWork` pass (`spyOnNextAssignPass`); to know the foreman has *received* earlier messages (e.g. so they're queued behind a gated handler), do a `roundTrip`, since the ping arrives after them.
+- Foreman `WorkerController` registers a listener on the static `TaskManager.events`; it is removed via `dispose()` when `ForemanWss`'s WebSocket server closes, so tests should close the wss.
+
+## Worker/REPL tests
+
+To know the worker has finished handling a foreman message (including any picker or reply), use `spyOnNextMessageHandled` from `tests/helpers/worker.ts`. Fake stdin needs no wait, since pushing to a flowing `PassThrough` delivers data synchronously.
+
+## Display/TUI tests
+
+- Assert on stdout output (behavioral), not on internal state.
+- For output that moves the cursor (redraws, wrapping), feed stdout into `tests/helpers/virtual-terminal.ts` and assert on the resulting screen. Its `resize(cols, "reflow" | "truncate")` models both ways terminals handle a width change.
+- Components that redraw in place (pickers, `ask()`, status bars) must redraw on `resize`; since terminals differ on reflow, they erase from the higher of the old-width and new-width cursor rows.
+- **Clean up**: tests that construct a `Display` or `BrunelAgent` and mock `process.exit` must clean up afterward (e.g. in `afterEach`): call `agent.dispose()` for a `BrunelAgent` (removes its SIGINT/SIGTERM handlers and disposes the display) or `display.dispose()` for a bare `Display`. Otherwise the status bar keeps rendering to stdout and signal handlers accumulate (`MaxListenersExceededWarning`) during later tests.
+
+## Browser tests
+
+- The server is shared across all tests — use unique issue numbers rather than resetting server state.
+- Test helper endpoints (`/test/*`) must await async side effects before responding.
+- **Do not link a GitHub App installation to `owner/repo`** (the shared test repo). Once a repo has `installationId` set, `GithubClient` switches to App token auth for all API calls (including `fetchNativeBlockers`); without `appId`/`appPrivateKey` configured, this silently prevents `deps_loaded` from firing and breaks task-assignment tests. Use a dedicated fresh repo for any test that needs installation data (via the `/test/link-installation` endpoint).
+
+## DB test isolation
+
+`db.*.test.ts` and `pipeline.test.ts` require `npx supabase start` and run in parallel against the same Supabase instance.
+
+- `pipeline.test.ts` owns `task_id` values `"42"`, `"55"`, `"70"`, `"91"`, `"92"`, `"100"` and `worker_id` values `"w1"`, `"w2"`, `"w-reclaim"`, `"w-blocked"`, `"w-pr"` — avoid those in `db.*.test.ts` to prevent row-count contamination.
+- Prefer a `"db-"` prefix (e.g. `"db-w1"`, `"db-filter-42"`) for identifiers unique to `db.*.test.ts`.
+- Scope `beforeEach` cleanups to rows this file owns (by `worker_id`, `delivery_id`, etc.) rather than blanket-deleting entire tables.
