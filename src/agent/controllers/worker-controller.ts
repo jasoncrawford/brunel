@@ -368,6 +368,8 @@ export class WorkerController extends EventEmitter {
 
   /** Send worker_ready to opt back into auto-assignment from a reserved state. */
   sendWorkerReady(): void {
+    // Clear locally even if not registered yet, so the next hello says "ready".
+    this._isReserved = false;
     // Guard with connectionState so this is never sent before hello_ack (e.g. during reconnect).
     if (this.ws?.readyState === WebSocket.OPEN && this.connectionState === "registered") {
       this.ws.send(JSON.stringify({
@@ -384,8 +386,7 @@ export class WorkerController extends EventEmitter {
    */
   reserve(): void {
     if (!this._isActive || this.currentTaskId !== undefined) return;
-    this._isReserved = true;
-    this.agentStatus.update({ workerReady: false });
+    this._markReserved();
     if (this.ws?.readyState === WebSocket.OPEN && this.connectionState === "registered") {
       this.ws.send(JSON.stringify({
         type: "worker_reserved",
@@ -989,6 +990,16 @@ export class WorkerController extends EventEmitter {
   }
 
   /**
+   * Record that the foreman holds this worker out of auto-assignment. Reconnects
+   * then say "reserved" in worker_hello, since the foreman doesn't remember it.
+   * Cleared by sendWorkerReady() or a task assignment.
+   */
+  private _markReserved(): void {
+    this._isReserved = true;
+    this.agentStatus.update({ workerReady: false });
+  }
+
+  /**
    * Apply all idle-state invariants. Every code path that enters the waiting state
    * must call this. Safe in any connection state — does not touch the message buffer.
    * transitionToIdle() wraps this for reconnect paths that also need transitionToRegistered().
@@ -1032,6 +1043,9 @@ export class WorkerController extends EventEmitter {
   }
 
   private sendClaimTask(taskId: string, { confirmImport, force }: { confirmImport?: boolean; force?: boolean } = {}): void {
+    // The foreman holds a claiming worker out of auto-assignment, and leaves it
+    // reserved if the claim fails. Mirror that locally.
+    this._markReserved();
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({
         type: "claim_task",
@@ -1059,7 +1073,7 @@ export class WorkerController extends EventEmitter {
     };
 
     ws.on("open", () => {
-      // If a claim is pending, connect as "reserved" so the foreman doesn't
+      // If reserved, or a claim is pending, connect as "reserved" so the foreman doesn't
       // auto-assign while we're about to claim a specific task. After hello_ack,
       // transitionToRegistered() will send the claim_task message automatically.
       // Do NOT put _pendingClaim in the hello — it will be sent as claim_task.
@@ -1068,9 +1082,12 @@ export class WorkerController extends EventEmitter {
       this._isReviving = false;
       const hasPendingClaim = !!this._pendingClaim;
       const isAssigned = !!this.currentTaskId;
+      // A pending claim means we're reserved until a task is assigned, so a
+      // failed claim leaves us reserved on both sides.
+      if (hasPendingClaim && !isAssigned) this._markReserved();
       const status = isReviving ? "revive" as const
         : isAssigned ? "assigned" as const
-        : hasPendingClaim ? "reserved" as const
+        : this._isReserved ? "reserved" as const
         : "ready" as const;
       ws.send(JSON.stringify({
         type: "worker_hello",
