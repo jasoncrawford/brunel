@@ -29,7 +29,7 @@ function makeDeps(_taskManager: TaskManager) {
     config: { taskLabel: "brunel:ready", workerSecret: undefined, pingIntervalMs: 1e9 },
     messenger,
   });
-  const sendMsg = vi.spyOn(messenger, "send").mockImplementation(() => false);
+  const sendMsg = vi.spyOn(messenger, "send").mockImplementation(() => true);
   return { wss, sendMsg };
 }
 
