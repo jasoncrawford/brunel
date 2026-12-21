@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
+import { captureScreen, recordFrames } from "./helpers/screen.js";
+import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // Strip ANSI codes for assertion
 function stripAnsi(s: string): string {
@@ -260,128 +262,125 @@ describe("AgentStatus status text", () => {
 });
 
 describe("Display persistent status bar", () => {
-  let stdoutWrite: MockInstance<typeof process.stdout.write>;
   let agentStatus: AgentStatus;
   let display: Display;
+  let term: VirtualTerminal;
 
   beforeEach(() => {
     agentStatus = new AgentStatus({ agentId: "test-agent" });
     agentStatus.setWorkerModeActive(true);
     display = new Display(getConfig(), agentStatus);
-    stdoutWrite = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    // Ensure clean state
-    display.stopBar();
-    display.stopPersistentBar();
+    display.getColumns = () => 80;
+    term = captureScreen(80);
   });
 
   afterEach(() => {
-    stdoutWrite.mockRestore();
-    display.stopBar();
-    display.stopPersistentBar();
+    display.dispose();
+    vi.restoreAllMocks();
   });
+
+  /** Make the terminal (and the display's idea of it) `cols` wide, and announce it. */
+  function resize(cols: number) {
+    term.resize(cols);
+    display.getColumns = () => cols;
+    process.stdout.emit("resize");
+  }
 
   it("dispose stops the bar and unsubscribes from agentStatus changes", () => {
     display.startPersistentBar();
     display.dispose();
-    stdoutWrite.mockClear();
+    expect(term.lines()).toEqual([]);
+    const frames = recordFrames(term);
     agentStatus.update({ connectionStatus: "connected" });
-    expect(stdoutWrite).not.toHaveBeenCalled();
-    expect(display.persistentActive).toBe(false);
+    expect(frames).toEqual([]);
+    expect(term.lines()).toEqual([]);
   });
 
-  it("startPersistentBar draws a status line", () => {
+  it("startPersistentBar draws a status line below the cursor's blank row", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
-    const writes = stdoutWrite.mock.calls.map(a => String(a[0]));
-    const combined = writes.join("");
-    expect(combined).toContain("Connected");
+    const lines = term.lines();
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe("");
+    expect(lines[1]).toContain("Connected");
+    expect(term.cursor()).toEqual({ row: 0, col: 0 });
   });
 
   it("stopPersistentBar clears the status line", () => {
     display.startPersistentBar();
-    stdoutWrite.mockClear();
     display.stopPersistentBar();
-    const writes = stdoutWrite.mock.calls.map(a => String(a[0]));
-    // Should have written escape sequences to clear
-    expect(writes.some(w => w.includes("\x1b[K"))).toBe(true);
+    expect(term.lines()).toEqual([]);
+    expect(term.background(1, 79)).toBeNull();
+    expect(term.cursor()).toEqual({ row: 0, col: 0 });
   });
 
   it("startBar and startPersistentBar coexist", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
     display.startBar(() => "Working… 5s");
-    const writes = stdoutWrite.mock.calls.map(a => String(a[0]));
-    const combined = writes.join("");
-    expect(combined).toContain("Working… 5s");
-    expect(combined).toContain("Connected");
+    const lines = term.lines();
+    expect(lines.slice(0, 3)).toEqual(["", "Working… 5s", ""]);
+    expect(lines[3]).toContain("Connected");
+    expect(lines).toHaveLength(4);
   });
 
   it("stopBar leaves persistent status active", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
     display.startBar(() => "Working…");
-    stdoutWrite.mockClear();
     display.stopBar();
-    const combined = stdoutWrite.mock.calls.map(a => String(a[0])).join("");
-    expect(combined).toContain("Connected");
-    expect(combined).not.toContain("Working…");
+    const lines = term.lines();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("Connected");
+    expect(term.text()).not.toContain("Working…");
   });
 
   it("agentStatus change triggers persistent bar redraw", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
-    stdoutWrite.mockClear();
-    // Trigger a change via update()
     agentStatus.update({ connectionStatus: "reconnecting" });
-    const combined = stdoutWrite.mock.calls.map(a => String(a[0])).join("");
-    expect(combined).toContain("Reconnecting");
+    const lines = term.lines();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("Reconnecting");
   });
 
-  it("redraws on resize with updated width", () => {
+  it("redraws on resize at the new width", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
-    stdoutWrite.mockClear();
-
-    display.getColumns = () => 40;
-    process.stdout.emit("resize");
-    const writes = stdoutWrite.mock.calls.map(a => String(a[0]));
-    expect(writes.length).toBeGreaterThan(0);
-    expect(writes.join("")).toContain("Connected");
+    resize(40);
+    const lines = term.lines();
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain("Connected");
   });
 
-  it("emits erase-to-end-of-screen on resize to clean up wrapped content", () => {
+  it("leaves no wrapped remains of the old, wider bar after a narrowing resize", () => {
     // When the terminal is made narrower, the old wider status bar wraps into
-    // extra visual rows that clearBar() (which only clears n logical rows) would
-    // leave as garbage. The resize handler must emit \x1b[J (erase from cursor
-    // to end of screen) to clear those wrapped rows before redrawing.
+    // extra visual rows, which the redraw must clear too.
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
-    stdoutWrite.mockClear();
-
-    display.getColumns = () => 30;
-    process.stdout.emit("resize");
-    const combined = stdoutWrite.mock.calls.map(a => String(a[0])).join("");
-    expect(combined).toContain("\x1b[J");
+    resize(30);
+    expect(term.lines()).toHaveLength(2);
+    // Nothing below the bar is left coloured either.
+    expect(term.background(2, 0)).toBeNull();
   });
 
   it("does not register multiple resize listeners on repeated startPersistentBar calls", () => {
     display.startPersistentBar();
     display.startPersistentBar(); // second call should not add a second listener
-    stdoutWrite.mockClear();
-    process.stdout.emit("resize");
-    // If there were two listeners, clear+draw would be called twice; just check it doesn't throw
-    const writes = stdoutWrite.mock.calls.map(a => String(a[0]));
-    expect(writes.length).toBeGreaterThan(0);
+    const frames = recordFrames(term);
+    resize(60);
+    // One redraw: the bar is erased once, then drawn once.
+    expect(frames.filter(f => !f.includes("worker")).length).toBe(1);
+    expect(term.lines()).toHaveLength(2);
   });
 
   it("stops listening for resize after stopPersistentBar", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();
     display.stopPersistentBar();
-    stdoutWrite.mockClear();
-    process.stdout.emit("resize");
-    // No redraws should happen after stopPersistentBar
-    expect(stdoutWrite.mock.calls.length).toBe(0);
+    const frames = recordFrames(term);
+    resize(60);
+    expect(frames).toEqual([]);
+    expect(term.lines()).toEqual([]);
   });
-
 });

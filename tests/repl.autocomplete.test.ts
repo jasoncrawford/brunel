@@ -6,6 +6,8 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { getConfig } from "../src/config.js";
 import { CommandRegistry, CommandController, type ListDir, type CommandSuggestion } from "../src/agent/controllers/command-controller.js";
 import { registerTestCommands } from "./helpers.js";
+import { captureScreen } from "./helpers/screen.js";
+import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // ── Test harness for ask() integration tests ──────────────────────────────────
 
@@ -20,6 +22,13 @@ let origStdin: NodeJS.ReadStream;
 let registry: CommandController;
 let testAgentStatus: AgentStatus;
 let testInput: Input;
+let testDisplay: Display;
+
+/** An 80-column terminal showing everything the prompt draws. */
+function startScreen(): VirtualTerminal {
+  testDisplay.getColumns = () => 80;
+  return captureScreen(80);
+}
 
 function withFakeStdin(fn: (stdin: PassThrough) => Promise<void>): Promise<void> {
   const stdin = makeStdin();
@@ -34,10 +43,12 @@ beforeEach(() => {
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   registry = new CommandController(new CommandRegistry());
   testAgentStatus = new AgentStatus({ agentId: "test-agent" });
-  testInput = new Input(new Display(getConfig(), testAgentStatus));
+  testDisplay = new Display(getConfig(), testAgentStatus);
+  testInput = new Input(testDisplay);
 });
 
 afterEach(() => {
+  testDisplay.dispose();
   Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
   vi.restoreAllMocks();
 });
@@ -475,73 +486,59 @@ describe("ask() - autocomplete edge cases", () => {
     });
   });
 
-  it("typing / writes suggestion content to stdout", async () => {
+  it("typing / shows every command below the prompt", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
       stdin.push("/");
-      stdin.push("\r"); // submit to resolve the promise
+      expect(term.lines()).toEqual([
+        "> /",
+        "  /brainstorm  Brainstorm ideas",
+        "  /clear       Clear conversation",
+        "  /exit        Exit the REPL",
+      ]);
+      expect(term.cursor()).toEqual({ row: 0, col: 3 });
+      stdin.push("\r");
       await p;
-      // All stdout writes captured by mock; verify suggestion text was written at some point
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      expect(allOutput).toContain("brainstorm");
-      expect(allOutput).toContain("clear");
-      expect(allOutput).toContain("exit");
     });
   });
 
   it("typing /ex narrows suggestion to only /exit", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
-      stdin.push("/ex");
-      stdin.push("\r"); // submit (also completes to /exit)
+      stdin.push("/");
+      stdin.push("ex");
+      expect(term.lines()).toEqual(["> /ex", "  /exit  Exit the REPL"]);
+      stdin.push("\r");
       await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      // "exit" should appear in output; the suggestion line should have shown /exit
-      expect(allOutput).toContain("/exit");
     });
   });
 
-  it("space after /ex hides suggestion content; second space draws no suggestion text", async () => {
+  it("space after /ex hides the suggestions; a second space keeps them hidden", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
       stdin.push("/ex");
-      vi.mocked(process.stdout.write).mockClear();
       stdin.push(" ");
-      // After the space, refreshSuggestions runs with no matches — suggestion text gone
-      const afterSpace = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0]));
-      vi.mocked(process.stdout.write).mockClear();
-      stdin.push(" "); // second space — still no suggestions
-      const afterSecondSpace = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0]));
+      expect(term.lines()).toEqual(["> /ex"]);
+      stdin.push(" ");
+      expect(term.lines()).toEqual(["> /ex"]);
       stdin.push("\r");
       await p;
-      // No suggestion content (brainstorm/clear/exit) after first space
-      const hasSuggestionAfterSpace = afterSpace.some(s =>
-        s.includes("brainstorm") || s.includes("clear") || s.includes("exit")
-      );
-      expect(hasSuggestionAfterSpace).toBe(false);
-      // No suggestion content after second space either
-      const hasSuggestionAfterSecondSpace = afterSecondSpace.some(s =>
-        s.includes("brainstorm") || s.includes("clear") || s.includes("exit")
-      );
-      expect(hasSuggestionAfterSecondSpace).toBe(false);
     });
   });
 
   it("^U kill then non-slash char: suggestions do not appear", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
       stdin.push("/exit");
       stdin.push("\x15"); // ^U — kill to start; buffer is now ""
-      vi.mocked(process.stdout.write).mockClear();
-      stdin.push("h");   // non-slash char; computeMatches should return []
-      const afterH = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0]));
+      stdin.push("h");
+      expect(term.lines()).toEqual(["> h"]);
       stdin.push("\r");
       await p;
-      // No suggestion content should have been drawn after typing "h"
-      const hasSuggestionContent = afterH.some(s =>
-        s.includes("brainstorm") || s.includes("clear") || s.includes("exit")
-      );
-      expect(hasSuggestionContent).toBe(false);
     });
   });
 
@@ -563,47 +560,32 @@ describe("ask() - autocomplete edge cases", () => {
       { name: "echo",    description: "d5" },
       { name: "foxtrot", description: "d6" },
     ];
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", sixCmds);
       stdin.push("/");
+      expect(term.lines()).toEqual([
+        "> /",
+        "  /alpha    d1",
+        "  /bravo    d2",
+        "  /charlie  d3",
+        "  /delta    d4",
+        "  /echo     d5",
+      ]);
       stdin.push("\r");
       await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      // First 5 should appear, 6th should not
-      expect(allOutput).toContain("alpha");
-      expect(allOutput).toContain("echo");
-      expect(allOutput).not.toContain("foxtrot");
     });
   });
 
-  it("suggestions appear on separate lines (each on its own line)", async () => {
+  it("suggestions shrinking from several rows to one leave no stale rows behind", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
       stdin.push("/");
+      stdin.push("b");
+      expect(term.lines()).toEqual(["> /b", "  /brainstorm  Brainstorm ideas"]);
       stdin.push("\r");
       await p;
-      // Each suggestion after the first is written as its own stdout.write call
-      // starting with \r\n\x1b[K (move to next line + clear it).
-      const writeCalls = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0]));
-      const clearLine = writeCalls.find(w => w.includes("/clear"));
-      const exitLine  = writeCalls.find(w => w.includes("/exit"));
-      expect(clearLine).toBeDefined();
-      expect(exitLine).toBeDefined();
-      expect(clearLine).toMatch(/^\r\n/);
-      expect(exitLine).toMatch(/^\r\n/);
-    });
-  });
-
-  it("descriptions appear in suggestion output", async () => {
-    await withFakeStdin(async (stdin) => {
-      const p = testInput.ask("> ", cmds);
-      stdin.push("/");
-      stdin.push("\r");
-      await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      expect(allOutput).toContain("Brainstorm ideas");
-      expect(allOutput).toContain("Clear conversation");
-      expect(allOutput).toContain("Exit the REPL");
     });
   });
 
@@ -612,23 +594,14 @@ describe("ask() - autocomplete edge cases", () => {
       { name: "short",     description: "Short desc" },
       { name: "muchlonger", description: "Long desc" },
     ];
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", fixedCmds);
       stdin.push("/");
+      const [, shortLine, longLine] = term.lines();
+      expect(shortLine.indexOf("Short desc")).toBe(longLine.indexOf("Long desc"));
       stdin.push("\r");
       await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      // Strip ANSI codes for position analysis
-      const stripped = allOutput.replace(/\x1b\[[0-9;]*m/g, "");
-      const shortDescPos = stripped.indexOf("Short desc");
-      const longDescPos = stripped.indexOf("Long desc");
-      // Both descriptions should be at the same column offset from their command's "/":
-      // find the column of each description on its line
-      const lineContainingShort = stripped.slice(0, shortDescPos).lastIndexOf("\n");
-      const lineContainingLong  = stripped.slice(0, longDescPos).lastIndexOf("\n");
-      const shortCol = shortDescPos - lineContainingShort;
-      const longCol  = longDescPos - lineContainingLong;
-      expect(shortCol).toBe(longCol);
     });
   });
 });
@@ -655,13 +628,13 @@ describe("ask() - substring and description autocomplete", () => {
   });
 
   it("description substring shows matching command in suggestions", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", extCmds);
       stdin.push("/suite"); // matches "run-tests" description
+      expect(term.lines()).toEqual(["> /suite", "  /run-tests  Run the test suite"]);
       stdin.push("\r");     // Enter
       await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      expect(allOutput).toContain("run-tests");
     });
   });
 
@@ -844,16 +817,21 @@ describe("ask() - arrow navigation in autocomplete", () => {
     });
   });
 
-  it("selected suggestion is rendered differently (not all darkGray)", async () => {
+  it("the selected suggestion is marked with ▶", async () => {
+    const term = startScreen();
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", cmds);
       stdin.push("/");
       stdin.push(DOWN);  // highlight first suggestion
+      stdin.push(DOWN);  // then the second
+      expect(term.lines()).toEqual([
+        "> /",
+        "  /brainstorm  Brainstorm ideas",
+        "▶ /clear       Clear conversation",
+        "  /exit        Exit the REPL",
+      ]);
       stdin.push("\r");
       await p;
-      const allOutput = vi.mocked(process.stdout.write).mock.calls.map(c => String(c[0])).join("");
-      // The selected suggestion should have ▶ marker
-      expect(allOutput).toContain("▶");
     });
   });
 

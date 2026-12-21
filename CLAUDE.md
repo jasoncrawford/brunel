@@ -158,6 +158,6 @@ See **`docs/type-system.md`** for the full design. In brief: one server model cl
   - Never sleep to wait for work; the `brunel/no-fixed-sleeps` ESLint rule fails lint if a test does. Await a real signal instead: `vi.waitFor(...)` or the spy-based waits in `tests/helpers/`.
   - A negative assertion passes at once inside `vi.waitFor`, before the write lands. First wait for a positive sign, then assert the negative once.
   - A `ready` `worker_hello` gets `hello_ack` *before* any `task_assigned`: buffer messages with a queue rather than assuming the first message is the assignment.
-  - Display/TUI tests assert on stdout (or on a `tests/helpers/virtual-terminal.ts` screen), not on internal state. Dispose any `Display` or `BrunelAgent` a test constructs, and close any wss.
+  - Display/TUI tests assert on what ends up on a virtual-terminal screen (`captureScreen()` in `tests/helpers/screen.ts`), not on escape sequences or internal state such as `Display` hooks. Dispose any `Display` or `BrunelAgent` a test constructs, and close any wss.
   - Browser tests share one server: use unique issue numbers, and never link a GitHub App installation to the shared `owner/repo`.
   - DB tests share one Supabase instance: use `"db-"`-prefixed identifiers and scope cleanups to rows the file owns.
