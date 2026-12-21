@@ -92,11 +92,14 @@ function roundTrip(ws: WebSocket): Promise<void> {
  * that pass (including any task_assigned sends) has finished. Lets a test assert
  * that no assignment happened without guessing at a time window.
  */
-function spyOnNextAssignPass(): () => Promise<void> {
-  const spy = vi.spyOn(foremanWss.workerController, "assignWork");
+function spyOnNextAssignPass(
+  controller: ForemanWss["workerController"] = foremanWss.workerController,
+): () => Promise<void> {
+  const spy = vi.spyOn(controller, "assignWork");
+  const callsBefore = spy.mock.calls.length;
   return async () => {
-    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
-    await spy.mock.results[0].value;
+    await vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(callsBefore));
+    await spy.mock.results[callsBefore].value;
   };
 }
 
@@ -181,14 +184,12 @@ afterEach(() => {
 describe("foreman WebSocket protocol", () => {
   it("idle worker with no tasks receives no message", async () => {
     const ws = await connect();
-    const ackP = nextMsg(ws);
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await ackP; // consume hello_ack
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
     expect(Worker.fromRegistry("w1")?.status).toBe("ready");
   });
 
@@ -214,14 +215,12 @@ describe("foreman WebSocket protocol", () => {
     send(ws1, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await q1.next(); // hello_ack
     await q1.next(); // task_assigned
-    const ackP2 = nextMsg(ws2);
+    const received2 = collectMessages(ws2);
+    const assignPass = spyOnNextAssignPass();
     send(ws2, { type: "worker_hello", repo: "owner/repo", workerId: "w2", status: "ready" });
-    await ackP2; // hello_ack
-    const raceResult = await Promise.race([
-      nextMsg(ws2).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws2);
+    expect(received2).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
   });
 
   it("two idle workers: only one gets task_assigned when reconcile runs (no double-assignment)", async () => {
@@ -294,16 +293,15 @@ describe("foreman WebSocket protocol", () => {
   it("task_complete with no further tasks sends no message", async () => {
     await makeTask(taskManager, 1);
     const ws = await connect();
-    const q = await helloAndAwaitAssignment(ws);
+    await helloAndAwaitAssignment(ws);
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "task_complete", workerId: "w1", taskId: "1" });
-    // Wait for the foreman to process the completion before checking for stray messages.
-    await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
+    await assignPass();
+    await roundTrip(ws);
+    expect(Worker.fromRegistry("w1")?.status).toBe("ready");
     expect((await findTask("1"))?.status).toBe("complete");
-    const raceResult = await Promise.race([
-      q.next().then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    expect(received).toEqual([]);
   });
 
   it("task_complete with stats persists token counts and cost on the task", async () => {
@@ -333,15 +331,14 @@ describe("foreman WebSocket protocol", () => {
     await closeClient(ws1);
 
     const ws2 = await connect();
-    const ackP = nextMsg(ws2);
+    const received = collectMessages(ws2);
+    const assignPass = spyOnNextAssignPass();
     send(ws2, { type: "worker_hello", repo: "owner/repo", workerId: "w1", taskId: "1", status: "assigned" });
-    await ackP; // hello_ack (status: busy)
-    const raceResult = await Promise.race([
-      nextMsg(ws2).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
+    await assignPass();
+    await roundTrip(ws2);
 
-    expect(raceResult).toBe("timeout"); // no task_assigned (would reset in-progress session)
+    // Only the hello_ack: a task_assigned would reset the in-progress session.
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "assigned" })]);
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.currentTaskId).toBe("1");
     expect((await findTask("1"))?.status).toBe("assigned");
@@ -372,14 +369,12 @@ describe("foreman WebSocket protocol", () => {
     const ws = await connect();
     ws.send("not valid json {{{");
     await new Promise((r) => setTimeout(r, 20));
-    const ackP = nextMsg(ws);
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await ackP; // hello_ack
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
   });
 
   it("only the task's original owner can reclaim it on reconnect", async () => {
@@ -392,24 +387,21 @@ describe("foreman WebSocket protocol", () => {
     await closeClient(wsA);
 
     const wsB = await connect();
-    const ackPB = nextMsg(wsB);
+    const receivedB = collectMessages(wsB);
+    const assignPassB = spyOnNextAssignPass();
     send(wsB, { type: "worker_hello", repo: "owner/repo", workerId: "worker-b", taskId: "1", status: "assigned" });
-    await ackPB; // hello_ack (status: cancelled — task belongs to A)
-    const raceResultB = await Promise.race([
-      nextMsg(wsB).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResultB).toBe("timeout");
+    await assignPassB();
+    await roundTrip(wsB);
+    // Task belongs to A, so B is told its task was cancelled and gets nothing else.
+    expect(receivedB).toEqual([expect.objectContaining({ type: "hello_ack", status: "cancelled" })]);
 
     const wsA2 = await connect();
-    const ackPA2 = nextMsg(wsA2);
+    const receivedA2 = collectMessages(wsA2);
+    const assignPassA2 = spyOnNextAssignPass();
     send(wsA2, { type: "worker_hello", repo: "owner/repo", workerId: "worker-a", taskId: "1", status: "assigned" });
-    await ackPA2; // hello_ack (status: busy)
-    const raceResult2 = await Promise.race([
-      nextMsg(wsA2).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult2).toBe("timeout");
+    await assignPassA2();
+    await roundTrip(wsA2);
+    expect(receivedA2).toEqual([expect.objectContaining({ type: "hello_ack", status: "assigned" })]);
     expect(Worker.fromRegistry("worker-a")?.status).toBe("assigned");
   });
 
@@ -461,23 +453,20 @@ describe("foreman WebSocket protocol", () => {
     expect([53, 55]).toContain(taskB);
     expect(taskA).not.toBe(taskB);
 
-    const replyA = nextMsg(wsA);
-    const noMsgB = Promise.race([
-      nextMsg(wsB).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: taskA }, comment: { body: "update" }, repository: { full_name: "owner/repo" } });
-    expect(await replyA).toMatchObject({ type: "event_notification", taskId: String(taskA) });
-    expect(await noMsgB).toBe("timeout");
+    const receivedA = collectMessages(wsA);
+    const receivedB = collectMessages(wsB);
 
-    const replyB = nextMsg(wsB);
-    const noMsgA = Promise.race([
-      nextMsg(wsA).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    foremanWss.webhookController.handleEvent("evt-2", "issue_comment", { issue: { number: taskB }, comment: { body: "update" }, repository: { full_name: "owner/repo" } });
-    expect(await replyB).toMatchObject({ type: "event_notification", taskId: String(taskB) });
-    expect(await noMsgA).toBe("timeout");
+    // handleEvent resolves once the event has been forwarded, so a round trip
+    // afterwards flushes everything it sent to either socket.
+    await foremanWss.webhookController.handleEvent("evt-1", "issue_comment", { issue: { number: taskA }, comment: { body: "update" }, repository: { full_name: "owner/repo" } });
+    await Promise.all([roundTrip(wsA), roundTrip(wsB)]);
+    expect(receivedA).toEqual([expect.objectContaining({ type: "event_notification", taskId: String(taskA) })]);
+    expect(receivedB).toEqual([]);
+
+    await foremanWss.webhookController.handleEvent("evt-2", "issue_comment", { issue: { number: taskB }, comment: { body: "update" }, repository: { full_name: "owner/repo" } });
+    await Promise.all([roundTrip(wsA), roundTrip(wsB)]);
+    expect(receivedA).toHaveLength(1);
+    expect(receivedB).toEqual([expect.objectContaining({ type: "event_notification", taskId: String(taskB) })]);
   });
 });
 
@@ -663,14 +652,12 @@ describe("dependency-aware task assignment", () => {
     });
 
     const ws = await connect();
-    const ackP = nextMsg(ws);
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
-    await ackP; // hello_ack
-    const raceResult = await Promise.race([
-      nextMsg(ws).then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
   });
 
   it("worker gets first unblocked task when queue has mixed blocked/unblocked tasks", async () => {
@@ -760,7 +747,7 @@ describe("worker WebSocket connection", () => {
   it("worker client connects to foreman successfully", async () => {
     const server = http.createServer();
     const tm = await createTestTaskManager();
-    const { wss } = new ForemanWss({ server, config: defaultCfg });
+    const { wss, workerController } = new ForemanWss({ server, config: defaultCfg });
     const testPort = await new Promise<number>((resolve) => {
       server.listen(0, () => resolve((server.address() as AddressInfo).port));
     });
@@ -768,15 +755,12 @@ describe("worker WebSocket connection", () => {
     const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
     await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
 
-    const ackP = new Promise<void>((r) => ws.once("message", () => r()));
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass(workerController);
     ws.send(JSON.stringify({ type: "worker_hello", repo: "owner/repo", workerId: "test-worker-id", status: "ready" }));
-    await ackP;
-
-    const raceResult = await Promise.race([
-      new Promise<"message">((r) => ws.once("message", () => r("message"))),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 50)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+    expect(received).toEqual([expect.objectContaining({ type: "hello_ack", status: "ready" })]);
 
     ws.close();
     await new Promise<void>((resolve) => wss.close(() => server.close(resolve)));
@@ -1179,13 +1163,13 @@ describe("worker_goodbye with task_complete: true", () => {
     await q.next(); // hello_ack
     await q.next(); // task_assigned (task 1002, most recent)
 
+    const received = collectMessages(ws);
+    const assignPass = spyOnNextAssignPass();
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1002", task_complete: true });
-    // Give assignWork() time to run — worker should NOT get a second task_assigned
-    const raceResult = await Promise.race([
-      q.next().then(() => "message" as const),
-      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 100)),
-    ]);
-    expect(raceResult).toBe("timeout");
+    await assignPass();
+    await roundTrip(ws);
+    // No second task_assigned: the completing worker never enters the idle pool.
+    expect(received).toEqual([]);
     expect(Worker.fromRegistry("w1")).toBeUndefined();
   });
 
