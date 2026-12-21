@@ -146,6 +146,9 @@ export class BrunelAgent {
       if (!ok) return false;
       await this.githubAppAuth.clear(); // don't leave a bot token on disk
       if (tuiStarted) {
+        // Erase the status bars (and re-show the cursor) so the shell prompt
+        // isn't drawn next to a leftover bar (issue #1372).
+        this.display.dispose();
         process.stdout.write("\x1b[?2004l\r\n");
         if (process.stdin.isTTY) process.stdin.setRawMode(false);
         process.stdin.pause();
@@ -213,6 +216,7 @@ export class BrunelAgent {
       workerController.sendGoodbye();
       await workspaceController.onForceDestroy();
       await this.githubAppAuth.clear();
+      this.display.dispose();
       process.stdout.write("\x1b[?2004l\r\n");
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
