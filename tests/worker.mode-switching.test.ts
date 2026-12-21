@@ -69,6 +69,7 @@ vi.mock("../src/agent/models/workspace.js", async (importOriginal) => {
       destroy: vi.fn().mockResolvedValue(undefined),
       prepare: vi.fn().mockImplementation(async () => { ws.isCreated = true; }),
       checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false }),
+      snapshot: vi.fn().mockResolvedValue("snapshot-1"),
       confirm: vi.fn().mockResolvedValue(true),
     };
     return ws;

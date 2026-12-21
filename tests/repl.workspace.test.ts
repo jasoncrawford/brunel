@@ -38,6 +38,7 @@ function makeWorkspace(confirm = vi.fn().mockResolvedValue(true)): Workspace {
   vi.spyOn(ws, "destroy").mockImplementation(async () => { ws.isCreated = false; });
   vi.spyOn(ws, "checkSafety").mockResolvedValue({ uncommittedFiles: [], unpushedCommits: [], noUpstream: false });
   vi.spyOn(ws, "prune").mockResolvedValue([]);
+  vi.spyOn(ws, "snapshot").mockResolvedValue("snapshot-1");
   return ws;
 }
 
@@ -307,6 +308,76 @@ describe("WorkspaceController.onDestroy", () => {
     const result = await controller.onDestroy();
     expect(result).toBe(false);
     expect(ws.destroy).not.toHaveBeenCalled();
+  });
+});
+
+// ── Remembering a confirmed discard ──────────────────────────────────────────
+
+describe("WorkspaceController: a confirmed discard carries over while the workspace is unchanged", () => {
+  function dirtyWorkspace(): Workspace {
+    const ws = makeWorkspace(vi.fn().mockResolvedValue(true));
+    ws.isCreated = true;
+    vi.mocked(ws.checkSafety).mockResolvedValue({ uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false });
+    return ws;
+  }
+
+  it("onDestroy doesn't ask again about the same work", async () => {
+    const ws = dirtyWorkspace();
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    expect(await controller.confirmDiscard()).toBe(true);
+    expect(await controller.onDestroy()).toBe(true);
+    expect(ws.confirm).toHaveBeenCalledOnce();
+    expect(ws.destroy).toHaveBeenCalled();
+  });
+
+  it("prepare doesn't ask again about the same work", async () => {
+    vi.spyOn(process, "chdir").mockImplementation(() => {});
+    const ws = dirtyWorkspace();
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    await controller.confirmDiscard();
+    await controller.prepare();
+    expect(ws.confirm).toHaveBeenCalledOnce();
+    expect(ws.prepare).toHaveBeenCalled();
+  });
+
+  it("asks again once the workspace has changed", async () => {
+    const ws = dirtyWorkspace();
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    await controller.confirmDiscard();
+    vi.mocked(ws.snapshot).mockResolvedValue("snapshot-2");
+    vi.mocked(ws.confirm).mockResolvedValue(false);
+    expect(await controller.onDestroy()).toBe(false);
+    expect(ws.confirm).toHaveBeenCalledTimes(2);
+    expect(ws.destroy).not.toHaveBeenCalled();
+  });
+
+  it("asks again if the workspace can't be snapshotted", async () => {
+    const ws = dirtyWorkspace();
+    vi.mocked(ws.snapshot).mockRejectedValue(new Error("git broke"));
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    await controller.confirmDiscard();
+    await controller.confirmDiscard();
+    expect(ws.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't carry over a declined discard", async () => {
+    const ws = dirtyWorkspace();
+    vi.mocked(ws.confirm).mockResolvedValue(false);
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    expect(await controller.confirmDiscard()).toBe(false);
+    expect(await controller.confirmDiscard()).toBe(false);
+    expect(ws.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't carry over to new work after the workspace is reset", async () => {
+    vi.spyOn(process, "chdir").mockImplementation(() => {});
+    const ws = dirtyWorkspace();
+    const controller = new WorkspaceController(ws, testDisplay, testConfig);
+    await controller.confirmDiscard();
+    await controller.prepare();
+    // The clean checkout is reset again; even if the new work happens to look identical, ask.
+    await controller.confirmDiscard();
+    expect(ws.confirm).toHaveBeenCalledTimes(2);
   });
 });
 

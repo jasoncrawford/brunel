@@ -54,6 +54,7 @@ function makeMockWorkspace(overrides: Record<string, unknown> = {}): import("../
     prepare: vi.fn().mockResolvedValue(undefined),
     destroy: vi.fn().mockResolvedValue(undefined),
     checkSafety: vi.fn().mockResolvedValue(CLEAN_SAFETY),
+    snapshot: vi.fn().mockResolvedValue("snapshot-1"),
     ...overrides,
   } as unknown as import("../src/agent/models/workspace.js").Workspace;
 }
@@ -2058,6 +2059,43 @@ describe("completing a task with a workspace", () => {
 
     await ctrl.start();
     expect(workspace.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("'Stop working for now', then /worker:start, doesn't ask again about the same unsaved work", async () => {
+    const workspace = makeMockWorkspace();
+    const { ctrl } = await startWithTask(workspace, 2);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
+
+    await ctrl.completeCurrentTask();
+    await ctrl.start();
+    expect(workspace.confirm).toHaveBeenCalledOnce();
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+  });
+
+  it("'Stop working for now', more work, then /worker:start asks again", async () => {
+    const workspace = makeMockWorkspace();
+    const { ctrl } = await startWithTask(workspace, 2);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
+
+    await ctrl.completeCurrentTask();
+    (workspace.snapshot as ReturnType<typeof vi.fn>).mockResolvedValue("snapshot-2"); // e.g. a query at the REPL
+    await ctrl.start();
+    expect(workspace.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("'Exit' doesn't ask again about the same unsaved work when removing the workspace", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws: _ws, ctrl } = await startWithTask(workspace, 3);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockResolvedValue(DIRTY_SAFETY);
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
+    const wc = (ctrl as unknown as { workspaceController: WorkspaceController }).workspaceController;
+
+    expect(await ctrl.completeCurrentTask()).toBe("exit");
+    expect(await wc.onDestroy()).toBe(true);
+    expect(workspace.confirm).toHaveBeenCalledOnce();
+    expect(workspace.destroy).toHaveBeenCalled();
   });
 
   it("start() doesn't reset again a workspace that is already prepared", async () => {

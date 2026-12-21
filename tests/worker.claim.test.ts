@@ -234,6 +234,7 @@ describe("when has an active task", () => {
       prepare: vi.fn().mockResolvedValue(undefined),
       confirm: vi.fn().mockResolvedValue(false),
       checkSafety: vi.fn().mockResolvedValue({ uncommittedFiles: ["M foo.ts"], unpushedCommits: [], noUpstream: false }),
+      snapshot: vi.fn().mockResolvedValue("snapshot-1"),
     } as unknown as Workspace;
     const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
     try {

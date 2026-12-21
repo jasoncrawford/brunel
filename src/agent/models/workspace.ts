@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { execFile as execFileCb } from "node:child_process";
 import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
@@ -8,8 +10,8 @@ import { fmtError } from "../../utils.js";
 const execFileAsync = promisify(execFileCb);
 
 /** Aborting `signal` kills the child process and rejects. */
-const gitExec = async (args: string[], cwd?: string, signal?: AbortSignal): Promise<string> => {
-  const { stdout } = await execFileAsync("git", args, { ...(cwd ? { cwd } : {}), ...(signal ? { signal } : {}) });
+const gitExec = async (args: string[], cwd?: string, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> => {
+  const { stdout } = await execFileAsync("git", args, { ...(cwd ? { cwd } : {}), ...(signal ? { signal } : {}), ...(env ? { env } : {}) });
   return stdout.trimEnd();
 };
 
@@ -272,6 +274,31 @@ export class Workspace extends EventEmitter {
     }
 
     return { uncommittedFiles, unpushedCommits, noUpstream };
+  }
+
+  /**
+   * A fingerprint of everything checkSafety() looks at: HEAD, its upstream,
+   * and the content of staged, modified and untracked (not ignored) files.
+   * Equal snapshots mean the same unsaved work. Leaves the index untouched:
+   * untracked files are hashed via a throwaway copy of it.
+   */
+  async snapshot(): Promise<string> {
+    const tryGit = (args: string[]) => gitExec(args, this.dir).catch(() => "-");
+    const head = await tryGit(["rev-parse", "--verify", "HEAD"]);
+    const branch = await tryGit(["symbolic-ref", "-q", "HEAD"]);
+    const upstream = await tryGit(["rev-parse", "--verify", "@{u}"]);
+    const staged = await tryGit(["write-tree"]);
+    const indexPath = path.resolve(this.dir, await gitExec(["rev-parse", "--git-path", "index"], this.dir));
+    const tmpIndex = path.join(os.tmpdir(), `brunel-index-${randomUUID()}`);
+    try {
+      if (fs.existsSync(indexPath)) fs.copyFileSync(indexPath, tmpIndex);
+      const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+      await gitExec(["add", "-A"], this.dir, undefined, env);
+      const worktree = await gitExec(["write-tree"], this.dir, undefined, env);
+      return [head, branch, upstream, staged, worktree].join(" ");
+    } finally {
+      fs.rmSync(tmpIndex, { force: true });
+    }
   }
 
   /**
