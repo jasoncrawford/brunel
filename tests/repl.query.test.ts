@@ -5,6 +5,7 @@ import { stripAnsi } from "./helpers.js";
 // Mock the SDK before importing AgentController
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: vi.fn(),
+  AbortError: class AbortError extends Error { override name = "AbortError"; },
 }));
 
 // Also mock fs.appendFileSync so logFull doesn't write to disk in tests
@@ -15,7 +16,7 @@ vi.mock("fs", () => ({
 }));
 
 import { PassThrough } from "stream";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, AbortError } from "@anthropic-ai/claude-agent-sdk";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { Settings } from "../src/agent/models/settings.js";
 import { Input } from "../src/agent/views/input.js";
@@ -845,6 +846,54 @@ describe("runQuery - interrupt", () => {
     expect(thrown).toBeUndefined();
     const output = cap.lines.map(stripAnsi).join("\n");
     expect(output).toContain("Interrupted.");
+  });
+
+  /** A query whose iterator throws `makeErr()` once the caller's signal aborts (as the SDK does when closed). */
+  function mockQueryThrowingOnAbort(makeErr: () => Error) {
+    (query as any).mockImplementation(({ options }: any) => {
+      const signal: AbortSignal = options.abortController.signal;
+      const gen = (async function* () {
+        await new Promise(r => signal.addEventListener("abort", r, { once: true }));
+        throw makeErr();
+      })();
+      (gen as any).close = () => {};
+      return gen;
+    });
+  }
+
+  it.each([
+    ["the SDK's AbortError", () => new AbortError("Connection aborted")],
+    ["'Query closed' from closing the query", () => new Error("Query closed before response received")],
+  ])("^C that makes the SDK throw %s interrupts the query with no error", async (_label, makeErr) => {
+    mockQueryThrowingOnAbort(makeErr);
+    const ac = new AbortController();
+    const cap = captureConsole();
+    let thrown: unknown;
+    try {
+      const p = testController.runQuery("test", "sess-1", ac);
+      ac.abort();
+      await p;
+    } catch (err) {
+      thrown = err;
+    } finally {
+      cap.restore();
+    }
+    expect(thrown).toBeUndefined();
+    expect(cap.lines.map(stripAnsi).join("\n")).toContain("Interrupted.");
+  });
+
+  it("'Query closed' without an abort still propagates", async () => {
+    (query as any).mockImplementation(() => {
+      const gen = (async function* () { throw new Error("Query closed before response received"); })();
+      (gen as any).close = () => {};
+      return gen;
+    });
+    const cap = captureConsole();
+    try {
+      await expect(testController.runQuery("test", undefined)).rejects.toThrow("Query closed");
+    } finally {
+      cap.restore();
+    }
   });
 
   it("SDK throwing unrelated error still propagates", async () => {

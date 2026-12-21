@@ -488,7 +488,15 @@ export class BrunelAgent {
 
       if (action.type === "command") {
         // ^C aborts the command's signal; a cancelled command resolves undefined.
-        const result = await foreground.run(signal => registry.execute(action.name, action.args, signal));
+        // Any other failure is shown, and the REPL carries on.
+        let result: Awaited<ReturnType<typeof registry.execute>>;
+        try {
+          result = await foreground.run(signal => registry.execute(action.name, action.args, signal));
+        } catch (err) {
+          this.display.print(c.boldRed(`/${action.name} failed: ${fmtError(err)}`));
+          logFull("ERROR", err instanceof Error ? { message: err.message, stack: err.stack } : err);
+          continue;
+        }
         // doExit() is always called here, never inside individual command handlers,
         // so every "exit" return value gets the same terminal cleanup regardless of source.
         if (result === "exit") {

@@ -9,17 +9,36 @@ import { fmtError } from "../../utils.js";
 
 const execFileAsync = promisify(execFileCb);
 
-/** Aborting `signal` kills the child process and rejects. */
-const gitExec = async (args: string[], cwd?: string, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> => {
-  const { stdout } = await execFileAsync("git", args, { ...(cwd ? { cwd } : {}), ...(signal ? { signal } : {}), ...(env ? { env } : {}) });
-  return stdout.trimEnd();
-};
+/**
+ * Run a child process. Aborting `signal` kills it and rejects with the
+ * signal's reason, so callers can tell a cancellation from a failure by the
+ * error alone (see isCancellation). Any other failure rejects unchanged, even
+ * if the signal has aborted meanwhile.
+ */
+async function exec(cmd: string, args: string[], opts: { cwd?: string; signal?: AbortSignal; env?: NodeJS.ProcessEnv }): Promise<string> {
+  const { cwd, signal, env } = opts;
+  try {
+    const { stdout } = await execFileAsync(cmd, args, { ...(cwd ? { cwd } : {}), ...(signal ? { signal } : {}), ...(env ? { env } : {}) });
+    return stdout.trimEnd();
+  } catch (err) {
+    // Node's rejection when the signal kills the child.
+    if (signal?.aborted && err instanceof Error && err.name === "AbortError") throw signal.reason;
+    throw err;
+  }
+}
 
-/** Aborting `signal` kills the child process and rejects. */
-const npmExec = async (args: string[], cwd: string, signal?: AbortSignal): Promise<string> => {
-  const { stdout } = await execFileAsync("npm", args, { cwd, ...(signal ? { signal } : {}) });
-  return stdout.trimEnd();
-};
+/** Whether `err` is the cancellation of `signal` (its reason), rather than a failure. */
+function isCancellation(err: unknown, signal?: AbortSignal): boolean {
+  return !!signal?.aborted && err === signal.reason;
+}
+
+/** Aborting `signal` kills the child process and rejects with its reason. */
+const gitExec = (args: string[], cwd?: string, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> =>
+  exec("git", args, { cwd, signal, env });
+
+/** Aborting `signal` kills the child process and rejects with its reason. */
+const npmExec = (args: string[], cwd: string, signal?: AbortSignal): Promise<string> =>
+  exec("npm", args, { cwd, signal });
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -62,7 +81,8 @@ export class Workspace extends EventEmitter {
    * Writes a PID lockfile on every call.
    *
    * Aborting `signal` kills the running git/npm process, removes the partially
-   * created checkout, and rejects with the signal's reason.
+   * created checkout, and rejects with the signal's reason. If that removal
+   * fails, rejects with the removal error instead (the checkout is left behind).
    */
   async create(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
@@ -79,10 +99,13 @@ export class Workspace extends EventEmitter {
         await this._npmInstall(signal);
         signal?.throwIfAborted();
       } catch (err) {
-        if (signal?.aborted) {
-          fs.rmSync(this.dir, { recursive: true, force: true });
+        if (isCancellation(err, signal)) {
           this.isCreated = false;
-          throw signal.reason;
+          try {
+            fs.rmSync(this.dir, { recursive: true, force: true });
+          } catch (rmErr) {
+            throw new Error(`Couldn't remove the partial checkout at ${this.dir}: ${fmtError(rmErr)}`, { cause: rmErr });
+          }
         }
         throw err;
       }
@@ -100,7 +123,8 @@ export class Workspace extends EventEmitter {
    *
    * Repeatable: running it again after a cancel or failure converges on a
    * clean workspace. Aborting `signal` kills the running git/npm process and
-   * rejects with the signal's reason, without retrying or re-cloning.
+   * rejects with the signal's reason, without retrying or re-cloning (a real
+   * failure that coincides with the abort rejects with that failure instead).
    */
   async prepare(signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
@@ -114,7 +138,7 @@ export class Workspace extends EventEmitter {
         await this._doReset(signal);
         break;
       } catch (err) {
-        if (signal?.aborted) throw signal.reason;
+        if (signal?.aborted) throw err; // don't retry what the user cancelled
         if (attempt === 1) {
           this.emit("reset-retry", { dir: this.dir, error: fmtError(err) });
           continue;

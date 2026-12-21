@@ -121,6 +121,23 @@ describe("workspace:reset", () => {
     expect(printed).not.toContain("Workspace reset to main");
   });
 
+  it("a reset that fails for a real reason after ^C reports the failure, not a cancellation", async () => {
+    const ws = makeWorkspace();
+    ws.isCreated = true;
+    vi.mocked(ws.prepare).mockImplementation((signal?: AbortSignal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("disk full")));
+    }));
+    makeAndRegister(ws);
+    const ac = new AbortController();
+    const p = registry.registry.execute("workspace:reset", "", ac.signal);
+    await vi.waitFor(() => expect(ws.prepare).toHaveBeenCalled());
+    ac.abort(new CancelledError()); // ^C (see Foreground)
+    await expect(p).resolves.toBeUndefined();
+    const printed = testDisplay.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).toContain("Workspace reset failed: disk full");
+    expect(printed).not.toContain("cancelled");
+  });
+
   it("reports a failed reset without throwing out of the command", async () => {
     const ws = makeWorkspace();
     ws.isCreated = true;
