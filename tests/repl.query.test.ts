@@ -764,9 +764,9 @@ describe("runQuery - interrupt support", () => {
   });
 });
 
-describe("runQuery - interrupt via ^C on stdin", () => {
-  it("^C on stdin → calls close() on query iterable, does not echo ^C to stdout", async () => {
-    let closeCalled = false;
+describe("runQuery - interrupt", () => {
+  it("aborting the controller (^C, via the routing loop's Foreground) closes the query iterable", async () => {
+    let closeCalls = 0;
     let resolveClose!: () => void;
     const closePromise = new Promise<void>((resolve) => { resolveClose = resolve; });
 
@@ -774,34 +774,53 @@ describe("runQuery - interrupt via ^C on stdin", () => {
       const gen = (async function* () {
         await closePromise;
       })();
-      (gen as any).close = () => { closeCalled = true; resolveClose(); };
+      (gen as any).close = () => { closeCalls++; resolveClose(); };
       return gen;
     });
 
-    const origStdin = process.stdin;
-    const fakeStdin = new PassThrough();
-    fakeStdin.setEncoding("utf8");
-    (fakeStdin as any).setRawMode = vi.fn();
-    Object.defineProperty(process, "stdin", { value: fakeStdin, configurable: true });
-
-    const writtenToStdout: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { writtenToStdout.push(String(s)); return true; });
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
+    const cap = captureConsole();
+    const before = process.stdin.listenerCount("data");
     try {
-      const queryPromise = testController.runQuery("test", undefined);
+      const ac = new AbortController();
+      const queryPromise = testController.runQuery("test", undefined, ac);
       await new Promise((r) => setTimeout(r, 5));
-      fakeStdin.push("\x03");
+      expect(process.stdin.listenerCount("data")).toBe(before); // doesn't read keys itself
+      ac.abort();
       await queryPromise;
     } finally {
-      Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
-      vi.restoreAllMocks();
+      cap.restore();
     }
 
-    expect(closeCalled).toBe(true);
-    const stdoutStr = writtenToStdout.join("");
-    expect(stdoutStr).not.toContain("^C");
+    expect(closeCalls).toBe(1);
+    expect(cap.lines.map(stripAnsi).join("\n")).toContain("Interrupted.");
+  });
+
+  it("^C on stdin doesn't interrupt a query on its own (the routing loop owns ^C)", async () => {
+    let resolveQuery!: () => void;
+    const done = new Promise<void>((resolve) => { resolveQuery = resolve; });
+    let closed = false;
+    (query as any).mockImplementation((_opts: any) => {
+      const gen = (async function* () {
+        await done;
+        yield { type: "result", duration_ms: 1, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } };
+      })();
+      (gen as any).close = () => { closed = true; };
+      return gen;
+    });
+
+    const cap = captureConsole();
+    try {
+      const ac = new AbortController();
+      const queryPromise = testController.runQuery("test", undefined, ac);
+      await new Promise((r) => setTimeout(r, 5));
+      process.stdin.emit("data", "\x03");
+      expect(ac.signal.aborted).toBe(false);
+      resolveQuery();
+      await queryPromise;
+    } finally {
+      cap.restore();
+    }
+    expect(closed).toBe(false);
   });
 
   it("SDK throwing 'aborted by user' error is caught, not rethrown, prints Interrupted.", async () => {

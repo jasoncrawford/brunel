@@ -3,15 +3,7 @@ import type { CommandRegistry } from "./command-controller.js";
 import type { WorkerDisplay } from "./worker-controller.js";
 import { Workspace, confirmIfUnsafe } from "../models/workspace.js";
 import { fmtError } from "../../utils.js";
-import { withCtrlCAbort } from "../views/interrupt.js";
-
-/** Thrown when the user explicitly cancels or declines an operation (e.g. workspace reset). */
-export class UserCancelledError extends Error {
-  constructor() {
-    super("cancelled");
-    this.name = "UserCancelledError";
-  }
-}
+import { CancelledError } from "../views/interrupt.js";
 
 /**
  * WorkspaceController owns workspace lifecycle (creation, preparing a clean
@@ -85,7 +77,7 @@ export class WorkspaceController {
 
     registry.register("create", {
       description: "Create an isolated git checkout for this session",
-      handler: async () => {
+      handler: async (_args, signal) => {
         const { workspace, display } = ctrl;
         if (!workspace) {
           display.print(c.boldRed("Cannot create workspace: no GitHub repo configured."));
@@ -95,27 +87,23 @@ export class WorkspaceController {
           display.print(c.amber(`Workspace already exists: ${workspace.dir}`));
           return;
         }
-        try {
-          await withCtrlCAbort(signal => ctrl.onCreate(signal));
-        } catch (err) {
-          if (err instanceof UserCancelledError) return;
-          throw err;
-        }
+        await ctrl.onCreate(signal);
         display.print(c.sageGreen(`Workspace created: ${workspace.dir}`));
       },
     });
 
     registry.register("reset", {
       description: "Reset workspace to clean main branch",
-      handler: async () => {
+      handler: async (_args, signal) => {
         const { workspace, display } = ctrl;
         if (!workspace?.isCreated) {
           display.print(c.boldRed("No workspace. Use /workspace:create first."));
           return;
         }
         try {
-          await ctrl.prepare();
-        } catch {
+          await ctrl.prepare(signal);
+        } catch (err) {
+          if (err instanceof CancelledError) throw err;
           return; // prepare() has already said why
         }
         display.print(c.sageGreen("Workspace reset to main."));
@@ -163,7 +151,7 @@ export class WorkspaceController {
    * (e.g. after attach() in the resume flow).
    *
    * Aborting `signal` cancels creation (killing git/npm and removing the
-   * partial checkout) and rejects with UserCancelledError.
+   * partial checkout) and rejects with CancelledError.
    */
   async onCreate(signal?: AbortSignal): Promise<void> {
     const { workspace } = this;
@@ -177,7 +165,7 @@ export class WorkspaceController {
     } catch (err) {
       if (signal?.aborted) {
         this.display.print(c.amber("Workspace creation cancelled."));
-        throw new UserCancelledError();
+        throw new CancelledError();
       }
       throw err;
     }
@@ -219,37 +207,31 @@ export class WorkspaceController {
   /**
    * Prepare the workspace for a task (see Workspace.prepare) and change into
    * it. First asks before discarding uncommitted or unpushed work, unless the
-   * user already agreed to discard this same work (confirmDiscard). ^C cancels.
+   * user already agreed to discard this same work (confirmDiscard). Aborting
+   * `signal` (^C) cancels.
    *
-   * Throws UserCancelledError if the user declined or cancelled, or the
+   * Throws CancelledError if the user declined or cancelled, or the
    * underlying error if preparing failed; either way it has printed why.
    * No-op if no workspace is configured.
    */
-  async prepare(): Promise<void> {
+  async prepare(signal?: AbortSignal): Promise<void> {
     const { workspace, display } = this;
     if (!workspace) return;
     const what = workspace.isCreated ? "reset" : "creation";
     if (!await this.confirmDiscard()) {
       display.print(c.amber("Workspace not reset."));
-      throw new UserCancelledError();
+      throw new CancelledError();
     }
     // Whatever happens next, the work agreed to is (being) discarded; any work after this is new.
     this.discardConfirmedFor = undefined;
     try {
-      await withCtrlCAbort(async signal => {
-        try {
-          await workspace.prepare(signal);
-        } catch (err) {
-          if (signal.aborted) throw new UserCancelledError();
-          throw err;
-        }
-      });
+      await workspace.prepare(signal);
     } catch (err) {
-      if (err instanceof UserCancelledError) {
+      if (signal?.aborted) {
         display.print(c.amber(`Workspace ${what} cancelled.`));
-      } else {
-        display.print(c.boldRed(`Workspace ${what} failed: ${fmtError(err)}`));
+        throw new CancelledError();
       }
+      display.print(c.boldRed(`Workspace ${what} failed: ${fmtError(err)}`));
       throw err;
     }
     process.chdir(workspace.dir);

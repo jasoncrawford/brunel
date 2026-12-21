@@ -12,6 +12,7 @@ import { WorkspaceController } from "../src/agent/controllers/workspace-controll
 import type { Workspace } from "../src/agent/models/workspace.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
+import { CancelledError } from "../src/agent/views/interrupt.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
 import { stripAnsi } from "./helpers.js";
@@ -132,9 +133,8 @@ function makeSession(pickFn?: (options: string[]) => Promise<number>): WorkerCon
 async function getClaimHandler(s: WorkerController): Promise<(args: string) => Promise<void>> {
   const reg = new CommandRegistry();
   s.registerCommands(reg.scoped("worker"));
-  const entry = reg.lookup("worker:claim");
-  if (!entry) throw new Error("worker:claim not registered");
-  return entry.handler as (args: string) => Promise<void>;
+  if (!reg.lookup("worker:claim")) throw new Error("worker:claim not registered");
+  return async (args: string) => { await reg.execute("worker:claim", args); };
 }
 
 beforeEach(() => {
@@ -252,7 +252,7 @@ describe("when has an active task", () => {
       setupActiveTask(sessionWithPick);
       fakeWs.send.mockClear();
       const handler = await getClaimHandler(sessionWithPick);
-      await handler("new-task-id");
+      await expect(handler("new-task-id")).rejects.toBeInstanceOf(CancelledError);
       expect(workspace.confirm).toHaveBeenCalledOnce();
       expect(sentTaskComplete(fakeWs)).toBeUndefined();
       expect(sentClaimTask(fakeWs)).toBeUndefined();
