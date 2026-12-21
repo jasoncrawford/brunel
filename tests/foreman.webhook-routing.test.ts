@@ -329,10 +329,8 @@ describe("webhook-triggered task routing", () => {
 
   it("issues/labeled with task label enqueues task when no idle worker available", async () => {
     // No worker connected at all
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
 
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
 
     const task = await Task.getByRepoIssue(taskManager.repo.id,42);
     expect(task).toBeDefined();
@@ -343,10 +341,8 @@ describe("webhook-triggered task routing", () => {
 
   it("pending task from webhook gets assigned when worker later connects", async () => {
     // Webhook fires before any worker is available
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
 
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("pending");
 
     // Worker connects afterwards — use nextMsgWhere to skip hello_ack and get task_assigned
@@ -364,10 +360,8 @@ describe("webhook-triggered task routing", () => {
     // Pre-populate the queue with this issue (with deps loaded so it's assignable)
     await registerReady(taskManager, "42", 42, "owner/repo", "Existing Issue", "Body", ["brunel:ready"]);
 
-    foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", labeledPayload(42, "brunel:ready"));
 
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
 
     // Only one task should exist, and it should still be pending
     expect((await findTask("42"))?.status).toBe("pending");
@@ -675,15 +669,11 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
-    foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
-    // Wait for async PR registration
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
     expect((await Task.getByRepoPr(taskManager.repo.id,10))?.taskId).toBe("42");
     expect((await findTask("42"))?.prNumber).toBe(10);
 
-    foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, false));
-    // Wait for async PR unregistration
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, false));
     expect(await Task.getByRepoPr(taskManager.repo.id,10)).toBeNull();
     expect((await findTask("42"))?.prNumber).toBeNull();
   });
@@ -711,14 +701,10 @@ describe("PR event forwarding to workers", () => {
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await nextMsgWhere(ws, (m) => m.type === "task_assigned");
 
-    foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
-    // Wait for async PR registration
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-pr-open", "pull_request", prOpenedPayload(10, "Closes #42"));
     expect((await findTask("42"))?.prNumber).toBe(10);
 
-    foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, true));
-    // Wait for async processing
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-pr-close", "pull_request", prClosedPayload(10, true));
     // Merged PR: keep the association (issue will close → task completes)
     expect((await findTask("42"))?.prNumber).toBe(10);
     expect((await Task.getByRepoPr(taskManager.repo.id,10))?.taskId).toBe("42");
@@ -772,20 +758,16 @@ describe("foreman event filtering", () => {
 
   it('issues/unlabeled with task label removes a pending task from the queue', async () => {
     // Enqueue task via webhook (no worker connected, so it stays pending)
-    foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("pending");
 
     // Remove the label — pending task should be dequeued
-    foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
       action: "unlabeled",
       label: { name: "brunel:ready" },
       issue: { number: 42, title: "Issue 42", body: "Body", labels: [] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
 
     expect(await Task.getByRepoIssue(taskManager.repo.id,42)).toBeNull();
   });
@@ -802,32 +784,26 @@ describe("foreman event filtering", () => {
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("assigned");
 
     // Removing the label should leave the assigned task intact
-    foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
       action: "unlabeled",
       label: { name: "brunel:ready" },
       issue: { number: 42, title: "Issue 42", body: "Body", labels: [] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
-    // Allow async processing
-    await new Promise((r) => setTimeout(r, 50));
 
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("assigned");
   });
 
   it('issues/unlabeled with non-task label does not remove a pending task', async () => {
-    foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
-    // Allow async processing to complete
-    await new Promise((r) => setTimeout(r, 50));
+    await foremanWss.webhookController.handleEvent("evt-labeled", "issues", labeledPayload(42, "brunel:ready"));
     expect((await Task.getByRepoIssue(taskManager.repo.id,42))?.status).toBe("pending");
 
-    foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-unlabeled", "issues", {
       action: "unlabeled",
       label: { name: "some-other-label" },
       issue: { number: 42, title: "Issue 42", body: "Body", labels: [{ name: "brunel:ready" }] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
-    // Allow async processing
-    await new Promise((r) => setTimeout(r, 50));
 
     expect(await Task.getByRepoIssue(taskManager.repo.id,42)).toBeDefined();
   });
@@ -836,7 +812,7 @@ describe("foreman event filtering", () => {
     // Bug #489: delayed/retried webhooks for closed issues should not create tasks.
     // A closed issue re-labeled brunel:ready would otherwise upsert the DB row,
     // resetting status to pending and potentially overwriting title with a blank.
-    foremanWss.webhookController.handleEvent("evt-1", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", {
       action: "labeled",
       label: { name: "brunel:ready" },
       issue: {
@@ -848,8 +824,6 @@ describe("foreman event filtering", () => {
       },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
-    // Allow async processing
-    await new Promise((r) => setTimeout(r, 50));
 
     expect(await Task.getByRepoIssue(taskManager.repo.id,42)).toBeNull();
   });

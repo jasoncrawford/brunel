@@ -500,8 +500,7 @@ describe("TaskManager.handleIssueLabeledEvent", () => {
     let depsDoneCount = 0;
     manager.on("deps_loaded", () => { depsDoneCount++; });
     await manager.handleIssueLabeledEvent(42, "Fix it", "Body", [], "open");
-    await new Promise((r) => setTimeout(r, 50));
-    expect(depsDoneCount).toBe(1);
+    await vi.waitFor(() => expect(depsDoneCount).toBe(1));
   });
 });
 
@@ -537,8 +536,7 @@ describe("TaskManager.handleIssueBodyEditedEvent", () => {
     let depsDoneCount = 0;
     manager.on("deps_loaded", () => { depsDoneCount++; });
     manager.handleIssueBodyEditedEvent(42, "new body");
-    await new Promise((r) => setTimeout(r, 50));
-    expect(depsDoneCount).toBe(1);
+    await vi.waitFor(() => expect(depsDoneCount).toBe(1));
   });
 });
 

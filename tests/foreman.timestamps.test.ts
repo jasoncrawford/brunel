@@ -185,14 +185,12 @@ describe("foreman log timestamps", () => {
     await waitUntil(() => !!Worker.fromRegistry("worker-abc123"));
 
     logLines.length = 0;
-    foremanWss.webhookController.handleEvent("evt-1", "issues", {
+    await foremanWss.webhookController.handleEvent("evt-1", "issues", {
       action: "labeled",
       label: { name: "brunel:ready" },
       issue: { number: 5, title: "Do something", body: "", labels: [{ name: "brunel:ready" }] },
       repository: { full_name: "owner/repo", html_url: "https://github.com/owner/repo" },
     });
-    // give a tick for async processing
-    await new Promise((r) => setTimeout(r, 10));
 
     expect(logLines.length).toBeGreaterThan(0);
     for (const line of logLines) {

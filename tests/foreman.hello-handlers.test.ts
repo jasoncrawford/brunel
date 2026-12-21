@@ -150,10 +150,11 @@ describe("handleAssignedHello", () => {
       expect(assignSpy).toHaveBeenCalledWith(expect.objectContaining({ workerId: "w1" }));
       expect(Worker.fromRegistry("w1")?.currentTaskId).toBe("10");
 
-      await new Promise((r) => setTimeout(r, 20));
-      const dbWorker = await Worker.get("w1");
-      expect(dbWorker?.workerId).toBe("w1");
-      expect(dbWorker?.status).toBe("assigned");
+      await vi.waitFor(async () => {
+        const dbWorker = await Worker.get("w1");
+        expect(dbWorker?.workerId).toBe("w1");
+        expect(dbWorker?.status).toBe("assigned");
+      });
     });
 
     it("unassigned — reclaims (busy ack, task.assign called)", async () => {
@@ -252,10 +253,11 @@ describe("handleReadyHello", () => {
     expect(ack?.status).toBe("ready");
     expect(Worker.fromRegistry("w1")?.status).toBe("ready");
 
-    await new Promise((r) => setTimeout(r, 20));
-    const dbWorker = await Worker.get("w1");
-    expect(dbWorker?.workerId).toBe("w1");
-    expect(dbWorker?.status).toBe("ready");
+    await vi.waitFor(async () => {
+      const dbWorker = await Worker.get("w1");
+      expect(dbWorker?.workerId).toBe("w1");
+      expect(dbWorker?.status).toBe("ready");
+    });
   });
 
   it("has prior task — reverts it and sends idle ack", async () => {

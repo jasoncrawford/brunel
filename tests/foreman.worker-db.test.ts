@@ -11,6 +11,19 @@ function fakeWs() {
   return { send: vi.fn(), close: vi.fn(), readyState: 1 } as any;
 }
 
+async function readRow(workerId: string) {
+  const { data } = await (db.from as any)("workers")
+    .select("*").eq("worker_id", workerId).maybeSingle();
+  return data;
+}
+
+/** Waits for the worker's fire-and-forget DB writes to land. */
+async function waitForRow(workerId: string, expected: Record<string, unknown>) {
+  await vi.waitFor(async () => {
+    expect(await readRow(workerId)).toMatchObject(expected);
+  });
+}
+
 beforeEach(async () => {
   Worker._reset();
   resetDb();
@@ -21,23 +34,17 @@ describe("Worker DB persistence", () => {
   it("register writes worker to DB with status ready", async () => {
     const repo = fakeRepo("owner/repo", 1, "new");
     Worker.register("w1", fakeWs(), repo);
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data).toMatchObject({ worker_id: "w1", status: "ready", num_connections: 1 });
+    await waitForRow("w1", { worker_id: "w1", status: "ready", num_connections: 1 });
   });
 
   it("reconnect increments num_connections", async () => {
     const repo = fakeRepo("owner/repo", 1, "new");
     Worker.register("w1", fakeWs(), repo);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { num_connections: 1 });
     // Simulate server restart: clear runtime registry but keep DB
     Worker._reset();
     Worker.register("w1", fakeWs(), repo);
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data?.num_connections).toBe(2);
+    await waitForRow("w1", { num_connections: 2 });
   });
 
   it("assign updates status to assigned and sets current_task_id", async () => {
@@ -45,11 +52,7 @@ describe("Worker DB persistence", () => {
     const w = Worker.register("w1", fakeWs(), repo);
     const task = { taskId: "42" } as any;
     w.assign(task);
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data?.status).toBe("assigned");
-    expect(data?.current_task_id).toBe("42");
+    await waitForRow("w1", { status: "assigned", current_task_id: "42" });
   });
 
   it("release updates status to ready and clears current_task_id", async () => {
@@ -57,12 +60,9 @@ describe("Worker DB persistence", () => {
     const w = Worker.register("w1", fakeWs(), repo);
     const task = { taskId: "42" } as any;
     w.assign(task);
+    await waitForRow("w1", { status: "assigned", current_task_id: "42" });
     w.release();
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data?.status).toBe("ready");
-    expect(data?.current_task_id).toBeNull();
+    await waitForRow("w1", { status: "ready", current_task_id: null });
   });
 
   it("markGone sets status disconnected and disconnected_at", async () => {
@@ -71,28 +71,20 @@ describe("Worker DB persistence", () => {
     const w = Worker.register("w1", wWs, repo);
     wWs.readyState = 3; // CLOSED
     w.markGone();
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data?.status).toBe("disconnected");
-    expect(data?.disconnected_at).toBeTruthy();
+    await waitForRow("w1", { status: "disconnected", disconnected_at: expect.any(String) });
   });
 
   it("remove sets goodbye_at and status disconnected", async () => {
     const repo = fakeRepo("owner/repo", 1, "new");
     const w = Worker.register("w1", fakeWs(), repo);
     w.remove();
-    await new Promise((r) => setTimeout(r, 20));
-    const { data } = await (db.from as any)("workers")
-      .select("*").eq("worker_id", "w1").maybeSingle();
-    expect(data?.status).toBe("disconnected");
-    expect(data?.goodbye_at).toBeTruthy();
+    await waitForRow("w1", { status: "disconnected", goodbye_at: expect.any(String) });
   });
 
   it("Worker.get returns worker including repoFullName", async () => {
     const repo = fakeRepo("owner/repo", 1, "new");
     Worker.register("w1", fakeWs(), repo);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { worker_id: "w1" });
     const worker = await Worker.get("w1");
     expect(worker).not.toBeNull();
     expect(worker?.workerId).toBe("w1");
@@ -160,7 +152,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset(); // clear in-memory (simulate reconnect context)
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "db-w1-active" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).toContain("w1");
     expect(result.find((w) => w.workerId === "w1")?.currentTaskId).toBe("db-w1-active");
@@ -176,7 +168,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "38" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
@@ -186,7 +178,7 @@ describe("Worker DB persistence", () => {
     const w = Worker.register("w1", fakeWs(), repo);
     w.remove(); // clean disconnect, no task
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", goodbye_at: expect.any(String) });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
@@ -200,7 +192,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "db-w1-done" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
@@ -214,7 +206,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "db-w1-closed" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
@@ -228,7 +220,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "db-w1-merged" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
@@ -242,7 +234,7 @@ describe("Worker DB persistence", () => {
     wWs.readyState = 3; // CLOSED
     w.markGone();
     Worker._reset();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitForRow("w1", { status: "disconnected", current_task_id: "db-w1-reassigned" });
     const result = await Worker.allForDashboard();
     expect(result.map((w) => w.workerId)).not.toContain("w1");
   });
