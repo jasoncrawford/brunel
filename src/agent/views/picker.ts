@@ -1,7 +1,6 @@
-import stringWidth from "string-width";
-import stripAnsi from "strip-ansi";
 import { s } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
+import { displayWidth, layout, padEnd } from "./text-layout.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -162,14 +161,16 @@ class MenuArea {
   }
 
   private heightsAt(cols: number): number[] {
-    return this.lines.map(line => MenuArea.layout(line, cols).rows);
+    return this.lines.map(line => layout(line, 0, cols).rows);
   }
 
   /** Screen position (relative to the menu top) just after the last visible character of line `i`. */
   private endOfLinePos(i: number, cols: number): { row: number; col: number } {
     const above = this.heightsAt(cols).slice(0, i).reduce((a, b) => a + b, 0);
-    const { endRow, endCol } = MenuArea.layout(this.lines[i], cols);
-    return { row: above + endRow, col: endCol };
+    const line = this.lines[i];
+    const end = layout(line, 0, cols).positionOf(line.length);
+    // After an exactly full row the cursor rests on the last column (pending wrap).
+    return { row: above + end.row, col: Math.min(end.col, cols - 1) };
   }
 
   private static up(rows: number): string {
@@ -179,28 +180,6 @@ class MenuArea {
   private static columns(): number {
     const cols = process.stdout.columns;
     return cols && cols > 0 ? cols : Infinity;
-  }
-
-  private static readonly graphemes = new Intl.Segmenter();
-
-  /**
-   * Lays `line` out on a terminal `cols` wide, as xterm would: wide characters
-   * take two columns, and one that doesn't fit in the last column starts the
-   * next row. Returns the rows used and where the cursor ends up after the
-   * last character (a line that exactly fills its last row rests the cursor on
-   * the final column, as the terminal's pending wrap does).
-   */
-  private static layout(line: string, cols: number): { rows: number; endRow: number; endCol: number } {
-    let row = 0, col = 0, pendingWrap = false;
-    for (const { segment } of MenuArea.graphemes.segment(stripAnsi(line))) {
-      const w = stringWidth(segment);
-      if (w === 0) continue;
-      if (pendingWrap) { row++; col = 0; pendingWrap = false; }
-      if (w > cols - col) { row++; col = 0; }
-      col += w;
-      if (col >= cols) { col = cols - 1; pendingWrap = true; }
-    }
-    return { rows: row + 1, endRow: row, endCol: col };
   }
 }
 
@@ -631,7 +610,7 @@ export class Picker {
         return pos >= 0 ? pos : 0;
       });
 
-      const labelWidth = Math.max(...entries.map(e => e.label.length));
+      const labelWidth = Math.max(...entries.map(e => displayWidth(e.label)));
       const HEADING = "Arrows to choose settings, Enter when done";
 
       const renderLine = (row: number, finished: boolean): string => {
@@ -642,7 +621,7 @@ export class Picker {
         }
         const i = row - 1;
         const entry = entries[i];
-        const label = entry.label.padEnd(labelWidth);
+        const label = padEnd(entry.label, labelWidth);
         if (finished) return `  ${label}  ${displays[i]}`;
         const selected = idx === i;
         if (selected && entry.cycleValues && entry.cycleValues.length > 0) {

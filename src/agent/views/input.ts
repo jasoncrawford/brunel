@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import stringWidth from "string-width";
 import { c } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
+import { displayWidth, layout, padEnd, truncate } from "./text-layout.js";
 import type { Display } from "./display.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
 
@@ -92,7 +92,7 @@ export class Input extends EventEmitter {
       this._inPaste = false;
       this._done = false;
       // Visual length of prompt on the terminal line (excludes any leading \n)
-      this._promptVisualLen = stringWidth(promptStr.slice(promptStr.lastIndexOf("\n") + 1));
+      this._promptVisualLen = displayWidth(promptStr.slice(promptStr.lastIndexOf("\n") + 1));
       // Visual part of prompt string used when redrawing
       this._promptLine = promptStr.slice(promptStr.lastIndexOf("\n") + 1);
       // Number of blank rows written above the prompt (from leading \n chars in promptStr)
@@ -136,27 +136,13 @@ export class Input extends EventEmitter {
   // multiline content is displayed with a "... " continuation prefix).
   // Row 0 is the line that contains the visual start of the prompt.
   //
-  // Lays the text out grapheme by grapheme, as the terminal does: wide
-  // characters (CJK, most emoji) take two columns, and one that doesn't fit
-  // in the last column starts the next row. A row that is exactly full leaves
-  // col === cols (the terminal's pending wrap).
+  // A row that is exactly full leaves col === cols (the terminal's pending
+  // wrap); see layout().
 
   private _screenPosOf(pos: number, cols = this._columns()): { row: number; col: number } {
     // Pasted newlines are rendered as \r\n    (CR + LF + 4-space indent)
     const disp = this._buffer.slice(0, pos).replace(/\n/g, "\r\n    ");
-    let row = 0;
-    let col = this._promptVisualLen;
-    for (const { segment } of Input.graphemes.segment(disp)) {
-      if (segment === "\r")                          { col = 0; }
-      else if (segment === "\n" || segment === "\r\n") { row++; col = 0; }
-      else {
-        const w = stringWidth(segment);
-        if (w === 0) continue;
-        if (col + w > cols) { row++; col = 0; }
-        col += w;
-      }
-    }
-    return { row, col };
+    return layout(disp, this._promptVisualLen, cols).positionOf(disp.length);
   }
 
   private static readonly graphemes = new Intl.Segmenter();
@@ -214,32 +200,15 @@ export class Input extends EventEmitter {
   private _renderSuggestions(suggestions: CommandSuggestion[], selIdx = -1): string[] {
     if (suggestions.length === 0) return [];
     const cols = this.display.getColumns() || 80;
-    const maxNameWidth = Math.max(...suggestions.map(s => stringWidth(s.name)));
+    const maxNameWidth = Math.max(...suggestions.map(s => displayWidth(s.name)));
     return suggestions.map((s, i) => {
       const isSelected = i === selIdx;
       const marker = isSelected ? "▶ /" : "  /";
-      const prefix = marker + s.name + " ".repeat(maxNameWidth + 2 - stringWidth(s.name));
-      const remaining = cols - stringWidth(prefix);
-      let desc = s.description;
-      if (remaining > 3 && desc) {
-        if (stringWidth(desc) > remaining) desc = Input._truncate(desc, remaining - 1) + "…";
-      } else {
-        desc = "";
-      }
+      const prefix = marker + padEnd(s.name, maxNameWidth + 2);
+      const remaining = cols - displayWidth(prefix);
+      const desc = remaining > 3 && s.description ? truncate(s.description, remaining, "…") : "";
       return isSelected ? prefix + desc : c.darkGray(prefix + desc);
     });
-  }
-
-  /** The longest prefix of `text` (whole graphemes) that fits in `width` columns. */
-  private static _truncate(text: string, width: number): string {
-    let out = "", used = 0;
-    for (const { segment } of Input.graphemes.segment(text)) {
-      const w = stringWidth(segment);
-      if (used + w > width) break;
-      out += segment;
-      used += w;
-    }
-    return out;
   }
 
   // ── Full redraw ─────────────────────────────────────────────────────────────
