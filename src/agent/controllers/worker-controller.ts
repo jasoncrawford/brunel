@@ -604,7 +604,9 @@ export class WorkerController extends EventEmitter {
 
   /** Whether the workspace must be prepared before the worker takes a new task. */
   private get needsPrepare(): boolean {
-    return !!this.workspaceController?.workspace && !this._workspacePrepared;
+    const workspace = this.workspaceController?.workspace;
+    // isCreated: the checkout may have been removed since it was prepared (/workspace:remove).
+    return !!workspace && (!workspace.isCreated || !this._workspacePrepared);
   }
 
   /**
@@ -636,6 +638,7 @@ export class WorkerController extends EventEmitter {
    */
   private async prepareForNewTask(): Promise<boolean> {
     const ok = await this.ensureWorkspacePrepared();
+    if (!this._isActive) return false; // worker mode stopped meanwhile (e.g. fatal foreman_error)
     if (this.currentTaskId) {
       if (!ok) this.releaseUnstartedTask();
       return false;
@@ -673,7 +676,9 @@ export class WorkerController extends EventEmitter {
     this._markReserved();
     this._sendReserved();
     this._setIdleState();
-    this.requestPrepare();
+    // A prepare already running (e.g. before a claim) decides what comes next;
+    // queueing another could send worker_ready over that decision.
+    if (!this._preparing) this.requestPrepare();
   }
 
   /**
@@ -1382,7 +1387,7 @@ export class WorkerController extends EventEmitter {
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;
       // A revive resuming its task: don't reset the checkout for the task_assigned that follows.
-      if (this._attachedViaRevive && msg.status === "assigned") this._resumingTask = true;
+      this._resumingTask = this._attachedViaRevive && msg.status === "assigned";
       this._attachedViaRevive = false; // foreman accepted — workspace is legitimately ours
       if (msg.status === "cancelled") {
         // Task was reassigned while worker was disconnected — stop and reset.

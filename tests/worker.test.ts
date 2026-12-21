@@ -2071,6 +2071,75 @@ describe("completing a task with a workspace", () => {
     expect(workspace.prepare).toHaveBeenCalledOnce();
   });
 
+  it("start() prepares again a workspace removed since it was prepared", async () => {
+    const workspace = makeMockWorkspace();
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    await ctrl.stop();
+    (workspace as unknown as { isCreated: boolean }).isCreated = false; // e.g. /workspace:remove
+    await ctrl.start();
+    expect(workspace.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("still offers to reset when checking for unsaved work fails", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    (workspace.checkSafety as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("HEAD does not point to a branch"));
+    (workspace.confirm as ReturnType<typeof vi.fn>).mockClear();
+
+    await ctrl.completeCurrentTask();
+    expect(workspace.confirm).toHaveBeenCalledWith(expect.stringContaining("HEAD does not point to a branch"));
+    expect(workspace.prepare).toHaveBeenCalledOnce();
+    expect(sentMessageTypes(ws)).toEqual(["task_complete", "worker_ready"]);
+  });
+
+  it("a fatal foreman_error during the reset leaves worker mode stopped, not waiting", async () => {
+    const workspace = makeMockWorkspace();
+    const { ws, ctrl } = await startWithTask(workspace);
+    let finishPrepare!: () => void;
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<void>(r => { finishPrepare = r; }));
+
+    const completing = ctrl.completeCurrentTask();
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+    sendMsg(ws, { type: "foreman_error", message: "worker too old", fatal: true });
+    display.print.mockClear();
+    finishPrepare();
+    await completing;
+
+    expect(ctrl.isActive).toBe(false);
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+    const printed = display.print.mock.calls.map(([l]: [string]) => stripAnsi(l)).join("\n");
+    expect(printed).not.toContain("Waiting for tasks");
+  });
+
+  it("a ready hello_ack during the reset before a claim doesn't queue a second reset that sends worker_ready", async () => {
+    const workspace = makeMockWorkspace();
+    const ws = new FakeWs();
+    const wc = new WorkspaceController(workspace, display, { verbose: false });
+    const ctrl = new WorkerController(sb, display, undefined, wc, "owner/repo", { wsFactory: vi.fn().mockReturnValue(ws) });
+    await ctrl.start();
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    ctrl.notifyQueryStart(new AbortController()); // a REPL query dirties the workspace
+    ctrl.notifyQueryEnd(false);
+    let finishPrepare!: () => void;
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockClear();
+    (workspace.prepare as ReturnType<typeof vi.fn>).mockImplementation(() => new Promise<void>(r => { finishPrepare = r; }));
+    ws.send.mockClear();
+
+    const claiming = commandHandlers(ctrl)["claim"]!("42");
+    await vi.waitFor(() => expect(workspace.prepare).toHaveBeenCalled());
+    sendMsg(ws, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    finishPrepare();
+    await claiming;
+    await ctrl.runPendingPrepare();
+
+    expect(ctrl.hasPendingPrepare).toBe(false);
+    expect(sentMessageTypes(ws)).toContain("claim_task");
+    expect(sentMessageTypes(ws)).not.toContain("worker_ready");
+  });
+
   it("sends task_complete normally with no workspace", async () => {
     const issue = makeIssue();
     sendMsg(fakeWs, { type: "task_assigned", taskId: "t1", issue });

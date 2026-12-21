@@ -210,7 +210,13 @@ export class WorkspaceController {
   async confirmDiscard(): Promise<boolean> {
     const { workspace } = this;
     if (!workspace?.isCreated) return true;
-    return confirmIfUnsafe(workspace, workspace.confirm);
+    try {
+      return await confirmIfUnsafe(workspace, workspace.confirm);
+    } catch (err) {
+      // E.g. a detached HEAD mid-rebase. Still let the user choose, so a broken
+      // checkout can be reset (or re-cloned) rather than blocking for good.
+      return workspace.confirm(`Couldn't check the workspace for unsaved work (${fmtError(err)}). Anything in it may be lost.`);
+    }
   }
 
   /**
