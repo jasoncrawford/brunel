@@ -779,6 +779,24 @@ describe("handleWorkerHello routing", () => {
   });
 });
 
+describe("handleWorkerHello capabilities", () => {
+  it("passes the hello's capabilities through to the registered worker's connection info", async () => {
+    const { wss } = makeDeps(taskManager);
+    vi.spyOn(Repo, "findOrCreate").mockResolvedValue(taskManager.repo as unknown as Repo);
+    const spy = vi.spyOn(wss, "handleReadyHello" as any).mockResolvedValue(undefined);
+
+    await wss.handleWorkerHello("w1", fakeWs(), {
+      type: "worker_hello",
+      workerId: "w1",
+      repo: "owner/repo",
+      status: "ready",
+      capabilities: ["github_app_auth"],
+    });
+
+    expect(spy).toHaveBeenCalledWith("w1", expect.anything(), expect.anything(), expect.objectContaining({ capabilities: ["github_app_auth"] }));
+  });
+});
+
 // ── protocol version validation ────────────────────────────────────────────────
 
 describe("handleWorkerHello protocol version", () => {

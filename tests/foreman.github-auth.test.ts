@@ -60,15 +60,23 @@ describe("Worker.mintGithubAuth", () => {
   });
 
   it("returns undefined when the repo has no App installation", async () => {
-    const worker = Worker.register("w1", fakeWs(), taskManager.repo, { githubUser: { login: "alice", id: 7 } });
+    const worker = Worker.register("w1", fakeWs(), taskManager.repo, { githubUser: { login: "alice", id: 7 }, capabilities: ["github_app_auth"] });
     expect(await worker.mintGithubAuth()).toBeUndefined();
+  });
+
+  it("returns undefined without minting when the worker doesn't advertise github_app_auth (older worker)", async () => {
+    const { repo } = await seedRepoWithInstallation("acme/four", 444);
+    const mint = vi.spyOn(GithubClient.prototype, "mintWorkerToken").mockResolvedValue({ token: "ghs_bot", expiresAt: "2026-12-20T21:00:00Z" });
+    const worker = Worker.register("w1", fakeWs(), repo, { githubUser: { login: "alice", id: 7 } });
+    expect(await worker.mintGithubAuth()).toBeUndefined();
+    expect(mint).not.toHaveBeenCalled();
   });
 
   it("mints a repo-scoped token and builds bot + supervisor identities", async () => {
     const { repo } = await seedRepoWithInstallation("acme/two", 222);
     const mint = vi.spyOn(GithubClient.prototype, "mintWorkerToken").mockResolvedValue({ token: "ghs_bot", expiresAt: "2026-12-20T21:00:00Z" });
     vi.spyOn(GithubClient, "fetchAppBot").mockResolvedValue({ login: "brunel-foreman[bot]", id: 99 });
-    const worker = Worker.register("w1", fakeWs(), repo, { githubUser: { login: "alice", id: 7 } });
+    const worker = Worker.register("w1", fakeWs(), repo, { githubUser: { login: "alice", id: 7 }, capabilities: ["github_app_auth"] });
 
     expect(await worker.mintGithubAuth()).toEqual(AUTH);
     expect(mint).toHaveBeenCalledTimes(1);
@@ -79,7 +87,7 @@ describe("Worker.mintGithubAuth", () => {
     const mint = vi.spyOn(GithubClient.prototype, "mintWorkerToken").mockResolvedValue({ token: "ghs_bot", expiresAt: "2026-12-20T21:00:00Z" });
     vi.spyOn(GithubClient, "fetchAppBot").mockResolvedValue({ login: "brunel-foreman[bot]", id: 99 });
     const verify = vi.spyOn(GithubClient.prototype, "verifyPushAccess").mockResolvedValue(false);
-    const worker = Worker.register("w1", fakeWs(), repo, { githubUser: { login: "alice", id: 7 } });
+    const worker = Worker.register("w1", fakeWs(), repo, { githubUser: { login: "alice", id: 7 }, capabilities: ["github_app_auth"] });
 
     await expect(worker.mintGithubAuth({ recheckAccess: true })).rejects.toThrow(/alice no longer has push access/);
     expect(verify).toHaveBeenCalledWith("alice");

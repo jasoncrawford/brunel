@@ -138,9 +138,17 @@ export interface GithubAuth {
   supervisor: GitIdentity & { login: string };
 }
 
+/**
+ * Optional features a worker advertises in worker_hello, so the foreman only
+ * uses them with workers that understand them (protocol additions that don't
+ * warrant a PROTOCOL_VERSION bump).
+ *   - github_app_auth: accepts bot credentials (githubAuth, github_token).
+ */
+export type WorkerCapability = "github_app_auth";
+
 // Worker → Foreman messages
 export type WorkerMessage =
-  | { type: "worker_hello"; workerId: string; repo: string; taskId?: string; status: "ready" | "reserved" | "assigned" | "revive"; workerSecret?: string; lastSeenEventSeqId?: number; githubToken?: string; version?: string; protocolVersion?: number }
+  | { type: "worker_hello"; workerId: string; repo: string; taskId?: string; status: "ready" | "reserved" | "assigned" | "revive"; workerSecret?: string; lastSeenEventSeqId?: number; githubToken?: string; version?: string; protocolVersion?: number; capabilities?: WorkerCapability[] }
   | { type: "task_complete"; workerId: string; taskId: string; nextState?: "ready" | "reserved"; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "worker_goodbye"; workerId: string; taskId?: string; task_complete?: boolean; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "activate_repo"; workerId: string }

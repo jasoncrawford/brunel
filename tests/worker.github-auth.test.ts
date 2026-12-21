@@ -104,6 +104,23 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe("worker_hello", () => {
+  it("advertises the github_app_auth capability", async () => {
+    await startRegistered();
+    const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
+    expect(hello?.capabilities).toEqual(["github_app_auth"]);
+  });
+
+  it("advertises no capabilities without GithubAppAuth", async () => {
+    worker = new WorkerController(status, display, { pick: vi.fn() } as unknown as Picker, undefined, "owner/repo", {
+      wsFactory: vi.fn().mockReturnValue(fakeWs),
+    });
+    await startRegistered();
+    const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
+    expect(hello?.capabilities).toBeUndefined();
+  });
+});
+
 describe("applying credentials", () => {
   it("applies githubAuth from task_assigned before the task prompt is queued", async () => {
     await startRegistered();

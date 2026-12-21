@@ -1060,6 +1060,7 @@ export class WorkerController extends EventEmitter {
         ...(this.options?.githubToken !== undefined && { githubToken: this.options.githubToken }),
         version: PACKAGE_VERSION,
         protocolVersion: Wire.PROTOCOL_VERSION,
+        ...(this.options?.githubAppAuth && { capabilities: ["github_app_auth"] }),
       } satisfies Wire.WorkerMessage));
 
       this.connectionState = "hello_sent";

@@ -210,7 +210,7 @@ export class WorkerController {
       return;
     }
 
-    const connectionInfo: ConnectionInfo = { version: msg.version, protocolVersion: msg.protocolVersion, githubUser };
+    const connectionInfo: ConnectionInfo = { version: msg.version, protocolVersion: msg.protocolVersion, githubUser, capabilities: msg.capabilities };
 
     if (msg.status === "revive") {
       await this.handleReviveHello(workerId, ws, repo, connectionInfo);

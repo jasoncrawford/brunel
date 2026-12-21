@@ -16,6 +16,8 @@ export interface ConnectionInfo {
   protocolVersion?: number;
   /** The human user, resolved from the worker's GitHub token during hello auth (App auth only). */
   githubUser?: GithubIdentity;
+  /** Optional features the worker advertised in worker_hello. */
+  capabilities?: Wire.WorkerCapability[];
 }
 
 /** GitHub's no-reply commit email for an account, which links commits to it. */
@@ -71,6 +73,8 @@ export class Worker extends ActiveRecord {
   // In-memory only — not persisted to DB
   /** The supervising human's GitHub account; set only when the worker authenticated via the GitHub App path. */
   githubUser?: GithubIdentity;
+  /** Optional features the worker advertised in worker_hello (see Wire.WorkerCapability). */
+  capabilities: Wire.WorkerCapability[] = [];
   currentTask?: Task;
   repo!: Repo;
 
@@ -133,6 +137,7 @@ export class Worker extends ActiveRecord {
     worker.version = connectionInfo?.version ?? undefined;
     worker.protocolVersion = connectionInfo?.protocolVersion ?? undefined;
     worker.githubUser = connectionInfo?.githubUser;
+    worker.capabilities = connectionInfo?.capabilities ?? [];
     sockets.set(workerId, ws);
     registry.set(workerId, worker);
     Worker.events.emit("changed");
@@ -254,10 +259,12 @@ export class Worker extends ActiveRecord {
   /**
    * Mint GitHub credentials for this worker's task work, so the agent acts as
    * the App's bot. Returns undefined when bot auth doesn't apply: the worker
-   * didn't authenticate with a GitHub token, or the repo has no App installation
-   * (both keep using the user's own credentials). Throws if minting fails.
+   * doesn't advertise the github_app_auth capability (an older worker), didn't
+   * authenticate with a GitHub token, or the repo has no App installation (all
+   * keep using the user's own credentials). Throws if minting fails.
    */
   async mintGithubAuth({ recheckAccess = false } = {}): Promise<Wire.GithubAuth | undefined> {
+    if (!this.capabilities.includes("github_app_auth")) return undefined;
     if (!this.githubUser) return undefined;
     const installation = await this.repo.installation;
     if (!installation) return undefined;
