@@ -66,7 +66,7 @@ Every `worker_hello` includes a `repo` field (owner/name parsed from `git remote
 
 Every `worker_hello` gets a `hello_ack` with one of four statuses before any task is sent:
 - `ready` — worker is free and available for auto-assignment
-- `reserved` — worker is registered but NOT available for auto-assignment (will send `claim_task` next)
+- `reserved` — worker is registered but NOT available for auto-assignment (it may send `claim_task` next, or it is a reserved worker reconnecting)
 - `assigned` — reconnection accepted, worker may resume the in-progress task
 - `cancelled` — task was taken or completed; worker should reset and become idle
 
