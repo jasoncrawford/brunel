@@ -7,13 +7,15 @@ import { fmtError } from "../../utils.js";
 
 const execFileAsync = promisify(execFileCb);
 
-const gitExec = async (args: string[], cwd?: string): Promise<string> => {
-  const { stdout } = await execFileAsync("git", args, cwd ? { cwd } : {});
+/** Aborting `signal` kills the child process and rejects. */
+const gitExec = async (args: string[], cwd?: string, signal?: AbortSignal): Promise<string> => {
+  const { stdout } = await execFileAsync("git", args, { ...(cwd ? { cwd } : {}), ...(signal ? { signal } : {}) });
   return stdout.trimEnd();
 };
 
-const npmExec = async (args: string[], cwd: string): Promise<string> => {
-  const { stdout } = await execFileAsync("npm", args, { cwd });
+/** Aborting `signal` kills the child process and rejects. */
+const npmExec = async (args: string[], cwd: string, signal?: AbortSignal): Promise<string> => {
+  const { stdout } = await execFileAsync("npm", args, { cwd, ...(signal ? { signal } : {}) });
   return stdout.trimEnd();
 };
 
@@ -56,16 +58,31 @@ export class Workspace extends EventEmitter {
    * Clone the repo into workspaceDir/sessionId if not already present.
    * Runs npm install after a fresh clone.
    * Writes a PID lockfile on every call.
+   *
+   * Aborting `signal` kills the running git/npm process, removes the partially
+   * created checkout, and rejects with the signal's reason.
    */
-  async create(): Promise<void> {
+  async create(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     fs.mkdirSync(path.dirname(this.dir), { recursive: true });
     if (!fs.existsSync(path.join(this.dir, ".git"))) {
       if (fs.existsSync(this.dir)) fs.rmSync(this.dir, { recursive: true, force: true });
       this.emit("create-start", { dir: this.dir });
       this.emit("clone-start", { repoUrl: this.repoUrl, dir: this.dir });
-      await gitExec(["clone", this.repoUrl, this.dir], undefined);
-      await this._configureAuth();
-      await this._npmInstall();
+      try {
+        await gitExec(["clone", this.repoUrl, this.dir], undefined, signal);
+        signal?.throwIfAborted();
+        await this._configureAuth();
+        signal?.throwIfAborted();
+        await this._npmInstall(signal);
+        signal?.throwIfAborted();
+      } catch (err) {
+        if (signal?.aborted) {
+          fs.rmSync(this.dir, { recursive: true, force: true });
+          throw signal.reason;
+        }
+        throw err;
+      }
     }
     fs.writeFileSync(this.lockPath, String(process.pid));
     this._ensureLocallyIgnored(".brunel.lock");
@@ -203,10 +220,10 @@ export class Workspace extends EventEmitter {
   }
 
   /** Run npm install if a package.json is present. */
-  private async _npmInstall(): Promise<void> {
+  private async _npmInstall(signal?: AbortSignal): Promise<void> {
     if (!fs.existsSync(path.join(this.dir, "package.json"))) return;
     this.emit("npm-install", { dir: this.dir });
-    await npmExec(["install"], this.dir);
+    await npmExec(["install"], this.dir, signal);
   }
 
   /** Return safety info about the current checkout state. */

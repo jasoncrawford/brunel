@@ -173,15 +173,26 @@ export class WorkspaceController {
    * Create the workspace directory and change into it.
    * No-op if no workspace is configured or if workspace is already created
    * (e.g. after attach() in the resume flow).
+   *
+   * Aborting `signal` cancels creation (killing git/npm and removing the
+   * partial checkout) and rejects with UserCancelledError.
    */
-  async onCreate(): Promise<void> {
+  async onCreate(signal?: AbortSignal): Promise<void> {
     const { workspace } = this;
     if (!workspace) return;
     if (workspace.isCreated) {
       process.chdir(workspace.dir);
       return;
     }
-    await workspace.create();
+    try {
+      await workspace.create(signal);
+    } catch (err) {
+      if (signal?.aborted) {
+        this.display.print(c.amber("Workspace creation cancelled."));
+        throw new UserCancelledError();
+      }
+      throw err;
+    }
     process.chdir(workspace.dir);
   }
 
