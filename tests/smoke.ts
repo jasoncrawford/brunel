@@ -202,10 +202,12 @@ async function run(): Promise<void> {
   // process alive). Send SIGTERM first; if the process hasn't exited within
   // 1 s, escalate to SIGKILL which is unconditional. Once the process is gone
   // the OS closes the TCP socket and the foreman removes the worker from its
-  // registry, logging "[worker <id>] disconnected"; wait for that log line.
+  // registry. Wait for the foreman's log line: "worker_goodbye" if the worker
+  // exited gracefully (the foreman removes a taskless worker in the same tick),
+  // or "disconnected" if it was killed without saying goodbye.
   let workerGone = false;
   foreman.stdout!.on("data", (buf: Buffer) => {
-    if (/\[worker \S+\] disconnected/.test(buf.toString())) workerGone = true;
+    if (/\[worker \S+\] (?:worker_goodbye|disconnected)/.test(buf.toString())) workerGone = true;
   });
   const workerExited = new Promise<void>((resolve) => worker!.once("exit", resolve));
   worker!.kill("SIGTERM");
