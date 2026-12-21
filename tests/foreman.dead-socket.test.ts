@@ -79,25 +79,29 @@ describe("claimTask with a dead-socket worker holding the task", () => {
   });
 });
 
-describe("task_assigned that can't be sent", () => {
-  it("reverts the task and drops the worker on auto-assignment", async () => {
+describe("auto-assignment with a dead-socket worker", () => {
+  it("never picks a ready worker whose socket isn't open", async () => {
     const repo = taskManager.repo;
     await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName });
     taskManager.markBlockersLoaded(10);
-    Worker.register("dead", deadWs(), repo);
+    const dead = Worker.register("dead", deadWs(), repo);
+    const fetchComments = vi.spyOn(taskManager, "fetchIssueComments");
     const { controller } = makeController();
 
+    expect(Worker.getIdle()).not.toContain(dead);
     await controller.assignWork();
 
     expect((await findTask("10"))?.workerId).toBeNull();
-    expect(Worker.fromRegistry("dead")).toBeUndefined();
+    expect(dead.currentTaskId).toBeUndefined();
+    expect(fetchComments).not.toHaveBeenCalled();
   });
 
   it("hands the task to a live worker instead", async () => {
     const repo = taskManager.repo;
     await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName });
     taskManager.markBlockersLoaded(10);
-    Worker.register("dead", deadWs(), repo);
+    const deadSocket = deadWs();
+    Worker.register("dead", deadSocket, repo);
     const liveWs = fakeWs();
     Worker.register("live", liveWs, repo);
     const { controller } = makeController();
@@ -106,6 +110,51 @@ describe("task_assigned that can't be sent", () => {
 
     expect((await findTask("10"))?.workerId).toBe("live");
     expect(sentTypes(liveWs)).toContain("task_assigned");
+    expect(deadSocket.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("task_assigned that can't be sent", () => {
+  /** Closes `ws` while the foreman awaits the issue comments, i.e. after the worker was selected. */
+  function closeDuringAssignment(ws: { readyState: number }) {
+    const original = taskManager.fetchIssueComments.bind(taskManager);
+    vi.spyOn(taskManager, "fetchIssueComments").mockImplementationOnce(async (n) => {
+      ws.readyState = CLOSED;
+      return original(n);
+    });
+  }
+
+  it("reverts the task and drops the worker on auto-assignment", async () => {
+    const repo = taskManager.repo;
+    await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName });
+    taskManager.markBlockersLoaded(10);
+    const ws = fakeWs();
+    Worker.register("dying", ws, repo);
+    closeDuringAssignment(ws);
+    const { controller } = makeController();
+
+    await controller.assignWork();
+
+    expect((await findTask("10"))?.workerId).toBeNull();
+    expect(Worker.fromRegistry("dying")).toBeUndefined();
+  });
+
+  it("reassigns the reverted task to a live worker", async () => {
+    const repo = taskManager.repo;
+    await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName });
+    taskManager.markBlockersLoaded(10);
+    const dyingWs = fakeWs();
+    Worker.register("dying", dyingWs, repo);
+    closeDuringAssignment(dyingWs);
+    const liveWs = fakeWs();
+    Worker.register("live", liveWs, repo);
+    const { controller } = makeController();
+
+    await controller.assignWork();
+
+    expect((await findTask("10"))?.workerId).toBe("live");
+    expect(sentTypes(liveWs)).toContain("task_assigned");
+    expect(Worker.fromRegistry("dying")).toBeUndefined();
   });
 
   it("reverts the task and drops the worker on claim", async () => {
