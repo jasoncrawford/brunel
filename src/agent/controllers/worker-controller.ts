@@ -619,7 +619,10 @@ export class WorkerController extends EventEmitter {
       ));
       return;
     }
-    if (!await this.createWorkspaceInterruptibly()) {
+    try {
+      await this.createWorkspaceInterruptibly();
+    } catch (err) {
+      if (!(err instanceof UserCancelledError)) throw err;
       this.display.print(c.amber("Worker mode not started."));
       return;
     }
@@ -649,10 +652,10 @@ export class WorkerController extends EventEmitter {
   /**
    * Create the workspace, letting ^C cancel it. Stdin is in raw mode and no
    * prompt is listening, so ^C arrives as a \x03 byte rather than SIGINT.
-   * Returns false if the user cancelled.
+   * Throws UserCancelledError if the user cancelled.
    */
-  private async createWorkspaceInterruptibly(): Promise<boolean> {
-    if (!this.workspaceController) return true;
+  private async createWorkspaceInterruptibly(): Promise<void> {
+    if (!this.workspaceController) return;
     const ac = new AbortController();
     const onData = (chunk: Buffer | string) => {
       if (String(chunk).includes("\x03")) ac.abort();
@@ -660,10 +663,6 @@ export class WorkerController extends EventEmitter {
     process.stdin.on("data", onData);
     try {
       await this.workspaceController.onCreate(ac.signal);
-      return true;
-    } catch (err) {
-      if (err instanceof UserCancelledError) return false;
-      throw err;
     } finally {
       process.stdin.removeListener("data", onData);
     }
