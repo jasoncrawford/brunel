@@ -152,7 +152,8 @@ export type WorkerMessage =
   | { type: "task_complete"; workerId: string; taskId: string; nextState?: "ready" | "reserved"; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "worker_goodbye"; workerId: string; taskId?: string; task_complete?: boolean; stats?: { inputTokens: number; outputTokens: number; costUsd?: number } }
   | { type: "activate_repo"; workerId: string }
-  | { type: "claim_task"; workerId: string; taskId: string; confirmImport?: boolean }
+  /** force: take the task even if another connected worker is assigned to it. */
+  | { type: "claim_task"; workerId: string; taskId: string; confirmImport?: boolean; force?: boolean }
   | { type: "worker_ready"; workerId: string }
   | { type: "worker_reserved"; workerId: string }
   | { type: "request_github_token"; workerId: string };

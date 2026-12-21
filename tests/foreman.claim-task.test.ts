@@ -113,7 +113,49 @@ describe("handleClaimTask", () => {
 
     await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "42", confirmImport: true });
 
-    expect(claimTaskSpy).toHaveBeenCalledWith(expect.anything(), "42", true);
+    expect(claimTaskSpy).toHaveBeenCalledWith(expect.anything(), "42", expect.objectContaining({ confirmImport: true }));
+  });
+
+  it("passes force through to TaskManager.claimTask", async () => {
+    const { wss } = makeWss();
+    Worker.register("w1", fakeWs(), taskManager.repo);
+    const claimTaskSpy = vi.spyOn(taskManager, "claimTask").mockResolvedValue({ ok: false, error: "not found" });
+
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "42", force: true });
+
+    expect(claimTaskSpy).toHaveBeenCalledWith(expect.anything(), "42", expect.objectContaining({ force: true }));
+  });
+
+  it("with force, takes the task from an active worker and closes that worker's connection", async () => {
+    const { wss, sendMsg } = makeWss();
+    const repo = taskManager.repo;
+    Worker.register("w1", fakeWs(), repo);
+    const w2Ws = fakeWs();
+    const w2 = Worker.register("w2", w2Ws, repo);
+    const task = await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
+    w2.assign(task);
+
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "10", force: true });
+
+    expect(sentMsgOfType(sendMsg, "task_assigned")?.taskId).toBe("10");
+    expect(Worker.fromRegistry("w1")?.currentTaskId).toBe("10");
+    expect(Worker.fromRegistry("w2")?.currentTaskId).toBeUndefined();
+    // Closing w2's socket makes it reconnect; its "assigned" hello then gets
+    // hello_ack { cancelled } because the task now belongs to w1.
+    expect(w2Ws.close).toHaveBeenCalled();
+  });
+
+  it("suggests --force when task is assigned to an active worker", async () => {
+    const { wss, sendMsg } = makeWss();
+    const repo = taskManager.repo;
+    Worker.register("w1", fakeWs(), repo);
+    const w2 = Worker.register("w2", fakeWs(), repo);
+    const task = await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
+    w2.assign(task);
+
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "10" });
+
+    expect(String(sentMsgOfType(sendMsg, "foreman_error")?.message)).toContain("--force");
   });
 
   it("sends foreman_error when task is assigned to an active (idle) worker", async () => {
@@ -260,6 +302,35 @@ describe("TaskManager.claimTask", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("with force, claims a task assigned to a connected worker and reports the displaced worker", async () => {
+    const repo = taskManager.repo;
+    const w1 = Worker.register("w1", fakeWs(), repo);
+    const w2 = Worker.register("w2", fakeWs(), repo);
+    const task = await seedTask({ task_id: "20", issue_number: 20, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
+    w2.assign(task);
+
+    const result = await taskManager.claimTask(w1, "20", { force: true });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.displaced).toBe(w2);
+    expect(w1.currentTaskId).toBe("20");
+    expect((await findTask("20"))?.workerId).toBe("w1");
+    // The displaced worker holds no task and isn't eligible for auto-assignment.
+    expect(w2.currentTaskId).toBeUndefined();
+    expect(w2.status).toBe("reserved");
+  });
+
+  it("with force, does not report a displaced worker when the task was unassigned", async () => {
+    const repo = taskManager.repo;
+    const w1 = Worker.register("w1", fakeWs(), repo);
+    await seedTask({ task_id: "20", issue_number: 20, repo_id: repo.id, repo: repo.fullName });
+
+    const result = await taskManager.claimTask(w1, "20", { force: true });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.displaced).toBeUndefined();
+  });
+
   it("respects the mutex — serial claims don't double-assign", async () => {
     const repo = taskManager.repo;
     const w1 = Worker.register("w1", fakeWs(), repo);
@@ -303,7 +374,7 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
     });
     const worker = Worker.register("w1", fakeWs(), taskManager.repo);
 
-    const result = await taskManager.claimTask(worker, "42", true);
+    const result = await taskManager.claimTask(worker, "42", { confirmImport: true });
 
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -355,5 +426,26 @@ describe("TaskManager.claimTask — importing an untracked issue", () => {
 
     expect(result.ok).toBe(false);
     expect(fetchIssueSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ── A displaced worker's goodbye ──────────────────────────────────────────────
+
+describe("worker_goodbye from a worker whose task was claimed by another worker", () => {
+  it("does not revert the task (it now belongs to the claimer)", async () => {
+    const { wss } = makeWss();
+    const repo = taskManager.repo;
+    Worker.register("w1", fakeWs(), repo);
+    const w2 = Worker.register("w2", fakeWs(), repo);
+    const task = await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
+    w2.assign(task);
+    await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "10", force: true });
+
+    // w2 hasn't heard yet and quits, naming the task it thinks it holds.
+    await wss.handleWorkerGoodbye("w2", fakeWs(), { type: "worker_goodbye", workerId: "w2", taskId: "10" });
+
+    const after = await findTask("10");
+    expect(after?.workerId).toBe("w1");
+    expect(after?.status).toBe("assigned");
   });
 });

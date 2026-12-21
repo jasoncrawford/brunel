@@ -58,11 +58,13 @@ function sendForemanMsg(ws: FakeWs, msg: Wire.ForemanMessage) {
   ws.emit("message", Buffer.from(JSON.stringify(msg)));
 }
 
-function sentClaimTask(ws: FakeWs): { type: string; taskId: string; workerId: string; confirmImport?: boolean } | undefined {
+type SentClaim = { type: string; taskId: string; workerId: string; confirmImport?: boolean; force?: boolean };
+
+function sentClaimTask(ws: FakeWs): SentClaim | undefined {
   return allSentClaimTasks(ws)[0];
 }
 
-function allSentClaimTasks(ws: FakeWs): Array<{ type: string; taskId: string; workerId: string; confirmImport?: boolean }> {
+function allSentClaimTasks(ws: FakeWs): SentClaim[] {
   const msgs = [];
   for (const call of ws.send.mock.calls) {
     try {
@@ -159,6 +161,12 @@ describe("error cases", () => {
   it("prints usage error when no taskId is given", async () => {
     const handler = await getClaimHandler(session);
     await handler("");
+    expect(printedMessages(display).some(m => m.includes("Usage"))).toBe(true);
+  });
+
+  it("prints usage error when only --force is given", async () => {
+    const handler = await getClaimHandler(session);
+    await handler("--force");
     expect(printedMessages(display).some(m => m.includes("Usage"))).toBe(true);
   });
 
@@ -270,6 +278,22 @@ describe("when already registered (connectionState === 'registered')", () => {
     expect(msg?.taskId).toBe("42");
     expect(msg?.workerId).toBe(AGENT_ID);
     expect(msg?.type).toBe("claim_task");
+    expect(msg?.force).toBeFalsy();
+  });
+
+  it.each(["--force 42", "42 --force", "-f 42", "42 -f"])("sends force:true for %j", async (args) => {
+    const handler = await getClaimHandler(session);
+    await handler(args);
+    const msg = sentClaimTask(fakeWs);
+    expect(msg?.taskId).toBe("42");
+    expect(msg?.force).toBe(true);
+  });
+
+  it("prints usage for an unknown flag", async () => {
+    const handler = await getClaimHandler(session);
+    await handler("42 --bogus");
+    expect(sentClaimTask(fakeWs)).toBeUndefined();
+    expect(printedMessages(display).some(m => m.includes("Usage"))).toBe(true);
   });
 });
 
@@ -287,6 +311,16 @@ describe("when in hello_sent state (waiting for hello_ack)", () => {
     const handler = await getClaimHandler(session);
     await handler("42");
     expect(sentClaimTask(fakeWs)).toBeUndefined();
+  });
+
+  it("keeps force on a deferred claim", async () => {
+    const handler = await getClaimHandler(session);
+    await handler("42 --force");
+
+    sendForemanMsg(fakeWs, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    await new Promise<void>((r) => setImmediate(r));
+
+    expect(sentClaimTask(fakeWs)?.force).toBe(true);
   });
 
   it("sends claim_task after hello_ack is received", async () => {

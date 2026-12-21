@@ -213,6 +213,8 @@ const BOOLEAN_CLI_FLAGS = new Set(["--verbose", "--dangerously-skip-permissions"
  * Returns the first positional arg (not a flag or its value) as the command name,
  * and any subsequent positional args joined with spaces as the args string.
  * Returns null if no positional args are present.
+ * Unknown --flags after the command are passed through as command args
+ * (e.g. `worker:claim 512 --force`); config flags are consumed wherever they appear.
  *
  * Example: ["node", "brunel.js", "--effort", "high", "worker:claim", "512"]
  *   → { command: "worker:claim", args: "512" }
@@ -223,9 +225,20 @@ export function parseCommandFromArgs(argv: string[]): { command: string; args: s
   const args = argv.slice(2);
   const consumed = new Set<number>();
 
+  const knownFlags = new Set([
+    ...BOOLEAN_CLI_FLAGS,
+    ...Object.keys(BrunelConfigSchema.shape).map((key) => `--${camelToKebab(key)}`),
+  ]);
+  let commandIndex = -1;
+
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (!arg.startsWith("--")) continue;
+    if (!arg.startsWith("--")) {
+      if (commandIndex === -1) commandIndex = i;
+      continue;
+    }
+    // After the command, unknown flags belong to the command (e.g. --force).
+    if (commandIndex !== -1 && !knownFlags.has(arg)) continue;
     consumed.add(i);
     if (BOOLEAN_CLI_FLAGS.has(arg)) continue;
     // All other --flags consume the next arg as their value.
