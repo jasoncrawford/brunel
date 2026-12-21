@@ -6,6 +6,8 @@ import type { PickQuestionResult } from "../src/agent/views/picker.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { getConfig } from "../src/config.js";
+import { captureScreen } from "./helpers/screen.js";
+import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 function makeStdin() {
   const stream = new PassThrough();
@@ -29,6 +31,14 @@ let testDisplay: Display;
 let testInput: Input;
 let testPicker: Picker;
 
+/** An 80-column terminal with one line of earlier output on screen. */
+function startScreen(): VirtualTerminal {
+  testDisplay.getColumns = () => 80;
+  const term = captureScreen(80);
+  term.write("earlier\r\n");
+  return term;
+}
+
 beforeEach(() => {
   testDisplay = new Display(getConfig(), new AgentStatus({ agentId: "test-agent" }));
   testInput = new Input(testDisplay);
@@ -38,6 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  testDisplay.dispose();
   Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
   vi.restoreAllMocks();
 });
@@ -489,45 +500,36 @@ describe("ask() - word movement detail", () => {
 });
 
 describe("ask() - submit output", () => {
-  it("submit clears suggestion row without an extra trailing blank line", async () => {
-    // submit() should write \r\n\x1b[K (move to suggestion row, clear it) and stop.
-    // A trailing \r\n after \x1b[K adds an extra blank line before query output,
+  it("submit leaves the cursor on the row just below the input, with no extra blank line", async () => {
+    // The row below the input becomes the separator line before query output.
+    // A trailing \r\n after clearing it would add an extra blank line,
     // causing double-spacing when combined with the \n prefix in text formatters.
-    const writeSpy = vi.mocked(process.stdout.write);
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
       stdin.push("hello");
-      writeSpy.mockClear(); // ignore prompt/redraw writes from typing
       stdin.push("\r");
       await p;
     });
 
-    const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-    // The suggestion-row clear must NOT include a trailing \r\n
-    expect(writes).not.toContain("\r\n\x1b[K\r\n");
+    expect(term.lines()).toEqual(["earlier", "> hello"]);
+    expect(term.cursor()).toEqual({ row: 2, col: 0 });
   });
 });
 
 describe("ask() - drawFresh after print()", () => {
   it("print() while ask() is running does not add a blank line before the redrawn prompt", async () => {
-    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    vi.spyOn(console, "log").mockImplementation(() => {});
+    // Issue #132: the prompt was redrawn after a blank line.
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
 
-      // Simulate testDisplay.print() being called (e.g., an event notification arriving)
       testDisplay.print("Event received: some_event");
 
-      // The drawFresh callback redraws the prompt. Collect all write calls made
-      // during/after the print.
-      const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-
-      // drawFresh should NOT write \r\n before the prompt — that creates a blank
-      // line between the event text and the redrawn prompt (issue #132).
-      const hasLeadingBlankLine = writes.some((w) => w.startsWith("\r\n"));
-      expect(hasLeadingBlankLine).toBe(false);
+      expect(term.lines()).toEqual(["earlier", "Event received: some_event", ">"]);
+      expect(term.cursor()).toEqual({ row: 2, col: 2 });
 
       stdin.push("\r");
       await p;
@@ -536,160 +538,106 @@ describe("ask() - drawFresh after print()", () => {
 });
 
 describe("ask() - blank line suppression with \\n prefix prompt", () => {
-  it("cancel() with \\n prefix does NOT write \\r\\n\\x1b[J (no separator line)", async () => {
-    // When ask() is cancelled by a session event, the cleanup must NOT write
-    // \r\n\x1b[J. That separator line is never consumed (no status bar runs
-    // after a cancel) and accumulates as blank lines on each cancel/re-prompt
-    // cycle (issue #418).
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("cancel() with \\n prefix erases the prefix blank line, so cycles don't accumulate blank lines", async () => {
+    // Issue #418: each cancel left a blank line behind, so blank lines
+    // accumulated on every cancel/re-prompt cycle.
+    const term = startScreen();
 
-    await withFakeStdin(async (_stdin) => {
-      const p = testInput.ask("\n> ", () => []);
-      writeSpy.mockClear();
-      testInput.cancel();
-      await p;
-    });
+    for (let i = 0; i < 3; i++) {
+      await withFakeStdin(async (_stdin) => {
+        const p = testInput.ask("\n> ", () => []);
+        expect(term.lines()).toEqual(["earlier", "", ">"]);
+        testInput.cancel();
+        await p;
+      });
 
-    const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-    expect(writes).not.toContain("\r\n\x1b[J");
+      expect(term.lines()).toEqual(["earlier"]);
+      expect(term.cursor()).toEqual({ row: 1, col: 0 });
+    }
   });
 
-  it("cancel() with \\n prefix writes cursor-up to clear the blank line", async () => {
-    // The cancel cleanup should go up 1 row to erase the blank line that the
-    // \n prefix wrote when ask() was first called, so the next prompt starts
-    // at the same vertical position and blank lines do not accumulate.
-    const writeSpy = vi.mocked(process.stdout.write);
-
-    await withFakeStdin(async (_stdin) => {
-      const p = testInput.ask("\n> ", () => []);
-      writeSpy.mockClear();
-      testInput.cancel();
-      await p;
-    });
-
-    const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-    const hasUp = writes.some((w) => w.includes("\x1b[1A"));
-    expect(hasUp).toBe(true);
-  });
-
-  it("print() while ask() with \\n prefix is running goes up before clearing (cursor-up + erase-to-end)", async () => {
-    // When testDisplay.print() fires while the prompt is visible, the clearForPrint
-    // callback must go up prefixRows rows before erasing to end of screen so
-    // the blank prefix line is cleared along with the prompt.  Without this,
-    // the blank line is orphaned above the printed message (issue #418).
-    // The distinguishing marker is a cursor-up escape (\x1b[1A) combined with
-    // erase-to-end (\x1b[J) in the same write call — the no-prefix path uses
-    // \r\x1b[J (no cursor-up) and drawFresh's cursor-up is a separate write.
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("print() while ask() with \\n prefix is running prints where the prefix blank line was", async () => {
+    // Issue #418: the blank prefix line was orphaned above the printed message.
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("\n> ", () => []);
-      writeSpy.mockClear();
 
       testDisplay.print("notification");
 
-      const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-      // clearForPrint() writes \x1b[1A\r\x1b[J as a single call — check for both
-      const hasPrefixClear = writes.some((w) => /\x1b\[\d+A/.test(w) && w.includes("\x1b[J"));
-      expect(hasPrefixClear).toBe(true);
+      expect(term.lines()).toEqual(["earlier", "notification", ">"]);
 
       stdin.push("\r");
       await p;
     });
   });
 
-  it("print() while ask() WITHOUT \\n prefix does NOT go up before clearing (no cursor-up+erase combo)", async () => {
-    // No-prefix prompts use \r\x1b[J (no cursor-up) — the cursor-up+erase
-    // combination should only appear when there are prefix blank lines to clear.
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("print() while ask() WITHOUT \\n prefix prints where the prompt was, leaving earlier output alone", async () => {
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
-      writeSpy.mockClear();
 
       testDisplay.print("notification");
 
-      const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-      // Should NOT have cursor-up combined with \x1b[J in any single write
-      const hasPrefixClear = writes.some((w) => /\x1b\[\d+A/.test(w) && w.includes("\x1b[J"));
-      expect(hasPrefixClear).toBe(false);
+      expect(term.lines()).toEqual(["earlier", "notification", ">"]);
 
       stdin.push("\r");
       await p;
     });
   });
 
-  it("cancel() after print() with \\n prefix does NOT go up into printed content (issue #1146)", async () => {
-    // Regression test for issue #1146: when display.print() fires while ask() with
-    // a \n prefix is active, _drawFresh() redraws the prompt below the new content
-    // without the blank prefix row above it. cancel() must NOT move up by _prefixRows
-    // (those rows are now content), or it erases the last line of the printed text.
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("cancel() after print() with \\n prefix does NOT erase printed content (issue #1146)", async () => {
+    // Once print() has redrawn the prompt below new content, there is no
+    // blank prefix row above it any more: cancel() must not go up into the
+    // content to erase one.
+    const term = startScreen();
 
     await withFakeStdin(async () => {
       const p = testInput.ask("\n[agent] > ", () => []);
 
-      // Simulate an external print arriving while the prompt is visible
       testDisplay.print("line one\nline two\nlast line");
-
-      // Clear spy to isolate only cancel()'s writes
-      writeSpy.mockClear();
 
       testInput.cancel();
       await p;
     });
 
-    // cancel() must NOT write any cursor-up escape — the prefix blank row was
-    // consumed by printed content, so going up would erase content, not blank space.
-    const writes = writeSpy.mock.calls.map((c) => String(c[0]));
-    const hasCursorUp = writes.some((w) => /\x1b\[\d+A/.test(w));
-    expect(hasCursorUp).toBe(false);
+    expect(term.lines()).toEqual(["earlier", "line one", "line two", "last line"]);
+    expect(term.cursor()).toEqual({ row: 4, col: 0 });
   });
 });
 
 describe("ask() - status bar repositioning on start (issue #757)", () => {
-  it("ask() with active persistent status bar calls drawRaw() immediately to position bar below prompt", async () => {
+  it("ask() with an active persistent status bar draws the prompt intact with the bar below it", async () => {
     // Regression test for issue #757: when ask() starts after a query, the cursor
     // sits on the blank separator row above the persistent status bar. The leading
     // \n in "\n[agent] > " moves the cursor INTO the bar line and the prompt text
-    // overwrites its beginning.  ask() must call _fullRedraw() unconditionally (not
-    // only when the buffer is pre-populated from stash) so that drawRaw() is called
-    // and the bar is repositioned below the fresh prompt.
-    const agentStatus = new AgentStatus({ agentId: "test-agent" });
-    const display = new Display(getConfig(), agentStatus);
-    display.persistentActive = true; // simulate post-query state with bar active
-    const input = new Input(display);
-    const drawRawSpy = vi.spyOn(display, "drawRaw");
-    const writeSpy = vi.mocked(process.stdout.write);
-    writeSpy.mockClear();
+    // overwrote its beginning, leaving the rest of the bar on the prompt's row.
+    const term = startScreen();
+    testDisplay.startPersistentBar();
+    const bar = term.lines()[term.lines().length - 1];
+    expect(bar).toContain("worker");
 
     await withFakeStdin(async (stdin) => {
-      const p = input.ask("\n[agent] > ");
+      const p = testInput.ask("\n[agent] > ");
 
-      // drawRaw() must have been called during ask() initialisation —
-      // before any user input arrives.
-      expect(drawRawSpy).toHaveBeenCalled();
+      // Before any user input arrives.
+      expect(term.lines()).toEqual(["earlier", "", "[agent] >", "", bar]);
+      expect(term.cursor()).toEqual({ row: 2, col: 10 });
 
       stdin.push("\r");
       await p;
     });
+
+    testDisplay.stopPersistentBar();
   });
 
-  it("ask() with no active status bar still works correctly (drawRaw no-ops)", async () => {
-    // With no active bars drawRaw() returns 0 without writing; calling it is
-    // harmless, but the prompt should still render correctly.
-    const agentStatus = new AgentStatus({ agentId: "test-agent" }); // persistentActive defaults false
-    const display = new Display(getConfig(), agentStatus);
-    const input = new Input(display);
-    const drawRawSpy = vi.spyOn(display, "drawRaw");
+  it("ask() with no active status bar draws just the prompt", async () => {
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
-      const p = input.ask("\n[agent] > ");
-      // drawRaw() is called but returns 0 (no rows written); prompt still resolves
-      expect(drawRawSpy).toHaveBeenCalled();
+      const p = testInput.ask("\n[agent] > ");
+      expect(term.lines()).toEqual(["earlier", "", "[agent] >"]);
       stdin.push("hello\r");
       expect(await p).toBe("hello");
     });

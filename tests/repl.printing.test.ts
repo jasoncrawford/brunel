@@ -3,6 +3,7 @@ import { stripAnsi } from "./helpers.js";
 import { getConfig } from "../src/config.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
+import { captureScreen } from "./helpers/screen.js";
 
 let testDisplay: Display;
 
@@ -184,14 +185,11 @@ describe("printBlock - user blocks (non-tool_result)", () => {
   });
 
   it("text with msg.isSynthetic absent → _isSynthetic=false (not darkGray)", () => {
-    let raw = "";
-    const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { raw += String(s) + "\n"; });
-    const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { raw += String(s); return true; });
+    const term = captureScreen(80);
     testDisplay.printBlock({ type: "text", text: "user msg" }, "user");
-    logSpy.mockRestore();
-    writeSpy.mockRestore();
-    // Not darkGray (for non-synthetic user text)
-    expect(raw).not.toContain("\x1b[90m");
+    const row = term.lines().findIndex(l => l.includes("user msg"));
+    expect(row).toBeGreaterThan(-1);
+    expect(term.foreground(row, term.lines()[row].indexOf("user msg"))).not.toBe("90");
   });
 
   it("unknown type → _default in USER_BLOCK_FMT", () => {
@@ -393,28 +391,25 @@ describe("print()", () => {
     expect(stripAnsi(output)).toContain("hello");
   });
 
-  it("print(text) with inputPrintCallback set: clears current line before logging", () => {
-    const cb = vi.fn();
-    testDisplay.inputPrint = cb;
-    try {
-      const output = captureOutput(() => {
-        testDisplay.print("hello");
-      });
-      // \r\x1b[J (CR + clear to end of screen) must appear BEFORE the logged text
-      const clearIdx = output.indexOf("\r\x1b[J");
-      const helloIdx = output.indexOf("hello");
-      expect(clearIdx).toBeGreaterThan(-1);
-      expect(helloIdx).toBeGreaterThan(clearIdx);
-    } finally {
-      testDisplay.inputPrint = null;
-    }
+  it("print(text) with no status bar prints on the cursor's line, below earlier output", () => {
+    const term = captureScreen(80);
+    term.write("earlier\r\n");
+    testDisplay.print("hello");
+    expect(term.lines()).toEqual(["earlier", "hello"]);
+    expect(term.cursor()).toEqual({ row: 2, col: 0 });
   });
 
-  it("print(text) while inactive (no callback): does NOT write \\r\\x1b[K", () => {
-    const output = captureOutput(() => {
-      testDisplay.print("hello");
-    });
-    expect(output).not.toContain("\r\x1b[K");
+  it("print(text) while the status bar is showing prints above the bar and redraws the bar below", () => {
+    const term = captureScreen(80);
+    testDisplay.startBar(() => "working…");
+    expect(term.lines()).toEqual(["", "working…"]);
+
+    testDisplay.print("hello");
+    testDisplay.print("world");
+
+    expect(term.lines()).toEqual(["hello", "world", "", "working…"]);
+    // The cursor rests on the blank separator row above the bar.
+    expect(term.cursor()).toEqual({ row: 2, col: 0 });
   });
 });
 
@@ -464,37 +459,39 @@ describe("printBlock - toolResultText content extraction", () => {
 });
 
 describe("printBlock - Edit diff styling", () => {
-  it("+ lines have bgGreen applied", () => {
+  /** The background of the first character of `text` on screen. */
+  function backgroundOf(text: string, hunkLines: string[]): string | null {
     testDisplay.toolUseNames.set("id1", "Edit");
-    const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["+added line", "-removed", " ctx"] };
-    let raw = "";
-    vi.spyOn(console, "log").mockImplementation((s: any) => { raw += String(s) + "\n"; });
+    const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: hunkLines };
+    const term = captureScreen(80);
     testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "" }, "user",
       { tool_use_result: { structuredPatch: [hunk] } });
-    vi.restoreAllMocks();
-    expect(raw).toContain("\x1b[48;5;22m"); // bgGreen
+    const row = term.lines().findIndex(l => l.includes(text));
+    expect(row).toBeGreaterThan(-1);
+    return term.background(row, term.lines()[row].indexOf(text));
+  }
+
+  it("+ lines have a green background", () => {
+    expect(backgroundOf("added line", ["+added line", "-removed", " ctx"])).toBe("48;5;22");
   });
 
-  it("- lines have bgRed applied", () => {
-    testDisplay.toolUseNames.set("id1", "Edit");
-    const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["+added", "-removed line", " ctx"] };
-    let raw = "";
-    vi.spyOn(console, "log").mockImplementation((s: any) => { raw += String(s) + "\n"; });
-    testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "" }, "user",
-      { tool_use_result: { structuredPatch: [hunk] } });
-    vi.restoreAllMocks();
-    expect(raw).toContain("\x1b[48;5;52m"); // bgRed
+  it("- lines have a red background", () => {
+    expect(backgroundOf("removed line", ["+added", "-removed line", " ctx"])).toBe("48;5;52");
+  });
+
+  it("context lines have the default background", () => {
+    expect(backgroundOf("ctx line", ["+added", "-removed", " ctx line"])).toBeNull();
   });
 
   it("context lines are darkGray", () => {
     testDisplay.toolUseNames.set("id1", "Edit");
     const hunk = { oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["+a", "-b", " context line"] };
-    let raw = "";
-    vi.spyOn(console, "log").mockImplementation((s: any) => { raw += String(s) + "\n"; });
+    const term = captureScreen(80);
     testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "" }, "user",
       { tool_use_result: { structuredPatch: [hunk] } });
-    vi.restoreAllMocks();
-    expect(raw).toContain("\x1b[90m context line"); // darkGray
+    const row = term.lines().findIndex(l => l.includes("context line"));
+    expect(row).toBeGreaterThan(-1);
+    expect(term.foreground(row, term.lines()[row].indexOf("context line"))).toBe("90");
   });
 
   it("all three line types appear in correct order", () => {

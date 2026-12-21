@@ -1,10 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { PassThrough } from "stream";
 import { stripAnsi } from "./helpers.js";
 import { getConfig } from "../src/config.js";
 import { fmtTime } from "../shared/formatters.js";
 import { s } from "../src/agent/views/style.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
+import { Input } from "../src/agent/views/input.js";
+import { captureScreen } from "./helpers/screen.js";
+import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 let testDisplay: Display;
 
@@ -42,52 +46,52 @@ describe("fmtTime() - no variable shadowing", () => {
 
 // ── Simplification #4: printLine helper extraction ─────────────────────────────
 // The verbose-timestamp logic was duplicated in two branches of print().
-// After extraction into a helper, both the normal path and the
-// _inputPrintCallback path must produce identical timestamp behavior.
+// After extraction into a helper, printing while ask() owns the screen must
+// produce the same timestamps as printing normally.
 
-function captureOutput(fn: () => void): string {
-  let output = "";
-  vi.spyOn(console, "log").mockImplementation((s: unknown) => { output += String(s) + "\n"; });
-  vi.spyOn(process.stdout, "write").mockImplementation((s: unknown) => { output += String(s); return true; });
-  fn();
-  return output;
-}
+describe("print() while ask() is running - verbose timestamp", () => {
+  let origStdin: NodeJS.ReadStream;
+  let stdin: PassThrough;
+  let term: VirtualTerminal;
+  let answer: Promise<string | null>;
 
-describe("print() via _inputPrintCallback path - verbose timestamp", () => {
-  it("verbose=true: callback path still prepends HH:MM:SS timestamp", () => {
-    const cb = vi.fn();
-    testDisplay.inputPrint = cb;
-    getConfig().verbose = true;
-    const output = captureOutput(() => testDisplay.print("hello"));
-    testDisplay.inputPrint = null;
-
-    const plain = stripAnsi(output);
-    expect(plain).toMatch(/\d{2}:\d{2}:\d{2}/);
-    expect(plain).toContain("hello");
-    expect(cb).toHaveBeenCalled();
+  beforeEach(() => {
+    origStdin = process.stdin;
+    stdin = new PassThrough();
+    stdin.setEncoding("utf8");
+    Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+    testDisplay.getColumns = () => 80;
+    term = captureScreen(80);
+    answer = new Input(testDisplay).ask("> ");
   });
 
-  it("verbose=false: callback path does not prepend timestamp", () => {
-    const cb = vi.fn();
-    testDisplay.inputPrint = cb;
+  afterEach(async () => {
+    stdin.push("\r");
+    await answer;
+    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  });
+
+  it("verbose=true: the printed line gets an HH:MM:SS timestamp, above the redrawn prompt", () => {
+    getConfig().verbose = true;
+    testDisplay.print("hello");
+    expect(term.lines()).toHaveLength(2);
+    expect(term.lines()[0]).toMatch(/^\d{2}:\d{2}:\d{2} hello$/);
+    expect(term.lines()[1]).toBe(">");
+  });
+
+  it("verbose=false: no timestamp", () => {
     getConfig().verbose = false;
-    const output = captureOutput(() => testDisplay.print("world"));
-    testDisplay.inputPrint = null;
-
-    const plain = stripAnsi(output);
-    expect(plain).not.toMatch(/\d{2}:\d{2}:\d{2}/);
-    expect(plain).toContain("world");
+    testDisplay.print("world");
+    expect(term.lines()).toEqual(["world", ">"]);
   });
 
-  it("verbose=true: multi-line output in callback path gets timestamp on each line", () => {
-    const cb = vi.fn();
-    testDisplay.inputPrint = cb;
+  it("verbose=true: multi-line output gets a timestamp on each line", () => {
     getConfig().verbose = true;
-    const output = captureOutput(() => testDisplay.print("line one\nline two"));
-    testDisplay.inputPrint = null;
-
-    const plain = stripAnsi(output);
-    const matches = plain.match(/\d{2}:\d{2}:\d{2}/g);
-    expect(matches).toHaveLength(2);
+    testDisplay.print("line one\nline two");
+    const lines = term.lines();
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^\d{2}:\d{2}:\d{2} line one$/);
+    expect(lines[1]).toMatch(/^\d{2}:\d{2}:\d{2} line two$/);
+    expect(lines[2]).toBe(">");
   });
 });
