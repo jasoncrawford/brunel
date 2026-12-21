@@ -17,40 +17,9 @@ const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
 import { waitUntil } from "./helpers.js";
+import { connectWorker, nextMsg, makeQueue, collectMessages, roundTrip, spyOnNextAssignPass, send, closeClient } from "./helpers/ws.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function connectWorker(port: number): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
-    ws.once("error", reject);
-  });
-}
-
-function nextMsg(ws: WebSocket): Promise<Wire.ForemanMessage> {
-  return new Promise((resolve) => {
-    ws.once("message", (data) => resolve(JSON.parse(data.toString())));
-  });
-}
-
-/** FIFO queue that buffers all messages — safe against hello_ack + task_assigned in same TCP packet. */
-function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMessage> } {
-  const pending: Wire.ForemanMessage[] = [];
-  const waiters: Array<(m: Wire.ForemanMessage) => void> = [];
-  ws.on("message", (data: Buffer | string) => {
-    const msg = JSON.parse(data.toString()) as Wire.ForemanMessage;
-    const waiter = waiters.shift();
-    if (waiter) waiter(msg);
-    else pending.push(msg);
-  });
-  return {
-    next(): Promise<Wire.ForemanMessage> {
-      if (pending.length > 0) return Promise.resolve(pending.shift()!);
-      return new Promise((r) => waiters.push(r));
-    },
-  };
-}
 
 /**
  * Send a `ready` worker_hello and consume both the hello_ack and the task_assigned
@@ -67,46 +36,6 @@ async function helloAndAwaitAssignment(
   return q;
 }
 
-/** Records every message the client receives, from now on. */
-function collectMessages(ws: WebSocket): Wire.ForemanMessage[] {
-  const received: Wire.ForemanMessage[] = [];
-  ws.on("message", (data: Buffer | string) => received.push(JSON.parse(data.toString())));
-  return received;
-}
-
-/**
- * Pings the foreman and waits for the pong. The pong is sent after anything the
- * foreman already sent on this socket, so once it arrives, those messages have
- * been delivered too.
- */
-function roundTrip(ws: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
-    ws.once("pong", () => resolve());
-    ws.ping();
-  });
-}
-
-/**
- * Watches for the assignWork pass the foreman runs after handling each worker
- * message. Call before sending the message; the returned function resolves once
- * that pass (including any task_assigned sends) has finished. Lets a test assert
- * that no assignment happened without guessing at a time window.
- */
-function spyOnNextAssignPass(
-  controller: ForemanWss["workerController"] = foremanWss.workerController,
-): () => Promise<void> {
-  const spy = vi.spyOn(controller, "assignWork");
-  const callsBefore = spy.mock.calls.length;
-  return async () => {
-    await vi.waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(callsBefore));
-    await spy.mock.results[callsBefore].value;
-  };
-}
-
-function send(ws: WebSocket, msg: object) {
-  ws.send(JSON.stringify(msg));
-}
-
 async function makeTask(tm: TaskManager, n: number) {
   const taskId = String(n);
   const title = `Issue ${n}`;
@@ -116,14 +45,6 @@ async function makeTask(tm: TaskManager, n: number) {
   await Task.upsert(taskId, n, repoSlug, title, body, labels);
   tm.trackIssue(n);
   tm.markBlockersLoaded(n);
-}
-
-function closeClient(ws: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
-    if (ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-    ws.once("close", resolve);
-    ws.close();
-  });
 }
 
 // ── Test harness ──────────────────────────────────────────────────────────────
@@ -185,7 +106,7 @@ describe("foreman WebSocket protocol", () => {
   it("idle worker with no tasks receives no message", async () => {
     const ws = await connect();
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await assignPass();
     await roundTrip(ws);
@@ -216,7 +137,7 @@ describe("foreman WebSocket protocol", () => {
     await q1.next(); // hello_ack
     await q1.next(); // task_assigned
     const received2 = collectMessages(ws2);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws2, { type: "worker_hello", repo: "owner/repo", workerId: "w2", status: "ready" });
     await assignPass();
     await roundTrip(ws2);
@@ -295,7 +216,7 @@ describe("foreman WebSocket protocol", () => {
     const ws = await connect();
     await helloAndAwaitAssignment(ws);
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "task_complete", workerId: "w1", taskId: "1" });
     await assignPass();
     await roundTrip(ws);
@@ -332,7 +253,7 @@ describe("foreman WebSocket protocol", () => {
 
     const ws2 = await connect();
     const received = collectMessages(ws2);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws2, { type: "worker_hello", repo: "owner/repo", workerId: "w1", taskId: "1", status: "assigned" });
     await assignPass();
     await roundTrip(ws2);
@@ -371,7 +292,7 @@ describe("foreman WebSocket protocol", () => {
     // processed after the bad JSON has been.
     ws.send("not valid json {{{");
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await assignPass();
     await roundTrip(ws);
@@ -389,7 +310,7 @@ describe("foreman WebSocket protocol", () => {
 
     const wsB = await connect();
     const receivedB = collectMessages(wsB);
-    const assignPassB = spyOnNextAssignPass();
+    const assignPassB = spyOnNextAssignPass(foremanWss.workerController);
     send(wsB, { type: "worker_hello", repo: "owner/repo", workerId: "worker-b", taskId: "1", status: "assigned" });
     await assignPassB();
     await roundTrip(wsB);
@@ -398,7 +319,7 @@ describe("foreman WebSocket protocol", () => {
 
     const wsA2 = await connect();
     const receivedA2 = collectMessages(wsA2);
-    const assignPassA2 = spyOnNextAssignPass();
+    const assignPassA2 = spyOnNextAssignPass(foremanWss.workerController);
     send(wsA2, { type: "worker_hello", repo: "owner/repo", workerId: "worker-a", taskId: "1", status: "assigned" });
     await assignPassA2();
     await roundTrip(wsA2);
@@ -585,7 +506,7 @@ describe("hello_ack handshake", () => {
     await nextMsg(wsB); // hello_ack (no task to assign)
 
     // The assign pass runs after the foreman has handled the task_complete.
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(wsB, { type: "task_complete", workerId: "worker-b", taskId: "1" });
     await assignPass();
 
@@ -602,7 +523,7 @@ describe("dependency-aware task assignment", () => {
 
     const ws = await connect();
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await assignPass();
     await roundTrip(ws);
@@ -656,7 +577,7 @@ describe("dependency-aware task assignment", () => {
 
     const ws = await connect();
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await assignPass();
     await roundTrip(ws);
@@ -1178,7 +1099,7 @@ describe("worker_goodbye with task_complete: true", () => {
     await q.next(); // task_assigned (task 1002, most recent)
 
     const received = collectMessages(ws);
-    const assignPass = spyOnNextAssignPass();
+    const assignPass = spyOnNextAssignPass(foremanWss.workerController);
     send(ws, { type: "worker_goodbye", workerId: "w1", taskId: "1002", task_complete: true });
     await assignPass();
     await roundTrip(ws);
