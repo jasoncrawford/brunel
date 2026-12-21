@@ -6,22 +6,39 @@ import type { AdminWss } from "../servers/admin-ws.js";
 
 type AdminWssLike = Pick<AdminWss, "broadcastLogEvent">;
 type LogEntryWithoutId = Omit<Wire.LogEntry, "id">;
+type UndeliverableListener = (worker: Worker, reason: string) => void;
 
 export class WorkerMessenger {
   private nextBroadcastId = 1;
   private readonly adminWss?: AdminWssLike;
+  private readonly undeliverableListeners: UndeliverableListener[] = [];
 
   constructor({ adminWss }: { adminWss?: AdminWssLike } = {}) {
     this.adminWss = adminWss;
   }
 
-  send(worker: Worker, msg: Wire.ForemanMessage, opts: { logTaskId?: string; onError?: (err: Error) => void } = {}): boolean {
+  /**
+   * Register a listener for sends that fail because the worker's socket isn't
+   * open (or errors while writing). Every send to a worker goes through here, so
+   * this is the one place a dead connection is detected on send.
+   */
+  onUndeliverable(listener: UndeliverableListener): void {
+    this.undeliverableListeners.push(listener);
+  }
+
+  send(worker: Worker, msg: Wire.ForemanMessage, opts: { logTaskId?: string } = {}): boolean {
     const taskId = opts.logTaskId ?? (("taskId" in msg ? msg.taskId : null) ?? null);
-    const sent = worker.send(msg, opts.onError);
+    const sent = worker.send(msg, (err) => this._undeliverable(worker, `send failed: ${err.message}`));
     if (sent) {
       this._logAndBroadcastSent(worker.workerId, taskId, msg.type, msg as unknown as Record<string, unknown>, worker.repo.id, worker.repo.fullName);
+    } else {
+      this._undeliverable(worker, `${msg.type} not sent: socket not open`);
     }
     return sent;
+  }
+
+  private _undeliverable(worker: Worker, reason: string): void {
+    for (const listener of this.undeliverableListeners) listener(worker, reason);
   }
 
   sendError(ws: WebSocket, message: string, fatal: boolean, workerId: string | null, repoId: number | null, taskId: string | null = null): void {

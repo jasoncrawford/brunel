@@ -177,10 +177,12 @@ describe("handleClaimTask", () => {
     const { wss, sendMsg } = makeWss();
     const repo = taskManager.repo;
 
-    const w2 = Worker.register("w2", fakeWs(), repo);
+    const w2Ws = fakeWs();
+    const w2 = Worker.register("w2", w2Ws, repo);
     const task = await seedTask({ task_id: "10", issue_number: 10, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
     w2.assign(task);
-    w2.markDisconnected();
+    w2Ws.readyState = 3; // CLOSED
+    w2.markGone();
 
     Worker.register("w1", fakeWs(), repo);
     await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "10" });
@@ -292,10 +294,12 @@ describe("TaskManager.claimTask", () => {
 
   it("returns ok:true when task is assigned to a disconnected worker", async () => {
     const repo = taskManager.repo;
-    const w2 = Worker.register("w2", fakeWs(), repo);
+    const w2Ws = fakeWs();
+    const w2 = Worker.register("w2", w2Ws, repo);
     const task = await seedTask({ task_id: "20", issue_number: 20, repo_id: repo.id, repo: repo.fullName, worker_id: "w2" });
     w2.assign(task);
-    w2.markDisconnected();
+    w2Ws.readyState = 3; // CLOSED
+    w2.markGone();
 
     const w1 = Worker.register("w1", fakeWs(), repo);
     const result = await taskManager.claimTask(w1, "20");

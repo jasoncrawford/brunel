@@ -29,21 +29,19 @@ type WorkerDbRow = Database["public"]["Tables"]["workers"]["Row"];
 
 // ── In-memory state ──────────────────────────────────────────────────────────
 //
-// Workers are persisted in the `workers` DB table. The two maps below serve as
-// a runtime cache for connected workers only:
-//   - registry: Worker instances (status, currentTask, repo) for connected workers
-//   - sockets:  live WebSocket connections keyed by workerId
+// Workers are persisted in the `workers` DB table. The registry below is a
+// runtime cache of Worker instances (state, socket, currentTask, repo) for
+// connected workers, plus disconnected workers that still hold a task.
 //
-// When a worker disconnects, its entry is removed from the registry (and socket
-// map) but its DB record is retained for diagnostics and the admin dashboard.
+// Connectivity is never stored in memory: it is read from the worker's socket
+// (see `isConnected`), so it can't disagree with the socket. When a worker is
+// gone (see `markGone`), it is removed from the registry unless it holds a
+// task; its DB record is retained for diagnostics and the admin dashboard.
 
 const registry = new Map<string, Worker>();
 
 /** WebSocket close code for a foreman-initiated disconnect (4000–4999 is application-defined). */
 const WORKER_DISCONNECT_CODE = 4000;
-
-/** Active WebSocket connections keyed by workerId. */
-const sockets = new Map<string, WsSocket>();
 
 export class Worker extends ActiveRecord {
   static readonly events: EventEmitter = new EventEmitter();
@@ -57,11 +55,33 @@ export class Worker extends ActiveRecord {
   }
 
   readonly workerId: string;
-  status: "ready" | "reserved" | "assigned" | "disconnected";
+  /**
+   * The worker's task state. For registry instances this is never "disconnected":
+   * that's derived from the socket (see `status`). DB-fetched instances carry the
+   * persisted status, which may be "disconnected".
+   */
+  private state: "ready" | "reserved" | "assigned" | "disconnected";
   disconnectedAt?: Date;
+  /** The worker's current connection; set for registry instances only. */
+  private socket?: WsSocket;
 
-  /** True when the worker is eligible for auto-assignment (i.e. status is "ready"). */
-  get isReady(): boolean { return this.status === "ready"; }
+  /** True when the worker's socket is open, i.e. it can receive messages. */
+  get isConnected(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN;
+  }
+
+  /** "disconnected" whenever the socket isn't open, otherwise the worker's task state. */
+  get status(): "ready" | "reserved" | "assigned" | "disconnected" {
+    if (this.socket && !this.isConnected) return "disconnected";
+    return this.state;
+  }
+
+  /**
+   * True when the worker is in the ready state, eligible for auto-assignment.
+   * Deliberately ignores the socket: a dead worker that gets picked is caught
+   * when task_assigned fails to send, and the task is reverted and reassigned.
+   */
+  get isReady(): boolean { return this.state === "ready"; }
 
   // Fields populated from DB row (undefined for synthetic registry instances)
   readonly repoId: number;
@@ -91,7 +111,7 @@ export class Worker extends ActiveRecord {
   private constructor(row: WorkerDbRow) {
     super();
     this.workerId = row.worker_id;
-    this.status = row.status as "ready" | "reserved" | "assigned" | "disconnected";
+    this.state = row.status as "ready" | "reserved" | "assigned" | "disconnected";
     this.repoId = row.repo_id;
     this.repoFullName = (row as any).repos?.full_name ?? undefined;
     this.numConnections = row.num_connections ?? undefined;
@@ -134,14 +154,14 @@ export class Worker extends ActiveRecord {
       } as unknown as WorkerDbRow);
     }
     worker.repo = repo;
-    worker.status = "ready";
+    worker.state = "ready";
+    worker.socket = ws;
     worker.currentTask = undefined;
     worker.disconnectedAt = undefined;
     worker.version = connectionInfo?.version ?? undefined;
     worker.protocolVersion = connectionInfo?.protocolVersion ?? undefined;
     worker.githubUser = connectionInfo?.githubUser;
     worker.capabilities = connectionInfo?.capabilities ?? [];
-    sockets.set(workerId, ws);
     registry.set(workerId, worker);
     Worker.events.emit("changed");
     worker._chain(() => Worker._persistRegister(workerId, repo, connectionInfo));
@@ -159,7 +179,7 @@ export class Worker extends ActiveRecord {
   }
 
   static getIdle(): Worker[] {
-    return [...registry.values()].filter((w) => w.status === "ready");
+    return [...registry.values()].filter((w) => w.isReady);
   }
 
   static getByTask(taskId: string): Worker | undefined {
@@ -217,10 +237,9 @@ export class Worker extends ActiveRecord {
     return [...connected, ...fromDb];
   }
 
-  /** Clear registry and sockets — use in tests for isolation. */
+  /** Clear the registry — use in tests for isolation. */
   static _reset(): void {
     registry.clear();
-    sockets.clear();
   }
 
   // ── DB persistence helpers ───────────────────────────────────────────────
@@ -291,14 +310,14 @@ export class Worker extends ActiveRecord {
   }
 
   assign(task: Task): void {
-    this.status = "assigned";
+    this.state = "assigned";
     this.currentTask = task;
     Worker.events.emit("changed");
     this._chain(() => this.update({ status: "assigned", current_task_id: task.taskId }));
   }
 
   release(): void {
-    this.status = "ready";
+    this.state = "ready";
     this.currentTask = undefined;
     Worker.events.emit("changed");
     this._chain(() => this.update({ status: "ready", current_task_id: null }));
@@ -306,7 +325,7 @@ export class Worker extends ActiveRecord {
 
   /** Release the task but stay reserved — not eligible for auto-assignment. */
   releaseReserved(): void {
-    this.status = "reserved";
+    this.state = "reserved";
     this.currentTask = undefined;
     Worker.events.emit("changed");
     this._chain(() => this.update({ status: "reserved", current_task_id: null }));
@@ -314,7 +333,7 @@ export class Worker extends ActiveRecord {
 
   /** Mark as unavailable for auto-assignment (reserved state). */
   markReserved(): void {
-    this.status = "reserved";
+    this.state = "reserved";
     Worker.events.emit("changed");
   }
 
@@ -331,19 +350,29 @@ export class Worker extends ActiveRecord {
     this.release();
   }
 
-  markDisconnected(): void {
-    this.status = "disconnected";
+  /**
+   * Record that this worker's connection is gone: keep it in the registry (as
+   * disconnected) if it holds a task, so it can reconnect and resume; remove it
+   * otherwise. Idempotent: returns false, doing nothing, if the socket is
+   * still open, or this worker was already marked gone, removed, or replaced in
+   * the registry.
+   */
+  markGone(): boolean {
+    if (this.isConnected || registry.get(this.workerId) !== this || this.disconnectedAt) return false;
+    if (!this.currentTaskId) {
+      this.remove();
+      return true;
+    }
     this.disconnectedAt = new Date();
     const disconnectedAt = this.disconnectedAt.toISOString();
-    sockets.delete(this.workerId);
     Worker.events.emit("changed");
     this._chain(() => this.update({ status: "disconnected", disconnected_at: disconnectedAt }));
+    return true;
   }
 
   remove(): void {
     const now = new Date().toISOString();
     registry.delete(this.workerId);
-    sockets.delete(this.workerId);
     Worker.events.emit("changed");
     this._chain(() => this.update({
       status: "disconnected",
@@ -355,24 +384,15 @@ export class Worker extends ActiveRecord {
 
   /** Close this worker's connection (the worker will reconnect on its own). */
   disconnect(reason: string): void {
-    sockets.get(this.workerId)?.close(WORKER_DISCONNECT_CODE, reason);
-  }
-
-  /**
-   * True when the worker can actually receive messages: not marked disconnected
-   * and its socket is OPEN. A worker can be registered on a socket that closed
-   * without the close handler running; treat it as disconnected.
-   */
-  get isLive(): boolean {
-    return this.status !== "disconnected" && sockets.get(this.workerId)?.readyState === WebSocket.OPEN;
+    this.socket?.close(WORKER_DISCONNECT_CODE, reason);
   }
 
   isCurrentSocket(ws: WsSocket): boolean {
-    return sockets.get(this.workerId) === ws;
+    return this.socket === ws;
   }
 
   send(msg: Wire.ForemanMessage, onError?: (err: Error) => void): boolean {
-    const ws = sockets.get(this.workerId);
+    const ws = this.socket;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg), (err) => { if (err && onError) onError(err); });
       return true;
