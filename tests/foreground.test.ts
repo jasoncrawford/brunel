@@ -38,6 +38,15 @@ describe("Foreground", () => {
     await expect(fg.run(async () => { throw new Error("boom"); })).rejects.toThrow("boom");
   });
 
+  it("rethrows an ordinary error even if thrown after ^C (it isn't the cancellation)", async () => {
+    const fg = new Foreground();
+    const p = fg.run(signal => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("removal failed")), { once: true });
+    }));
+    process.stdin.emit("data", "\x03");
+    await expect(p).rejects.toThrow("removal failed");
+  });
+
   it("does not act on ^C while a prompt or picker has claimed the keys", async () => {
     const fg = new Foreground();
     let seen: AbortSignal | undefined;

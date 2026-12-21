@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, AbortError } from "@anthropic-ai/claude-agent-sdk";
 import type { CanUseTool, HookCallback, HookCallbackMatcher, HookEvent, PermissionResult, PostToolUseFailureHookInput, PostToolUseHookInput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { c } from "../views/style.js";
 import type { Display } from "../views/display.js";
@@ -53,6 +53,19 @@ type QueryWithModels = { supportedModels?: () => Promise<ModelInfo[]> };
 // ── GitHub App auth hooks ──────────────────────────────────────────────────────
 
 /** Flatten a Bash tool response ({stdout, stderr, ...} or a string) to text. */
+/**
+ * Whether an error from the SDK's message stream is the query being
+ * interrupted (by aborting `signal`, which also closes the query) rather than
+ * a failure: the SDK's AbortError, its "aborted by user" error when the
+ * process is killed, or a "Query closed before …" error from our close().
+ */
+function isQueryCancellation(err: unknown, signal: AbortSignal): boolean {
+  if (err instanceof AbortError) return true;
+  if (!(err instanceof Error)) return false;
+  if (/aborted by user/i.test(err.message)) return true;
+  return signal.aborted && /^Query closed before/.test(err.message);
+}
+
 function toolResponseText(response: unknown): string {
   if (typeof response === "string") return response;
   if (response && typeof response === "object") {
@@ -283,7 +296,7 @@ export class AgentController {
         display.printMessage(message);
       }
     } catch (err) {
-      if (!(err instanceof Error && /aborted by user/i.test(err.message))) throw err;
+      if (!isQueryCancellation(err, ac.signal)) throw err;
     } finally {
       clearInterval(stallWatcher);
       ac.signal.removeEventListener("abort", closeQuery);

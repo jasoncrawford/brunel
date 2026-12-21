@@ -272,6 +272,49 @@ describe("workerMain query error display", () => {
   });
 });
 
+describe("workerMain command error display", () => {
+  let chdirSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    makeMockInput();
+    chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    vi.mocked(confirmIfUnsafe).mockResolvedValue(true);
+    fakeWorkspace.isCreated = false;
+    vi.mocked(fakeWorkspace.destroy).mockResolvedValue(undefined);
+    vi.mocked(fakeWorkspace.prepare).mockImplementation(async () => { fakeWorkspace.isCreated = true; });
+  });
+
+  afterEach(() => {
+    chdirSpy.mockRestore();
+    vi.clearAllMocks();
+  });
+
+  it("a command that fails after a stray ^C shows the error and returns to the prompt", async () => {
+    installMocks();
+    // /workspace:remove ignores the signal: ^C arrives while it runs, then the removal fails.
+    vi.mocked(fakeWorkspace.destroy).mockImplementationOnce(async () => {
+      process.stdin.emit("data", "\x03");
+      throw new Error("EBUSY: resource busy");
+    });
+    mockInput.ask
+      .mockResolvedValueOnce("/workspace:remove")
+      .mockResolvedValue("__eof__");
+    const agent = newAgent();
+    const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("__process_exit__");
+    }) as unknown as ReturnType<typeof vi.spyOn>;
+    try {
+      await agent.start({ command: "worker:start", args: "" });
+    } finally {
+      exitSpy.mockRestore();
+    }
+    const printed = printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s ?? ""))).join("\n");
+    expect(printed).toContain("/workspace:remove failed: EBUSY: resource busy");
+    expect(printed).not.toContain("Workspace removed");
+  });
+});
+
 describe("workerMain exit behavior", () => {
   let chdirSpy: ReturnType<typeof vi.spyOn>;
 

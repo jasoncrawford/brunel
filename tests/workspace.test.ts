@@ -156,6 +156,38 @@ describe("Workspace.create", () => {
       expect(ws.isCreated).toBe(false);
     });
 
+    it("if removing the partial checkout fails after aborting, rejects with that failure, not the cancellation", async () => {
+      setupSlowExec("clone");
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const ac = new AbortController();
+      const p = ws.create(ac.signal);
+      await vi.waitFor(() => expect(fs.existsSync(path.join(ws.dir, ".git"))).toBe(true));
+      const rmSpy = vi.spyOn(fs, "rmSync").mockImplementation(() => { throw new Error("EBUSY: resource busy"); });
+      try {
+        ac.abort();
+        await expect(p).rejects.toThrow(/couldn't remove the partial checkout.*EBUSY: resource busy/i);
+      } finally {
+        rmSpy.mockRestore();
+      }
+      expect(ws.isCreated).toBe(false);
+    });
+
+    it("a real failure of git/npm after aborting is reported as that failure", async () => {
+      mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+        if (args[0] === "clone") {
+          opts.signal?.addEventListener("abort", () => cb(new Error("No space left on device")));
+          return;
+        }
+        cb(null, { stdout: "", stderr: "" });
+      });
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const ac = new AbortController();
+      const p = ws.create(ac.signal);
+      await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalled());
+      ac.abort();
+      await expect(p).rejects.toThrow("No space left on device");
+    });
+
     it("rejects without cloning if the signal is already aborted", async () => {
       const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
       const ac = new AbortController();
@@ -747,6 +779,24 @@ describe("Workspace.prepare — cancellation via signal", () => {
     expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
   });
 
+  it("a real failure after aborting is reported as that failure, without retrying", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockImplementation((_cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (args[0] === "fetch") {
+        opts.signal?.addEventListener("abort", () => cb(new Error("registry down")));
+        return;
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    mockExecFile.mockClear();
+    const ac = new AbortController();
+    const p = ws.prepare(ac.signal);
+    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalled());
+    ac.abort();
+    await expect(p).rejects.toThrow("registry down");
+    expect(mockExecFile).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects without running anything if the signal is already aborted", async () => {
     const ws = await makeWorkspace();
     mockExecFile.mockClear();
@@ -788,6 +838,39 @@ describe("/workspace:create — ^C", () => {
       expect(printed).toContain("Workspace creation cancelled");
       expect(printed).not.toContain("Workspace created");
     } finally {
+      chdirSpy.mockRestore();
+    }
+  });
+
+  it("if removing the partial checkout fails, rejects with that error rather than reporting a cancellation", async () => {
+    mockExecFile.mockImplementation((cmd: string, args: string[], opts: { signal?: AbortSignal }, cb: Function) => {
+      if (cmd === "git" && args[0] === "clone") {
+        fs.mkdirSync(path.join(args[2], ".git"), { recursive: true });
+        opts.signal?.addEventListener("abort", () => cb(Object.assign(new Error("aborted"), { name: "AbortError" })));
+        return;
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    let rmSpy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
+      const display = { print: vi.fn(), printForemanMessage: vi.fn() };
+      const reg = new CommandRegistry();
+      new WorkspaceController(ws, display, { verbose: false }).registerCommands(reg.scoped("workspace"));
+      const ac = new AbortController();
+      const p = reg.execute("workspace:create", "", ac.signal);
+      await vi.waitFor(() => expect(fs.existsSync(path.join(ws.dir, ".git"))).toBe(true));
+      rmSpy = vi.spyOn(fs, "rmSync").mockImplementation(() => { throw new Error("EACCES: permission denied"); });
+      ac.abort(new CancelledError()); // ^C (see Foreground)
+      const err = await p.then(() => undefined, (e: unknown) => e);
+      expect(err).not.toBeInstanceOf(CancelledError);
+      expect(String(err)).toContain("EACCES: permission denied");
+      expect(chdirSpy).not.toHaveBeenCalled();
+      const printed = display.print.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s))).join("\n");
+      expect(printed).not.toContain("cancelled");
+    } finally {
+      rmSpy?.mockRestore();
       chdirSpy.mockRestore();
     }
   });

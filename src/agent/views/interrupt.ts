@@ -65,9 +65,10 @@ export class Foreground {
 
   /**
    * Run `fn` as the foreground operation. Resolves with its result, or with
-   * undefined if it was cancelled (its signal aborted, or it threw
-   * CancelledError). Other errors propagate. A nested run shares the outer
-   * operation's signal.
+   * undefined if it was cancelled (it threw CancelledError, e.g. the abort
+   * reason after ^C). Other errors propagate, even if thrown after ^C: what
+   * counts is the error, not whether the signal aborted. A nested run shares
+   * the outer operation's signal.
    */
   async run<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
     if (this.current) return fn(this.current.signal);
@@ -82,7 +83,7 @@ export class Foreground {
     try {
       return await fn(ac.signal);
     } catch (err) {
-      if (err instanceof CancelledError || ac.signal.aborted) return undefined;
+      if (err instanceof CancelledError) return undefined;
       throw err;
     } finally {
       process.stdin.removeListener("data", onData);

@@ -163,7 +163,7 @@ export class WorkspaceController {
     try {
       await workspace.create(signal);
     } catch (err) {
-      if (signal?.aborted) {
+      if (err instanceof CancelledError) {
         this.display.print(c.amber("Workspace creation cancelled."));
         throw new CancelledError();
       }
@@ -227,7 +227,7 @@ export class WorkspaceController {
     try {
       await workspace.prepare(signal);
     } catch (err) {
-      if (signal?.aborted) {
+      if (err instanceof CancelledError) {
         display.print(c.amber(`Workspace ${what} cancelled.`));
         throw new CancelledError();
       }
