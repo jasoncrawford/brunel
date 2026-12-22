@@ -7,6 +7,9 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:14567",
     headless: true,
+    // Keep a trace of any failed test (CI uploads test-results/) so a stalled
+    // request shows up in its network timeline (#1481).
+    trace: "retain-on-failure",
   },
   webServer: {
     command: "npx tsx tests/browser/server.ts",

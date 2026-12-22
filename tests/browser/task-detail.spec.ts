@@ -6,6 +6,7 @@
  * appear in the event history table.
  */
 import { test, expect } from "@playwright/test";
+import { trackNextPage } from "./next-page.js";
 
 function makeTaskEvents(startId: number, count: number) {
   return Array.from({ length: count }, (_, i) => ({
@@ -32,6 +33,10 @@ async function postWebhook(name: string, payload: object): Promise<void> {
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Webhook POST failed: ${res.status}`);
+}
+
+function isNextPageUrl(url: URL): boolean {
+  return url.pathname === "/api/repos/owner/repo/tasks/pg-task/events" && url.searchParams.has("before");
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -108,14 +113,11 @@ test("task detail page: live events appear as webhooks arrive for that task", as
 
 test("task detail: appends next page and removes load-more after last page", async ({ page }) => {
   const PAGE_SIZE = 50;
+  const nextPage = trackNextPage(page, isNextPageUrl);
 
   await page.route("**/api/repos/owner/repo/tasks/pg-task/events**", async (route) => {
-    const url = new URL(route.request().url());
-    await route.fulfill({
-      json: url.searchParams.has("before")
-        ? makeTaskEvents(PAGE_SIZE, 5)
-        : makeTaskEvents(0, PAGE_SIZE),
-    });
+    if (isNextPageUrl(new URL(route.request().url()))) await nextPage.fulfill(route, makeTaskEvents(PAGE_SIZE, 5));
+    else await route.fulfill({ json: makeTaskEvents(0, PAGE_SIZE) });
   });
   await page.route("**/api/repos/owner/repo/tasks/pg-task", async (route) => {
     await route.fulfill({ json: { taskId: "pg-task", title: "Pagination test task", status: "pending" } });
@@ -125,13 +127,13 @@ test("task detail: appends next page and removes load-more after last page", asy
   await expect(page.getByText("task-event-0")).toBeVisible();
 
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-
-  await expect(page.getByText(`task-event-${PAGE_SIZE}`)).toBeVisible();
+  await nextPage.expectRendered(page.getByText(`task-event-${PAGE_SIZE}`));
   await expect(page.getByRole("button", { name: "Load more" })).not.toBeVisible();
 });
 
 test("task detail: passes before cursor from last entry of current page", async ({ page }) => {
   const PAGE_SIZE = 50;
+  const nextPage = trackNextPage(page, isNextPageUrl);
   const firstPage = makeTaskEvents(0, PAGE_SIZE);
   const expectedCursor = firstPage[firstPage.length - 1].timestamp;
 
@@ -139,8 +141,12 @@ test("task detail: passes before cursor from last entry of current page", async 
   await page.route("**/api/repos/owner/repo/tasks/pg-task/events**", async (route) => {
     const url = new URL(route.request().url());
     const before = url.searchParams.get("before");
-    if (before) capturedBefore = before;
-    await route.fulfill({ json: before ? makeTaskEvents(PAGE_SIZE, 3) : firstPage });
+    if (before) {
+      capturedBefore = before;
+      await nextPage.fulfill(route, makeTaskEvents(PAGE_SIZE, 3));
+    } else {
+      await route.fulfill({ json: firstPage });
+    }
   });
   await page.route("**/api/repos/owner/repo/tasks/pg-task", async (route) => {
     await route.fulfill({ json: { taskId: "pg-task", title: "Pagination test task", status: "pending" } });
@@ -150,7 +156,6 @@ test("task detail: passes before cursor from last entry of current page", async 
   await expect(page.getByText("task-event-0")).toBeVisible();
 
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-
-  await expect(page.getByText(`task-event-${PAGE_SIZE}`)).toBeVisible();
+  await nextPage.expectRendered(page.getByText(`task-event-${PAGE_SIZE}`));
   expect(capturedBefore).toBe(expectedCursor);
 });
