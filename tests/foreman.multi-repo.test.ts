@@ -17,6 +17,7 @@ import { Repo } from "../src/foreman/models/repo.js";
 import { resetDb, createTestTaskManager, seedTask, fakeRepo, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { waitUntil } from "./helpers.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 
 const defaultCfg = await loadDefaultConfig();
 
@@ -276,6 +277,7 @@ function startServer(): Promise<number> {
 }
 
 beforeEach(async () => {
+  stubGithubIssues();
   Worker._reset();
   resetDb();
   httpServer = http.createServer();
@@ -367,9 +369,10 @@ describe("Full activation → assignment flow", () => {
     const activated = await q.next() as { type: string };
     expect(activated.type).toBe("repo_activated");
 
-    const assigned = await q.next() as { type: string; issue: { number: number } };
+    const assigned = await q.next() as { type: string; issue: { number: number; comments: unknown[] } };
     expect(assigned.type).toBe("task_assigned");
     expect(assigned.issue.number).toBe(60); // repo-a's task
+    expect(assigned.issue.comments).toEqual([STUB_WIRE_COMMENT]);
 
     // Repo-b's task must remain pending.
     expect((await findTask("t70b"))?.status).toBe("pending");

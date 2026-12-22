@@ -4,6 +4,7 @@ import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
 import { fakeRepo, resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 import { loadDefaultConfig } from "../src/config.js";
 
 const defaultCfg = await loadDefaultConfig();
@@ -82,6 +83,7 @@ function connect(msg: object): Promise<WebSocket> {
 }
 
 beforeEach(async () => {
+  stubGithubIssues();
   Worker._reset();
   httpServer = http.createServer();
   resetDb();
@@ -395,11 +397,12 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     const q = makeQueue(ws);
     await q.next(); // hello_ack
-    const msg = await q.next() as { type: string; issue: { body: string; labels: string[] } };
+    const msg = await q.next() as { type: string; issue: { body: string; labels: string[]; comments: unknown[] } };
 
     expect(msg.type).toBe("task_assigned");
     expect(msg.issue.body).toBe("Real issue description");
     expect(msg.issue.labels).toEqual(["brunel:ready", "bug"]);
+    expect(msg.issue.comments).toEqual([STUB_WIRE_COMMENT]);
   });
 
   it("GitHub sync during startup does not steal assignment from original worker (issue #600 regression)", async () => {

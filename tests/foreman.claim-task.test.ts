@@ -13,6 +13,8 @@ import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { WebhookEvent } from "../src/foreman/models/webhook-event.js";
 import { GithubClient } from "../src/foreman/clients/github.js";
 import { fakeRepo, resetDb, seedTask, createTestTaskManager, findTask } from "./helpers/task.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
+import type * as Wire from "../shared/wire.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -38,8 +40,10 @@ function sentMsgOfType(sendMsg: MockInstance<WorkerMessenger["send"]>, type: str
 // ── Test setup ─────────────────────────────────────────────────────────────────
 
 let taskManager: TaskManager;
+let github: ReturnType<typeof stubGithubIssues>;
 
 beforeEach(async () => {
+  github = stubGithubIssues();
   Worker._reset();
   resetDb();
   taskManager = await createTestTaskManager();
@@ -64,6 +68,8 @@ describe("handleClaimTask", () => {
     const msg = sentMsgOfType(sendMsg, "task_assigned");
     expect(msg).toBeDefined();
     expect(msg?.taskId).toBe("10");
+    expect(github.fetchIssueComments).toHaveBeenCalledWith(10);
+    expect((msg?.issue as Wire.TaskIssue).comments).toEqual([STUB_WIRE_COMMENT]);
   });
 
   it("marks worker as busy with the claimed task", async () => {
@@ -84,6 +90,8 @@ describe("handleClaimTask", () => {
 
     await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "999" });
 
+    // Not tracked, and not an issue on GitHub either.
+    expect(github.fetchIssue).toHaveBeenCalledWith(999);
     const msg = sentMsgOfType(sendMsg, "foreman_error");
     expect(msg).toBeDefined();
     expect(msg?.fatal).toBe(false);
@@ -224,6 +232,8 @@ describe("handleClaimTask", () => {
 
     await wss.handleClaimTask("w1", fakeWs(), { type: "claim_task", workerId: "w1", taskId: "10" });
 
+    // Not tracked in this repo, and not an issue on this repo's GitHub either.
+    expect(github.fetchIssue).toHaveBeenCalledWith(10);
     const msg = sentMsgOfType(sendMsg, "foreman_error");
     expect(msg).toBeDefined();
     expect(msg?.fatal).toBe(false);
@@ -278,6 +288,7 @@ describe("TaskManager.claimTask", () => {
     const worker = Worker.register("w1", fakeWs(), taskManager.repo);
     await seedTask({ task_id: "20", issue_number: 20, repo_id: 9999, repo: "other/repo" });
     const result = await taskManager.claimTask(worker, "20");
+    expect(github.fetchIssue).toHaveBeenCalledWith(20);
     expect(result.ok).toBe(false);
   });
 

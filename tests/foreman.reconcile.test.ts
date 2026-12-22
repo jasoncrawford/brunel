@@ -6,6 +6,7 @@ import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
 import { fakeRepo, resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 
@@ -19,6 +20,7 @@ let taskManager: TaskManager;
 let foremanWss: ForemanWss;
 
 beforeEach(async () => {
+  stubGithubIssues();
   Worker._reset();
   resetDb();
   taskManager = await createTestTaskManager("owner/repo");
@@ -60,7 +62,8 @@ describe("reconcile()", () => {
 
     await new Promise((r) => setImmediate(r));
 
-    expect(fakeWs.send).toHaveBeenCalledWith(expect.stringContaining('"task_assigned"'), expect.any(Function));
+    const assigned = fakeWs.send.mock.calls.map(([data]: [string]) => JSON.parse(data)).find((m: { type: string }) => m.type === "task_assigned");
+    expect(assigned?.issue.comments).toEqual([STUB_WIRE_COMMENT]);
     expect((await findTask("42"))?.status).toBe("assigned");
     expect(Worker.fromRegistry("w1")?.status).toBe("assigned");
   });
