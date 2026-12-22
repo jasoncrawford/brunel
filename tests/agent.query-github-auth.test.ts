@@ -18,6 +18,7 @@ import { Picker } from "../src/agent/views/picker.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import type { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
+import { GithubToken } from "../src/agent/models/github-token.js";
 import { captureScreen } from "./helpers/screen.js";
 
 type Options = {
@@ -89,6 +90,31 @@ describe("query options while acting as the bot", () => {
     const ac = new AgentController(display, {} as Picker, new Settings({}));
     const opts = await runAndCaptureOptions(ac);
     expect(opts.env).toBeUndefined();
+  });
+});
+
+describe("query environment after the foreman rejects the user's env token", () => {
+  let saved: { GITHUB_TOKEN?: string; GH_TOKEN?: string };
+  beforeEach(() => {
+    saved = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  it("a user-mode query no longer carries the rejected token, so its gh uses gh's login", async () => {
+    process.env.GITHUB_TOKEN = "rejected-token";
+    process.env.GH_TOKEN = "rejected-token";
+    new GithubToken({ githubToken: "rejected-token" }).reject("rejected-token");
+    gh.active = false;
+    const opts = await runAndCaptureOptions(controller());
+    // With no env option, the query inherits this process's environment.
+    const env = opts.env ?? process.env;
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.GH_TOKEN).toBeUndefined();
   });
 });
 

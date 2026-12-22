@@ -40,9 +40,15 @@ export class GithubToken {
    * Record that the foreman rejected `token`. If it is the configured (or
    * pasted) token, resolve() falls back to gh from now on, so `gh auth login`
    * can recover a session whose GITHUB_TOKEN has gone bad.
+   *
+   * It also leaves this process's environment, so the gh and git the agent
+   * runs as the user fall back to gh's login too, rather than failing with it.
    */
   reject(token: string): void {
     this.rejected.add(token);
+    for (const key of GH_TOKEN_ENV_VARS) {
+      if (process.env[key] === token) delete process.env[key];
+    }
   }
 
   /**
