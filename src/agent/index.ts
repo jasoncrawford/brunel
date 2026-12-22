@@ -148,8 +148,7 @@ export class BrunelAgent {
       if (tuiStarted) {
         // Erase the status bars (and re-show the cursor) so the shell prompt
         // isn't drawn next to a leftover bar (issue #1372).
-        this.display.dispose();
-        process.stdout.write("\x1b[?2004l\r\n");
+        this.display.restoreTerminal();
         if (process.stdin.isTTY) process.stdin.setRawMode(false);
         process.stdin.pause();
       }
@@ -208,16 +207,15 @@ export class BrunelAgent {
     this.signalHandlers = {
       SIGINT: () => {
         if (!foreground.interrupt()) {
-          // Nothing to interrupt — print a newline to keep the terminal tidy.
-          process.stdout.write("\n");
+          // Nothing to interrupt — print a blank line to keep the terminal tidy.
+          this.display.print("", { timestamp: false });
         }
       },
       SIGTERM: async () => {
       workerController.sendGoodbye();
       await workspaceController.onForceDestroy();
       await this.githubAppAuth.clear();
-      this.display.dispose();
-      process.stdout.write("\x1b[?2004l\r\n");
+      this.display.restoreTerminal();
       if (process.stdin.isTTY) process.stdin.setRawMode(false);
       process.stdin.pause();
       process.exit(0);
@@ -252,7 +250,7 @@ export class BrunelAgent {
       canRunFromArgs: true,
       exitAfterRunFromArgs: true,
       handler: async () => {
-        process.stdout.write(`v${PACKAGE_VERSION} (protocol version ${PROTOCOL_VERSION})\n`);
+        this.display.print(`v${PACKAGE_VERSION} (protocol version ${PROTOCOL_VERSION})`, { timestamp: false });
       },
     });
     registry.register("help", {
@@ -331,7 +329,7 @@ export class BrunelAgent {
       this.display.print(c.lavender(`  ${shortWorkerId(this.agentStatus.agentId)} ∙ ${_modelName}${_effortStr}${_permPart}${_outputPart}`));
       this.display.print(c.lavender(`  /worker:start to accept tasks, /help for other commands`));
       this.display.print(c.sageGreen(hr("═")));
-      process.stdout.write("\x1b[?2004h"); // enable bracketed paste mode
+      this.display.enableBracketedPaste();
       process.stdin.setRawMode?.(true);
       process.stdin.resume();
       process.stdin.setEncoding("utf8");

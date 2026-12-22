@@ -89,6 +89,21 @@ export class Display {
     this.region.teardown();
   }
 
+  /** Turn on bracketed-paste mode, so a paste reaches `Input` wrapped in markers. */
+  enableBracketedPaste(): void {
+    process.stdout.write("\x1b[?2004h");
+  }
+
+  /**
+   * Hand the terminal back to the shell on exit: dispose (erasing the live
+   * region and re-showing the cursor), turn bracketed paste off, and end on a
+   * fresh line.
+   */
+  restoreTerminal(): void {
+    this.dispose();
+    process.stdout.write("\x1b[?2004l\r\n");
+  }
+
   /** Public accessor for tests to clear tool-use state between tests. */
   get toolUseNames(): Map<string, string> { return this._toolUseNames; }
 

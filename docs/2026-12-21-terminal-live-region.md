@@ -4,7 +4,7 @@ Milestone: https://github.com/jasoncrawford/brunel/milestone/8
 
 ## Goal
 
-All in-place terminal drawing in the worker (the prompt, command suggestions, pickers and the two status bars) goes through a single compositor that owns the bottom of the screen. The milestone is done when no view writes cursor-movement escapes itself and the coordination hooks on `Display` are gone.
+All in-place terminal drawing in the worker (the prompt, command suggestions, pickers and the two status bars) goes through a single compositor that owns the bottom of the screen. The milestone is done when no view writes cursor-movement escapes itself and the coordination hooks on `Display` are gone. (Done: see [Final state](#final-state).)
 
 ## Why
 
@@ -61,6 +61,14 @@ Nothing else should change visibly.
 ### Testing
 
 Tests assert on what ends up on screen, by feeding stdout into `tests/helpers/virtual-terminal.ts`, not on escape sequences or internal hooks. Older tests that check sequences or hooks are converted first (#1378) so they can act as the safety net for the refactor.
+
+## Final state
+
+Done in #1377–#1382:
+
+- `LiveRegion` (`src/agent/views/live-region.ts`) owns the bottom of the screen and is the only code that moves the cursor, erases, toggles cursor visibility or handles `resize`. `Display` owns the region and prints everything else above it, and also owns the terminal mode switches (`enableBracketedPaste()`, and `restoreTerminal()` on exit).
+- The status bars, the prompt and suggestions (`Input`) and the pickers are layers of the region. `Display`'s coordination hooks (`inputClear`, `inputPrint`, `inputStatus`, `_pickerActive`), the transitional `suspend()`/`resume()` adapter and `AgentController.runQuery`'s hook juggling are gone.
+- `tests/terminal-doorway.test.ts` scans `src/agent/` and fails if any file other than `display.ts` and `live-region.ts` writes to stdout or contains a cursor-movement, erase or mode escape sequence. Colour and style codes, and escape sequences in input-parsing regexes, are allowed. There is no other allow-list: the bracketed-paste switches and the `version` output in `src/agent/index.ts` go through `Display`.
 
 ## Alternatives considered
 

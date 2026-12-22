@@ -296,6 +296,18 @@ describe("Display persistent status bar", () => {
     expect(term.lines()).toEqual([]);
   });
 
+  it("restoreTerminal erases the bar and leaves the cursor at the start of a line below the output", () => {
+    display.print("hello", { timestamp: false });
+    display.startPersistentBar();
+    display.restoreTerminal();
+    expect(term.lines()).toEqual(["hello"]);
+    expect(term.cursor().col).toBe(0);
+    expect(term.cursor().row).toBeGreaterThan(0);
+    const frames = recordFrames(term);
+    agentStatus.update({ connectionStatus: "connected" });
+    expect(frames).toEqual([]);
+  });
+
   it("startPersistentBar draws a status line below the cursor's blank row", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();

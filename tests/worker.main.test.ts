@@ -828,17 +828,15 @@ describe("CLI command dispatch", () => {
     expect(mockInput.ask).toHaveBeenCalled();
   });
 
-  it("version command prints version string to stdout and exits", async () => {
+  it("version command prints the version string, alone, and exits", async () => {
     installMocks();
-    const stdoutWrites: string[] = [];
-    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: unknown) => {
-      stdoutWrites.push(String(s));
-      return true;
-    });
+    const agent = newAgent();
+    const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
+    const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 
     let startCalled = false;
     try {
-      await newAgent().start({ command: "version", args: "" });
+      await agent.start({ command: "version", args: "" });
       startCalled = true;
     } finally {
       stdoutSpy.mockRestore();
@@ -846,8 +844,9 @@ describe("CLI command dispatch", () => {
 
     expect(startCalled).toBe(true);
     expect(mockInput.ask).not.toHaveBeenCalled();
-    const output = stdoutWrites.join("");
-    expect(output).toMatch(/^v\d+\.\d+\.\d+ \(protocol version \d+\)\n/);
+    expect(printSpy.mock.calls).toEqual([
+      [expect.stringMatching(/^v\d+\.\d+\.\d+ \(protocol version \d+\)$/), { timestamp: false }],
+    ]);
   });
 
   it("help command prints help text and exits without the banner", async () => {

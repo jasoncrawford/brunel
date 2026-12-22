@@ -572,7 +572,7 @@ export class Renderer {
    */
   fmtStatusBar(status: AgentStatus, width: number): string {
     // Dim sage-green bg + bright-white text. No trailing reset: the live region appends
-    // \x1b[K (fills remaining width with the same bg) then \x1b[0m.
+    // erase-to-end-of-line (fills the remaining width with the same bg), then a reset.
     const styledBar = (content: string) => `\x1b[48;5;22m\x1b[97m${content}`;
 
     const modelName = (!status.model || status.model === "default") ? "sonnet" : status.model;
