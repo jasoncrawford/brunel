@@ -175,13 +175,41 @@ describe("refreshing", () => {
     expect(printed().some((l) => l.includes("The GitHub App was uninstalled"))).toBe(true);
   });
 
-  it("fails fast when not connected to the foreman", async () => {
+  it("fails fast, quietly, when not connected to the foreman", async () => {
     await startRegistered();
     await assignTask(makeAuth());
     fakeWs.readyState = 3;
 
     expect(await gh.refresh()).toBe(false);
-    expect(gh.failure).toMatch(/not connected/i);
+    expect(await gh.refresh()).toBe(false);
+    // Being offline is expected (e.g. the laptop slept): no warning, no status-bar flag.
+    expect(gh.failure).toBeUndefined();
+    expect(status.githubAuthWarning).toBe(false);
+    expect(printed().some((l) => /credentials unavailable|not connected/i.test(l))).toBe(false);
+  });
+
+  it("quietly abandons a pending token request when the connection drops", async () => {
+    await startRegistered();
+    await assignTask(makeAuth());
+
+    const refreshed = gh.refresh();
+    await vi.waitFor(() => expect(sent(fakeWs).some((m) => m.type === "request_github_token")).toBe(true));
+    fakeWs.terminate();
+
+    expect(await refreshed).toBe(false);
+    expect(gh.failure).toBeUndefined();
+    expect(status.githubAuthWarning).toBe(false);
+    expect(printed().some((l) => /credentials unavailable/i.test(l))).toBe(false);
+  });
+
+  it("still tells the agent why GitHub writes fail while disconnected", async () => {
+    await startRegistered();
+    await assignTask(makeAuth());
+    fakeWs.readyState = 3;
+
+    const context = await gh.handleToolOutput("remote: Bad credentials", "git push");
+    expect(context).toMatch(/could not refresh/i);
+    expect(context).toMatch(/not connected to the foreman/i);
   });
 });
 

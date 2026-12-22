@@ -13,7 +13,7 @@ import type { CommandRegistry } from "./command-controller.js";
 import { Picker, type PickResult } from "../views/picker.js";
 import { WorkspaceController } from "./workspace-controller.js";
 import { CancelledError } from "../views/interrupt.js";
-import type { GithubAppAuth } from "../models/github-app-auth.js";
+import { GithubTokenUnavailableError, type GithubAppAuth } from "../models/github-app-auth.js";
 
 const _require = createRequire(import.meta.url);
 const { version: PACKAGE_VERSION } = _require("../../../package.json") as { version: string };
@@ -1179,6 +1179,7 @@ export class WorkerController extends EventEmitter {
     ws.on("close", (code: number, _reason: Buffer) => {
       clearPingTimer(); // always clean up the ping timer when this socket closes
       if (ws !== this.ws) return; // stale close from a previous connection
+      this.abandonPendingTokenRequest();
       if (!this._isActive) return; // already deactivated (stop or fatal) — skip reconnect
       // Full Jitter (Brooker 2015): spread = entire [0, cap] window at high attempt counts.
       const delay = Math.random() * Math.min(this._activeMaxReconnectDelayMs, 1000 * Math.pow(2, this.reconnectAttempts));
@@ -1214,6 +1215,7 @@ export class WorkerController extends EventEmitter {
     // guard treats the old socket as stale and skips scheduling another reconnect.
     const oldWs = this.ws;
     this.ws = undefined;
+    this.abandonPendingTokenRequest();
     this.reconnectAttempts = 0;
     oldWs?.terminate();
     this.connect();
@@ -1459,7 +1461,7 @@ export class WorkerController extends EventEmitter {
   /** Ask the foreman for fresh bot credentials (the GithubAppAuth token source). */
   private requestGithubToken(): Promise<Wire.GithubAuth> {
     if (this.connectionState !== "registered" || this.ws?.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error("Not connected to the foreman, so the GitHub token can't be refreshed"));
+      return Promise.reject(new GithubTokenUnavailableError("Not connected to the foreman, so the GitHub token can't be refreshed"));
     }
     this.rejectPendingTokenRequest(new Error("Superseded by a newer token request"));
     return new Promise<Wire.GithubAuth>((resolve, reject) => {
@@ -1471,6 +1473,11 @@ export class WorkerController extends EventEmitter {
       this._pendingTokenRequest = { resolve, reject, timer };
       this.ws!.send(JSON.stringify({ type: "request_github_token", workerId: this.agentId } satisfies Wire.WorkerMessage));
     });
+  }
+
+  /** The connection is gone, so no reply is coming: that's expected, not a token failure. */
+  private abandonPendingTokenRequest(): void {
+    this.rejectPendingTokenRequest(new GithubTokenUnavailableError("Disconnected from the foreman before it sent a GitHub token"));
   }
 
   private rejectPendingTokenRequest(err: Error): void {

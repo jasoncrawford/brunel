@@ -18,6 +18,15 @@ const AUTH_FAILURE_RE = /Bad credentials|Authentication failed|Invalid username 
 /** Commands whose output is worth inspecting for GitHub auth failures. */
 const GITHUB_COMMAND_RE = /(?:^|[\s;&|(`])(?:git|gh|curl|wget)(?:\s|$)|github\.com/;
 
+/**
+ * Thrown by a token source that can't be reached right now (e.g. the worker is
+ * disconnected from the foreman). That's expected and temporary, so it isn't
+ * recorded as a failure: the refresh is just retried later.
+ */
+export class GithubTokenUnavailableError extends Error {
+  override name = "GithubTokenUnavailableError";
+}
+
 export interface GithubAppAuthOptions {
   /** Private directory used as the agent's GH_CONFIG_DIR while bot auth is active. */
   ghConfigDir: string;
@@ -36,11 +45,15 @@ export interface GithubAppAuthOptions {
  *
  * Refreshes happen on a timer ahead of expiry and when a tool's output shows an
  * auth failure (handleToolOutput). Emits "change" whenever active/failure state
- * changes, and "refresh-failed" (with the reason) when a refresh fails.
+ * changes, and "refresh-failed" (with the reason) when a refresh fails. A token
+ * source that is merely unavailable (GithubTokenUnavailableError) is not a
+ * failure: nothing is emitted, and the refresh is retried.
  */
 export class GithubAppAuth extends EventEmitter {
   private _auth: Wire.GithubAuth | undefined;
   private _failure: string | undefined;
+  /** Why the last refresh failed, including an unavailable token source; cleared on success. */
+  private lastRefreshError: string | undefined;
   private tokenSource: (() => Promise<Wire.GithubAuth>) | undefined;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight: Promise<boolean> | null = null;
@@ -72,6 +85,7 @@ export class GithubAppAuth extends EventEmitter {
   private async install(auth: Wire.GithubAuth, minDelayMs: number): Promise<void> {
     this._auth = auth;
     this._failure = undefined;
+    this.lastRefreshError = undefined;
     this.writeGhConfig(auth);
     await this.options.getWorkspace?.()?.useBotIdentity(auth.token, { name: auth.bot.name, email: auth.bot.email });
     this.schedule(Math.max(minDelayMs, Date.parse(auth.expiresAt) - REFRESH_LEAD_MS - Date.now()));
@@ -82,6 +96,7 @@ export class GithubAppAuth extends EventEmitter {
   fail(reason: string): void {
     const repeated = reason === this._failure;
     this._failure = reason;
+    this.lastRefreshError = reason;
     // Retries can fail the same way every minute; only announce a new reason.
     if (!repeated) this.emit("refresh-failed", reason);
     this.emit("change");
@@ -95,6 +110,7 @@ export class GithubAppAuth extends EventEmitter {
     const wasActive = this.active;
     this._auth = undefined;
     this._failure = undefined;
+    this.lastRefreshError = undefined;
     fs.rmSync(this.options.ghConfigDir, { recursive: true, force: true });
     if (wasActive) await this.options.getWorkspace?.()?.useUserIdentity();
     this.emit("change");
@@ -121,7 +137,9 @@ export class GithubAppAuth extends EventEmitter {
       return true;
     } catch (err) {
       if (generation !== this.generation) return false;
-      this.fail(err instanceof Error ? err.message : fmtError(err));
+      const reason = err instanceof Error ? err.message : fmtError(err);
+      if (err instanceof GithubTokenUnavailableError) this.lastRefreshError = reason;
+      else this.fail(reason);
       this.schedule(RETRY_MS);
       return false;
     }
@@ -163,7 +181,7 @@ export class GithubAppAuth extends EventEmitter {
   async handleToolOutput(output: string, command?: string): Promise<string | undefined> {
     if (!this.active || !AUTH_FAILURE_RE.test(output)) return undefined;
     if (command !== undefined && !GITHUB_COMMAND_RE.test(command)) return undefined;
-    if (Date.now() - this.lastErrorRefreshAt < ERROR_REFRESH_COOLDOWN_MS && !this._failure) {
+    if (Date.now() - this.lastErrorRefreshAt < ERROR_REFRESH_COOLDOWN_MS && !this.lastRefreshError) {
       return "GitHub authentication failed, but Brunel just refreshed its GitHub App token, so an expired token is not the cause.";
     }
     this.lastErrorRefreshAt = Date.now();
@@ -171,7 +189,7 @@ export class GithubAppAuth extends EventEmitter {
       return "GitHub authentication failed, probably because Brunel's GitHub App token expired. " +
         "Brunel has refreshed the token; re-run the command.";
     }
-    return `GitHub authentication failed, and Brunel could not refresh its GitHub App token: ${this._failure}. ` +
+    return `GitHub authentication failed, and Brunel could not refresh its GitHub App token: ${this.lastRefreshError}. ` +
       "GitHub operations (push, PRs, comments) will keep failing until this is resolved. Tell the user.";
   }
 
