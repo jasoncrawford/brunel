@@ -661,6 +661,25 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
     await expect(promise).resolves.toEqual({ type: "other", text: "ok" });
   });
 
+  it.each([
+    ["an emoji", "😀"],
+    ["a skin-tone emoji", "👍🏽"],
+    ["a flag", "🇫🇷"],
+    ["a combining accent", "é"],
+  ])("pickQuestion(): backspace in Other: deletes %s as one character", async (_name, grapheme) => {
+    const picker = newPicker();
+    const promise = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN); // Other:
+    process.stdin.emit("data", "ok");
+    process.stdin.emit("data", grapheme);
+    process.stdin.emit("data", "\x7f");
+
+    expect(term.lines()).toContain("▶ 2. Other: ok");
+
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "ok" });
+  });
+
   it("pickSettingsMenu(): arrowing leaves exactly one copy of each wrapped row", async () => {
     const picker = newPicker();
     const promise = picker.pickSettingsMenu(

@@ -1,6 +1,6 @@
 import { s } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
-import { displayWidth, padEnd } from "./text-layout.js";
+import { displayWidth, padEnd, prevGraphemeBoundary } from "./text-layout.js";
 import type { LiveRegion, Frame, FrameLine } from "./live-region.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -194,7 +194,7 @@ class Selection {
         return true;
       case "backspace":
         if (!this.inTextEntry) return false;
-        this.text = this.text.slice(0, -1);
+        this.text = this.text.slice(0, prevGraphemeBoundary(this.text, this.text.length));
         return true;
       default:
         return false;
