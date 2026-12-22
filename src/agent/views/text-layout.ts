@@ -122,6 +122,37 @@ export function layout(text: string, startCol: number, cols: number): TextLayout
   };
 }
 
+const graphemes = new Intl.Segmenter();
+
+// ── Grapheme boundaries ───────────────────────────────────────────────────────
+// For plain text being edited (no escape sequences): the offsets a cursor may
+// sit at, so that moving or deleting never splits a grapheme.
+
+/** Every grapheme boundary in `text`, in order, from 0 to `text.length`. */
+export function graphemeBoundaries(text: string): number[] {
+  const boundaries = [...graphemes.segment(text)].map(s => s.index);
+  boundaries.push(text.length);
+  return boundaries;
+}
+
+/** The last grapheme boundary before `pos` (0 if none). */
+export function prevGraphemeBoundary(text: string, pos: number): number {
+  let prev = 0;
+  for (const { index } of graphemes.segment(text)) {
+    if (index >= pos) break;
+    prev = index;
+  }
+  return prev;
+}
+
+/** The first grapheme boundary after `pos` (`text.length` if none). */
+export function nextGraphemeBoundary(text: string, pos: number): number {
+  for (const { index, segment } of graphemes.segment(text)) {
+    if (index + segment.length > pos) return index + segment.length;
+  }
+  return text.length;
+}
+
 // ── Tokenizing ────────────────────────────────────────────────────────────────
 
 interface Token {
@@ -131,8 +162,6 @@ interface Token {
   /** True for an escape sequence, false for a grapheme. */
   ansi: boolean;
 }
-
-const graphemes = new Intl.Segmenter();
 
 // CSI sequences (colors, cursor moves, erases), OSC sequences (hyperlinks,
 // titles) and other two-byte escapes.

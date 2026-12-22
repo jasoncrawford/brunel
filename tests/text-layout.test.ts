@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { displayWidth, padEnd, truncate, hardWrap, layout } from "../src/agent/views/text-layout.js";
+import {
+  displayWidth, padEnd, truncate, hardWrap, layout,
+  graphemeBoundaries, prevGraphemeBoundary, nextGraphemeBoundary,
+} from "../src/agent/views/text-layout.js";
 
 const RED = "\x1b[31m";
 const RESET = "\x1b[0m";
@@ -195,5 +198,70 @@ describe("layout", () => {
     const l = layout("abc", 0, 10);
     expect(l.positionOf(99)).toEqual({ row: 0, col: 3 });
     expect(l.positionOf(-1)).toEqual({ row: 0, col: 0 });
+  });
+});
+
+describe("grapheme boundaries", () => {
+  const FAMILY = "👨‍👩‍👧"; // ZWJ sequence: 8 UTF-16 code units
+  const E_ACUTE = "é"; // e + combining acute accent: 2 code units
+  const ROCKET = "🚀"; // surrogate pair: 2 code units
+
+  describe("graphemeBoundaries", () => {
+    it("returns every boundary, including the start and end", () => {
+      expect(graphemeBoundaries("abc")).toEqual([0, 1, 2, 3]);
+    });
+
+    it("returns just 0 for the empty string", () => {
+      expect(graphemeBoundaries("")).toEqual([0]);
+    });
+
+    it("never splits a ZWJ sequence, combining mark or surrogate pair", () => {
+      const text = `a${FAMILY}${E_ACUTE}${ROCKET}b`;
+      expect(graphemeBoundaries(text)).toEqual([0, 1, 9, 11, 13, 14]);
+    });
+  });
+
+  describe("prevGraphemeBoundary", () => {
+    it("steps back over a whole ZWJ sequence", () => {
+      expect(prevGraphemeBoundary(`a${FAMILY}`, 9)).toBe(1);
+    });
+
+    it("steps back over a combining mark with its base", () => {
+      expect(prevGraphemeBoundary(`a${E_ACUTE}`, 3)).toBe(1);
+    });
+
+    it("steps back over a surrogate pair", () => {
+      expect(prevGraphemeBoundary(`a${ROCKET}`, 3)).toBe(1);
+    });
+
+    it("returns the start of the grapheme when inside one", () => {
+      expect(prevGraphemeBoundary(`a${FAMILY}`, 4)).toBe(1);
+    });
+
+    it("returns 0 at the start", () => {
+      expect(prevGraphemeBoundary("abc", 0)).toBe(0);
+    });
+  });
+
+  describe("nextGraphemeBoundary", () => {
+    it("steps forward over a whole ZWJ sequence", () => {
+      expect(nextGraphemeBoundary(`${FAMILY}a`, 0)).toBe(8);
+    });
+
+    it("steps forward over a combining mark with its base", () => {
+      expect(nextGraphemeBoundary(`${E_ACUTE}a`, 0)).toBe(2);
+    });
+
+    it("steps forward over a surrogate pair", () => {
+      expect(nextGraphemeBoundary(`${ROCKET}a`, 0)).toBe(2);
+    });
+
+    it("returns the end of the grapheme when inside one", () => {
+      expect(nextGraphemeBoundary(`${FAMILY}a`, 3)).toBe(8);
+    });
+
+    it("returns the length at the end", () => {
+      expect(nextGraphemeBoundary("abc", 3)).toBe(3);
+    });
   });
 });
