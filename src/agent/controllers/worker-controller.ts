@@ -1277,6 +1277,7 @@ export class WorkerController extends EventEmitter {
     // Detach first so the close handler treats the socket as stale and doesn't reconnect.
     const oldWs = this.ws;
     this.ws = undefined;
+    this.abandonPendingTokenRequest();
     oldWs?.close();
     this.agentStatus.update({ connectionStatus: "paused", reconnectAt: undefined });
     const problem = code === "auth_rejected" ? "Your GitHub token was rejected." : "No GitHub token found.";

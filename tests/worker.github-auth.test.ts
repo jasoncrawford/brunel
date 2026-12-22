@@ -202,6 +202,19 @@ describe("refreshing", () => {
     expect(printed().some((l) => /credentials unavailable/i.test(l))).toBe(false);
   });
 
+  it("quietly abandons a pending token request when the worker pauses for auth", async () => {
+    await startRegistered();
+    await assignTask(makeAuth());
+
+    const refreshed = gh.refresh();
+    await vi.waitFor(() => expect(sent(fakeWs).some((m) => m.type === "request_github_token")).toBe(true));
+    foreman(fakeWs, { type: "foreman_error", message: "No GitHub token found.", fatal: false, code: "auth_missing" });
+
+    expect(await refreshed).toBe(false);
+    expect(gh.failure).toBeUndefined();
+    expect(status.githubAuthWarning).toBe(false);
+  });
+
   it("still tells the agent why GitHub writes fail while disconnected", async () => {
     await startRegistered();
     await assignTask(makeAuth());
