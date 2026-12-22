@@ -49,6 +49,7 @@ To know the worker has finished handling a foreman message (including any picker
 
 - The server is shared across all tests — use unique issue numbers rather than resetting server state.
 - Test helper endpoints (`/test/*`) must await async side effects before responding.
+- Pagination tests track their next-page (`?before=`) request with `trackNextPage` (`tests/browser/next-page.ts`): fulfill it with `nextPage.fulfill()` and assert the appended row with `nextPage.expectRendered()`, so an intermittent stall (#1388, #1481) fails with the stage where the request stopped. Failed tests also keep a Playwright trace (`trace: "retain-on-failure"`), which CI uploads in the `test-results` artifact.
 - **Do not link a GitHub App installation to `owner/repo`** (the shared test repo). Once a repo has `installationId` set, `GithubClient` switches to App token auth for all API calls (including `fetchNativeBlockers`); without `appId`/`appPrivateKey` configured, this silently prevents `deps_loaded` from firing and breaks task-assignment tests. Use a dedicated fresh repo for any test that needs installation data (via the `/test/link-installation` endpoint).
 
 ## DB test isolation
