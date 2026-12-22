@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import type * as Wire from "../../../shared/wire.js";
 import type { Workspace } from "./workspace.js";
 import { fmtError } from "../../utils.js";
+import { isGithubAuthFailure } from "./github-auth-failure.js";
 
 /** Refresh this long before the token expires. */
 const REFRESH_LEAD_MS = 12 * 60_000;
@@ -11,12 +12,6 @@ const REFRESH_LEAD_MS = 12 * 60_000;
 const RETRY_MS = 60_000;
 /** Don't force another refresh for an auth error this soon after the last one. */
 const ERROR_REFRESH_COOLDOWN_MS = 60_000;
-
-/** Tool output that indicates GitHub rejected our credentials (git, gh, curl). */
-const AUTH_FAILURE_RE = /Bad credentials|Authentication failed|Invalid username or (?:password|token)|could not read Username|HTTP 401\b|401 Unauthorized|returned error: 401\b/i;
-
-/** Commands whose output is worth inspecting for GitHub auth failures. */
-const GITHUB_COMMAND_RE = /(?:^|[\s;&|(`])(?:git|gh|curl|wget)(?:\s|$)|github\.com/;
 
 /**
  * Thrown by a token source that can't be reached right now (e.g. the worker is
@@ -179,8 +174,7 @@ export class GithubAppAuth extends EventEmitter {
    * GitHub, so e.g. grepping source for "Bad credentials" doesn't trigger it.
    */
   async handleToolOutput(output: string, command?: string): Promise<string | undefined> {
-    if (!this.active || !AUTH_FAILURE_RE.test(output)) return undefined;
-    if (command !== undefined && !GITHUB_COMMAND_RE.test(command)) return undefined;
+    if (!this.active || !isGithubAuthFailure(output, command)) return undefined;
     if (Date.now() - this.lastErrorRefreshAt < ERROR_REFRESH_COOLDOWN_MS && !this.lastRefreshError) {
       return "GitHub authentication failed, but Brunel just refreshed its GitHub App token, so an expired token is not the cause.";
     }

@@ -18,6 +18,7 @@ import { Picker } from "../src/agent/views/picker.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import type { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
+import { captureScreen } from "./helpers/screen.js";
 
 type Options = {
   env?: Record<string, string | undefined>;
@@ -84,10 +85,9 @@ describe("query options while acting as the bot", () => {
     expect(opts.systemPrompt).toEqual({ type: "preset", preset: "claude_code" });
   });
 
-  it("registers no Bash hooks without a GithubAppAuth", async () => {
+  it("passes no env without a GithubAppAuth", async () => {
     const ac = new AgentController(display, {} as Picker, new Settings({}));
     const opts = await runAndCaptureOptions(ac);
-    expect(opts.hooks.PostToolUse).toBeUndefined();
     expect(opts.env).toBeUndefined();
   });
 });
@@ -134,6 +134,67 @@ describe("Bash auth-failure hooks", () => {
       session_id: "s", transcript_path: "", cwd: "",
     }, "t3", { signal });
     expect(gh.handleToolOutput).toHaveBeenCalledWith("file.txt", "ls");
+    expect(result).toEqual({});
+  });
+});
+
+describe("Bash auth-failure hooks while acting as the user", () => {
+  function postToolUse(command: string, stderr: string) {
+    return {
+      hook_event_name: "PostToolUse" as const,
+      tool_name: "Bash",
+      tool_input: { command },
+      tool_response: { stdout: "", stderr },
+      tool_use_id: "u1",
+      session_id: "s", transcript_path: "", cwd: "",
+    };
+  }
+
+  it.each([
+    ["not acting as the bot", () => controller()],
+    ["no GithubAppAuth (REPL without bot auth)", () => new AgentController(display, {} as Picker, new Settings({}))],
+  ])("tells the agent to stop and ask the user (%s)", async (_label, make) => {
+    gh.active = false;
+    const opts = await runAndCaptureOptions(make());
+    const result = await hook(opts, "PostToolUse")(
+      postToolUse("git push", "fatal: Authentication failed for 'https://github.com/o/r.git/'"), "u1", { signal });
+    const context = (result as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    expect(context).toMatch(/user's (own )?GitHub credentials/i);
+    expect(context).toMatch(/AskUserQuestion/);
+    expect(context).toMatch(/don't retry|do not retry/i);
+    expect(context).toContain("gh auth login");
+    expect(context).toContain("gh auth setup-git");
+    expect(gh.handleToolOutput).not.toHaveBeenCalled();
+  });
+
+  it("shows the user how to fix their credentials", async () => {
+    gh.active = false;
+    writeSpy.mockRestore();
+    const screen = captureScreen(120);
+    try {
+      const opts = await runAndCaptureOptions(controller());
+      await hook(opts, "PostToolUseFailure")({
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        tool_input: { command: "gh pr create" },
+        error: "HTTP 401: Bad credentials",
+        tool_use_id: "u2",
+        session_id: "s", transcript_path: "", cwd: "",
+      }, "u2", { signal });
+      const text = screen.text();
+      expect(text).toMatch(/GitHub credentials/);
+      expect(text).toContain("gh auth login");
+      expect(text).toContain("gh auth setup-git");
+    } finally {
+      vi.restoreAllMocks();
+      writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    }
+  });
+
+  it("ignores auth-failure text from commands that don't talk to GitHub", async () => {
+    gh.active = false;
+    const opts = await runAndCaptureOptions(controller());
+    const result = await hook(opts, "PostToolUse")(postToolUse("npm test", "HTTP 401: Bad credentials"), "u3", { signal });
     expect(result).toEqual({});
   });
 });
