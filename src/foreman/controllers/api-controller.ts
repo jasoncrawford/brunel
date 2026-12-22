@@ -20,6 +20,8 @@ export class ApiController {
     });
 
     // Tasks are scoped to a repo: task IDs are only unique within a repo.
+    // Every route under /api/repos/ is keyed by :owner/:repo: a route like
+    // /api/repos/:id/log would be shadowed by /api/repos/:owner/:repo.
     const findRepoTask = async (owner: string, name: string, taskId: string): Promise<Task | null> => {
       const repo = await Repo.findByFullName(`${owner}/${name}`);
       return repo ? repo.getTask(taskId) : null;
