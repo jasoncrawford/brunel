@@ -70,7 +70,7 @@ Tests assert on what ends up on screen, by feeding stdout into `tests/helpers/vi
 
 ## Open questions
 
-- Exact `LiveRegion` API (layer registration, naming). Left to #1379.
+- ~~Exact `LiveRegion` API.~~ Settled in #1379: `setLayer(layer, render)` with fixed layers `"prompt"`, `"suggestions"` and `"status"`; a render function returns `{ lines, cursor? }`, where a line is a string (truncated) or `{ text, wrap: "truncate" | "hard" | "terminal" }` and the cursor is `{ line, offset }`. The transitional adapter uses `suspend()`/`resume()`.
 - Whether the picker's inline text entry should also be terminal-wrapped. Start with hard-wrapping; revisit if copying from it matters.
 
 ## Issue breakdown

@@ -194,10 +194,10 @@ class MenuArea {
  * prevents the picker options from overwriting the status bar rows.
  *
  * The optional onStart callback is called at the very start of each pick method,
- * before clearBar(). The composition root wires this to input.cancel() so that
- * any active ask() prompt is torn down before the picker renders — otherwise
- * display.clearBar() silently no-ops while ask() owns the screen, causing picker
- * options to overwrite the status bar lines (issue #832).
+ * before display.startPicker(). The composition root wires this to
+ * input.cancel() so that any active ask() prompt is torn down before the picker
+ * renders — otherwise startPicker() can't erase the status bars while ask()
+ * owns the screen, and picker options overwrite the status bar lines (issue #832).
  */
 export class Picker {
   constructor(private display?: PickerDisplay, private onStart?: () => void) {}
