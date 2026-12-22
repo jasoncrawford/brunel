@@ -1,19 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import stringWidth from "string-width";
-import { stripAnsi } from "./helpers.js";
 import { getConfig } from "../src/config.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
+import { stripAnsi, captureOutput } from "./helpers/output.js";
 
 let testDisplay: Display;
-
-function captureOutput(fn: () => void): string {
-  let output = "";
-  vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
-  fn();
-  vi.restoreAllMocks();
-  return output;
-}
 
 function printText(text: string): string {
   return captureOutput(() => {

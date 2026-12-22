@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { PassThrough } from "stream";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { getConfig } from "../src/config.js";
 import { fmtTime } from "../shared/formatters.js";
 import { s } from "../src/agent/views/style.js";

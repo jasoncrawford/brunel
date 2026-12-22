@@ -17,7 +17,7 @@ import { resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { connectWorker, nextMsg, collectMessages, roundTrip, spyOnNextDepsLoadedAssignPass, send } from "./helpers/ws.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

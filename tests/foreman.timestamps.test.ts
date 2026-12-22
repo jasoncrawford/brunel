@@ -13,7 +13,7 @@ import { resetDb, createTestTaskManager } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 

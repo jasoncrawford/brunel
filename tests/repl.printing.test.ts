@@ -1,31 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { stripAnsi } from "./helpers.js";
 import { getConfig } from "../src/config.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { captureScreen } from "./helpers/screen.js";
+import { stripAnsi, captureOutput } from "./helpers/output.js";
 
 let testDisplay: Display;
-
-function captureOutput(fn: () => void): string {
-  let output = "";
-  const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { output += String(s) + "\n"; });
-  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
-  fn();
-  logSpy.mockRestore();
-  writeSpy.mockRestore();
-  return output;
-}
-
-async function captureOutputAsync(fn: () => Promise<void>): Promise<string> {
-  let output = "";
-  const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { output += String(s) + "\n"; });
-  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
-  await fn();
-  logSpy.mockRestore();
-  writeSpy.mockRestore();
-  return output;
-}
 
 beforeEach(() => {
   testDisplay = new Display(getConfig(), new AgentStatus({ agentId: "test-agent" }));

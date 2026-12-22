@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { CommandRegistry, CommandController } from "../src/agent/controllers/command-controller.js";
-import { registerTestCommands } from "./helpers.js";
+import { registerTestCommands } from "./helpers/commands.js";
 
 let registry: CommandController;
 

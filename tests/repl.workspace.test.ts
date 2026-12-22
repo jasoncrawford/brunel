@@ -8,7 +8,7 @@ vi.mock("fs", () => ({ default: { appendFileSync: vi.fn() } }));
 import { Workspace } from "../src/agent/models/workspace.js";
 import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
 import { CommandRegistry, CommandController } from "../src/agent/controllers/command-controller.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { CancelledError } from "../src/agent/views/interrupt.js";
 import { makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 

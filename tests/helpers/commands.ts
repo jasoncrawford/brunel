@@ -1,16 +1,5 @@
-import type { CommandController } from "../src/agent/controllers/command-controller.js";
-import type { WorkerDisplay } from "../src/agent/controllers/worker-controller.js";
-
-export function stripAnsi(s: string): string {
-  return s.replace(/\x1b\[[0-9;]*m/g, "");
-}
-
-/** Polls until predicate returns true, yielding to the event loop between checks. */
-export async function waitUntil(predicate: () => boolean): Promise<void> {
-  while (!predicate()) {
-    await new Promise(r => setImmediate(r));
-  }
-}
+import type { CommandController } from "../../src/agent/controllers/command-controller.js";
+import type { WorkerDisplay } from "../../src/agent/controllers/worker-controller.js";
 
 /**
  * Register all standard built-in commands with minimal stubs.
@@ -19,8 +8,8 @@ export async function waitUntil(predicate: () => boolean): Promise<void> {
  * Call this in beforeEach for tests that query the command registry.
  */
 export async function registerTestCommands(): Promise<CommandController> {
-  const { CommandRegistry, CommandController } = await import("../src/agent/controllers/command-controller.js");
-  const { WorkspaceController } = await import("../src/agent/controllers/workspace-controller.js");
+  const { CommandRegistry, CommandController } = await import("../../src/agent/controllers/command-controller.js");
+  const { WorkspaceController } = await import("../../src/agent/controllers/workspace-controller.js");
   const registry = new CommandRegistry();
   const controller = new CommandController(registry);
   const noopDisplay = { print: () => {}, printForemanMessage: () => {} } as WorkerDisplay;

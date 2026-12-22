@@ -21,7 +21,7 @@ import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import type { AdminWss } from "../src/foreman/servers/admin-ws.js";
 import type { LogEntry } from "../shared/wire.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 
 // ── Mock AdminWss ─────────────────────────────────────────────────────────────
 

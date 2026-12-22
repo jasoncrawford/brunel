@@ -16,7 +16,7 @@ import { loadDefaultConfig, getConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { connectWorker, nextMsg, makeQueue, collectMessages, roundTrip, spyOnNextAssignPass, send, closeClient } from "./helpers/ws.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

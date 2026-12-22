@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { getConfig } from "../src/config.js";
-import { stripAnsi } from "./helpers.js";
 
 // Mock the SDK before importing AgentController
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -24,6 +23,7 @@ import { Picker, PickerAbortedError } from "../src/agent/views/picker.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import type { QueryStats } from "../src/agent/models/query-stats.js";
+import { stripAnsi, captureConsole } from "./helpers/output.js";
 
 let testDisplay: Display;
 let testSettings: Settings;
@@ -48,21 +48,6 @@ function mockQueryMessages(messages: object[], models = FAKE_MODELS) {
     (gen as any).supportedModels = () => Promise.resolve(models);
     return gen;
   });
-}
-
-function captureConsole() {
-  const lines: string[] = [];
-  const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { lines.push(String(s)); });
-  const errSpy = vi.spyOn(console, "error").mockImplementation((s: any) => { lines.push(String(s)); });
-  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { lines.push(String(s).replace(/\n$/, "")); return true; });
-  return {
-    lines,
-    restore() {
-      logSpy.mockRestore();
-      errSpy.mockRestore();
-      writeSpy.mockRestore();
-    },
-  };
 }
 
 beforeEach(() => {

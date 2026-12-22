@@ -11,7 +11,7 @@ const defaultCfg = await loadDefaultConfig();
 import WebSocket, { WebSocketServer } from "ws";
 import http from "http";
 import type { AddressInfo } from "net";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 

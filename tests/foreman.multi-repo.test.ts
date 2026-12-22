@@ -16,7 +16,7 @@ import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { Repo } from "../src/foreman/models/repo.js";
 import { resetDb, createTestTaskManager, seedTask, fakeRepo, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 
 const defaultCfg = await loadDefaultConfig();

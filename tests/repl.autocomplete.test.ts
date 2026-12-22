@@ -5,7 +5,7 @@ import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { getConfig } from "../src/config.js";
 import { CommandRegistry, CommandController, type ListDir, type CommandSuggestion } from "../src/agent/controllers/command-controller.js";
-import { registerTestCommands } from "./helpers.js";
+import { registerTestCommands } from "./helpers/commands.js";
 import { captureScreen } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
