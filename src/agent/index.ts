@@ -120,8 +120,9 @@ export class BrunelAgent {
       ));
     }
 
-    // Build workspace config. Clean URL keeps the token out of process listings;
-    // auth is applied via http.extraHeader after clone (see Workspace._configureAuth).
+    // Build workspace config. The workspace is a plain clone: git uses the
+    // user's own credentials (e.g. gh's credential helper), and the token
+    // resolved above is only for authenticating to the foreman.
     const repoUrl = config.repoUrl ?? (repo && githubToken
       ? `https://github.com/${repo}.git`
       : undefined);
@@ -132,7 +133,7 @@ export class BrunelAgent {
         }
       : undefined;
     const workspace = workspaceCfg
-      ? new Workspace(workspaceCfg.workspaceDir, this.agentStatus.agentId, workspaceCfg.repoUrl, this.originalCwd, this.confirm, githubToken ?? undefined)
+      ? new Workspace(workspaceCfg.workspaceDir, this.agentStatus.agentId, workspaceCfg.repoUrl, this.originalCwd, this.confirm)
       : undefined;
     const workspaceController = new WorkspaceController(workspace, this.display, config);
     this.workspaceController = workspaceController;

@@ -63,7 +63,7 @@ describe("Workspace.create", () => {
     expect(mockExecFile).toHaveBeenCalledWith(
       "git",
       ["clone", REPO_URL, path.join(BASE_DIR, WORKER_ID)],
-      {},
+      expect.anything(),
       expect.any(Function),
     );
     expect(ws.dir).toBe(path.join(BASE_DIR, WORKER_ID));
@@ -262,7 +262,7 @@ describe("Workspace.prepare", () => {
     const ws = await makeWorkspace();
     mockExecFile.mockClear();
     await ws.prepare();
-    expect(mockExecFile).toHaveBeenCalledWith("git", ["fetch", "origin"], { cwd: ws.dir }, expect.any(Function));
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["fetch", "origin"], expect.objectContaining({ cwd: ws.dir }), expect.any(Function));
     expect(mockExecFile).toHaveBeenCalledWith("git", ["checkout", "main"], { cwd: ws.dir }, expect.any(Function));
     expect(mockExecFile).toHaveBeenCalledWith("git", ["reset", "--hard", "origin/main"], { cwd: ws.dir }, expect.any(Function));
     expect(mockExecFile).toHaveBeenCalledWith("git", ["clean", "-fdx", "-e", "node_modules", "-e", ".env", "-e", ".brunel.lock"], { cwd: ws.dir }, expect.any(Function));
@@ -290,13 +290,13 @@ describe("Workspace.prepare", () => {
     fs.mkdirSync(path.join(BASE_DIR, WORKER_ID, ".git"), { recursive: true });
     const ws = await makeWorkspace();
 
-    let callCount = 0;
-    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: object, cb: Function) => {
-      callCount++;
-      if (callCount === 1) { cb(new Error("network error")); } else { cb(null, { stdout: "", stderr: "" }); }
+    let fetchCount = 0;
+    mockExecFile.mockImplementation((_cmd: string, args: string[], _opts: object, cb: Function) => {
+      if (args[0] === "fetch" && ++fetchCount === 1) { cb(new Error("network error")); } else { cb(null, { stdout: "", stderr: "" }); }
     });
     await ws.prepare();
-    expect(callCount).toBeGreaterThanOrEqual(2);
+    expect(fetchCount).toBe(2);
+    expect(mockExecFile).not.toHaveBeenCalledWith("git", expect.arrayContaining(["clone"]), expect.anything(), expect.any(Function));
   });
 
   it("destroys and re-clones if both retries fail, then succeeds", async () => {
@@ -312,12 +312,13 @@ describe("Workspace.prepare", () => {
         cb(null, { stdout: "", stderr: "" });
         return;
       }
+      if (cmd === "git" && args[0] === "config") { cb(null, { stdout: "", stderr: "" }); return; }
       nonCloneCount++;
       if (nonCloneCount <= 2) { cb(new Error("reset fail")); } else { cb(null, { stdout: "", stderr: "" }); }
     });
     nonCloneCount = 0;
     await ws.prepare();
-    expect(mockExecFile).toHaveBeenCalledWith("git", expect.arrayContaining(["clone"]), {}, expect.any(Function));
+    expect(mockExecFile).toHaveBeenCalledWith("git", expect.arrayContaining(["clone"]), expect.anything(), expect.any(Function));
   });
 
   it("throws if the fallback re-clone also fails", async () => {
@@ -334,7 +335,7 @@ describe("Workspace.prepare", () => {
   it("clones when there is no checkout yet, writing the lock file", async () => {
     const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
     await ws.prepare();
-    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], {}, expect.any(Function));
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], expect.anything(), expect.any(Function));
     expect(mockExecFile).not.toHaveBeenCalledWith("git", ["fetch", "origin"], expect.anything(), expect.any(Function));
     expect(ws.isCreated).toBe(true);
     expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
@@ -512,71 +513,64 @@ describe("Workspace.prune", () => {
   });
 });
 
-// ── http.extraHeader auth ─────────────────────────────────────────────────────
+// ── git auth ──────────────────────────────────────────────────────────────────
 
 const CLEAN_REPO_URL = "https://github.com/owner/repo.git";
+const EXTRAHEADER = "http.https://github.com/.extraheader";
 
-async function makeWorkspaceWithToken(token: string): Promise<Workspace> {
-  const ws = new Workspace(BASE_DIR, WORKER_ID, CLEAN_REPO_URL, "/original-cwd", async () => true, token);
-  await ws.create();
-  return ws;
-}
+describe("Workspace git auth", () => {
+  const configCalls = () => mockExecFile.mock.calls
+    .filter(([cmd, args]) => cmd === "git" && (args as string[])[0] === "config")
+    .map(([, args]) => (args as string[]).join(" "));
 
-describe("Workspace git auth via extraHeader", () => {
-  it("sets http.extraHeader via git config after clone when token is provided", async () => {
-    await makeWorkspaceWithToken("ghp_mytoken");
-    const expected = "Authorization: Basic " + Buffer.from("x-access-token:ghp_mytoken").toString("base64");
-    expect(mockExecFile).toHaveBeenCalledWith(
-      "git",
-      ["config", "--local", "http.https://github.com/.extraheader", expected],
-      { cwd: path.join(BASE_DIR, WORKER_ID) },
-      expect.any(Function),
-    );
-  });
-
-  it("does not set http.extraHeader when no token is provided", async () => {
+  it("writes no credentials into git config after a clone (the user's own git credentials apply)", async () => {
     await makeWorkspace();
-    const configCalls = mockExecFile.mock.calls.filter(
-      ([cmd, args]) => cmd === "git" && (args as string[])[0] === "config",
-    );
-    expect(configCalls).toHaveLength(0);
+    expect(configCalls()).toEqual([]);
   });
 
-  it("sets http.extraHeader after re-clone during prepare when token is provided", async () => {
-    let fetchCalls = 0;
+  it("clones the plain repo URL", async () => {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, CLEAN_REPO_URL, "/original-cwd", async () => true);
+    await ws.create();
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", CLEAN_REPO_URL, ws.dir], expect.anything(), expect.any(Function));
+  });
+
+  it.each([["clone"], ["fetch"]])("runs git %s with terminal prompts disabled", async (sub) => {
+    const ws = await makeWorkspace();
+    if (sub === "fetch") await ws.prepare();
+    const call = mockExecFile.mock.calls.find(([cmd, args]) => cmd === "git" && (args as string[])[0] === sub);
+    expect(call?.[2]).toMatchObject({ env: expect.objectContaining({ GIT_TERMINAL_PROMPT: "0" }) });
+  });
+
+  it("prepare removes a credential header left in an existing workspace before fetching", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockClear();
+    await ws.prepare();
+    const calls = mockExecFile.mock.calls.map(([, args]) => (args as string[]).join(" "));
+    const unset = calls.indexOf(`config --local --unset ${EXTRAHEADER}`);
+    expect(unset).toBeGreaterThanOrEqual(0);
+    expect(unset).toBeLessThan(calls.indexOf("fetch origin"));
+  });
+
+  it("adds a gh auth hint when a clone fails for lack of credentials", async () => {
     mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
-      if (cmd === "git" && args[0] === "fetch") {
-        if (fetchCalls++ < 2) { cb(new Error("simulated network failure")); return; }
-      }
       if (cmd === "git" && args[0] === "clone") {
-        fs.mkdirSync(path.join(args[2], ".git", "info"), { recursive: true });
-        fs.writeFileSync(path.join(args[2], "package.json"), "{}");
+        return cb(new Error("Command failed: git clone\nfatal: could not read Username for 'https://github.com': terminal prompts disabled"));
       }
       cb(null, { stdout: "", stderr: "" });
     });
-    const ws = await makeWorkspaceWithToken("ghp_mytoken");
-    mockExecFile.mockClear();
-    fetchCalls = 0;
-    await ws.prepare();
-
-    const expected = "Authorization: Basic " + Buffer.from("x-access-token:ghp_mytoken").toString("base64");
-    expect(mockExecFile).toHaveBeenCalledWith(
-      "git",
-      ["config", "--local", "http.https://github.com/.extraheader", expected],
-      { cwd: path.join(BASE_DIR, WORKER_ID) },
-      expect.any(Function),
-    );
+    const ws = new Workspace(BASE_DIR, WORKER_ID, CLEAN_REPO_URL, "/original-cwd", async () => true);
+    await expect(ws.create()).rejects.toThrow(/gh auth setup-git/);
   });
 
-  it("clone URL does not contain the token", async () => {
-    await makeWorkspaceWithToken("ghp_secret");
-    const cloneCalls = mockExecFile.mock.calls.filter(
-      ([cmd, args]) => cmd === "git" && (args as string[])[0] === "clone",
-    );
-    expect(cloneCalls.length).toBeGreaterThan(0);
-    const cloneUrl = cloneCalls[0][1][1] as string;
-    expect(cloneUrl).not.toContain("ghp_secret");
-    expect(cloneUrl).toBe(CLEAN_REPO_URL);
+  it("does not add the hint to other clone failures", async () => {
+    mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
+      if (cmd === "git" && args[0] === "clone") return cb(new Error("fatal: unable to access: Could not resolve host"));
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const ws = new Workspace(BASE_DIR, WORKER_ID, CLEAN_REPO_URL, "/original-cwd", async () => true);
+    const err = await ws.create().then(() => { throw new Error("expected create to fail"); }, (e: Error) => e);
+    expect(err.message).toContain("Could not resolve host");
+    expect(err.message).not.toContain("gh auth");
   });
 });
 
@@ -589,15 +583,15 @@ describe("Workspace bot identity", () => {
     .filter(([cmd]) => cmd === "git")
     .map(([, args]) => (args as string[]).join(" "));
 
-  async function created(userToken?: string): Promise<Workspace> {
-    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true, userToken);
+  async function created(): Promise<Workspace> {
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
     await ws.create();
     mockExecFile.mockClear();
     return ws;
   }
 
   it("useBotIdentity writes the bot token header and commit identity to local git config", async () => {
-    const ws = await created("ghp_user");
+    const ws = await created();
     await ws.useBotIdentity("ghs_bot", BOT);
     expect(gitCalls()).toEqual([
       `config --local http.https://github.com/.extraheader ${header("ghs_bot")}`,
@@ -607,7 +601,7 @@ describe("Workspace bot identity", () => {
   });
 
   it("re-clones keep the bot token while bot identity is in use", async () => {
-    const ws = await created("ghp_user");
+    const ws = await created();
     await ws.useBotIdentity("ghs_bot", BOT);
     mockExecFile.mockClear();
     let calls = 0;
@@ -619,29 +613,29 @@ describe("Workspace bot identity", () => {
     });
     await ws.prepare();
     expect(gitCalls()).toContain(`config --local http.https://github.com/.extraheader ${header("ghs_bot")}`);
-    expect(gitCalls()).not.toContain(`config --local http.https://github.com/.extraheader ${header("ghp_user")}`);
     expect(gitCalls()).toContain(`config --local user.name ${BOT.name}`);
     expect(gitCalls()).toContain(`config --local user.email ${BOT.email}`);
   });
 
-  it("useUserIdentity restores the user's token and removes the bot commit identity", async () => {
-    const ws = await created("ghp_user");
+  it("useUserIdentity removes the bot token header and commit identity, leaving the user's own git credentials", async () => {
+    const ws = await created();
     await ws.useBotIdentity("ghs_bot", BOT);
     mockExecFile.mockClear();
     await ws.useUserIdentity();
     expect(gitCalls()).toEqual([
-      `config --local http.https://github.com/.extraheader ${header("ghp_user")}`,
+      "config --local --unset http.https://github.com/.extraheader",
       "config --local --unset user.name",
       "config --local --unset user.email",
     ]);
   });
 
-  it("useUserIdentity unsets the header when there is no user token", async () => {
+  it("prepare keeps the bot token header while bot identity is in use", async () => {
     const ws = await created();
     await ws.useBotIdentity("ghs_bot", BOT);
     mockExecFile.mockClear();
-    await ws.useUserIdentity();
-    expect(gitCalls()[0]).toBe("config --local --unset http.https://github.com/.extraheader");
+    await ws.prepare();
+    expect(gitCalls()).toContain(`config --local http.https://github.com/.extraheader ${header("ghs_bot")}`);
+    expect(gitCalls()).not.toContain("config --local --unset http.https://github.com/.extraheader");
   });
 
   it("useUserIdentity tolerates already-unset keys", async () => {
@@ -654,7 +648,7 @@ describe("Workspace bot identity", () => {
   });
 
   it("are no-ops when the workspace hasn't been created", async () => {
-    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true, "ghp_user");
+    const ws = new Workspace(BASE_DIR, WORKER_ID, REPO_URL, "/original-cwd", async () => true);
     await ws.useBotIdentity("ghs_bot", BOT);
     await ws.useUserIdentity();
     expect(gitCalls()).toEqual([]);
@@ -760,7 +754,7 @@ describe("Workspace.prepare — cancellation via signal", () => {
     setupExecMock();
     mockExecFile.mockClear();
     await ws.prepare();
-    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], {}, expect.any(Function));
+    expect(mockExecFile).toHaveBeenCalledWith("git", ["clone", REPO_URL, ws.dir], expect.anything(), expect.any(Function));
     expect(ws.isCreated).toBe(true);
     expect(fs.existsSync(path.join(ws.dir, ".brunel.lock"))).toBe(true);
   });
@@ -793,10 +787,11 @@ describe("Workspace.prepare — cancellation via signal", () => {
     mockExecFile.mockClear();
     const ac = new AbortController();
     const p = ws.prepare(ac.signal);
-    await vi.waitFor(() => expect(mockExecFile).toHaveBeenCalled());
+    const fetches = () => mockExecFile.mock.calls.filter(([, args]) => (args as string[])[0] === "fetch");
+    await vi.waitFor(() => expect(fetches()).toHaveLength(1));
     ac.abort();
     await expect(p).rejects.toThrow("registry down");
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(fetches()).toHaveLength(1);
   });
 
   it("rejects without running anything if the signal is already aborted", async () => {

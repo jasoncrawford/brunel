@@ -10,8 +10,9 @@
 1. Install the Brunel GitHub App on your repo: [github.com/apps/brunel-foreman](https://github.com/apps/brunel-foreman)
 2. Install the Brunel client locally: `npm install -g brunel-agent`
 3. Put an Anthropic key/token in your env: `export ANTHROPIC_API_KEY=sk-ant-...` or `export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-...`
-4. Run `brunel worker:start` in your repo
-5. Tag issues `brunel:ready` in GitHub (Brunel creates the label for you when the repo is connected)
+4. Log in to GitHub with the [GitHub CLI](https://cli.github.com): `gh auth login && gh auth setup-git`
+5. Run `brunel worker:start` in your repo
+6. Tag issues `brunel:ready` in GitHub (Brunel creates the label for you when the repo is connected)
 
 Go to [brunel.dev](https://brunel.dev) and find your repo in the dashboard to see the status of tasks and workers.
 
