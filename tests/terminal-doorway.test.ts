@@ -27,9 +27,21 @@ function listTs(dir: string): string[] {
   });
 }
 
-const files = listTs(agentDir)
-  .map((path) => ({ name: relative(agentDir, path), text: readFileSync(path, "utf8") }))
-  .filter((f) => !DOORWAY.includes(f.name));
+const allFiles = listTs(agentDir).map((path) => ({
+  name: relative(agentDir, path),
+  text: readFileSync(path, "utf8"),
+}));
+const files = allFiles.filter((f) => !DOORWAY.includes(f.name));
+
+/** The only file allowed to construct a `LiveRegion`: there is one region, the display's. */
+const REGION_OWNER = "views/display.ts";
+const CONSTRUCTS_REGION = /\bnew\s+LiveRegion\b/;
+
+function hitsFor(pattern: RegExp, scanned: { name: string; text: string }[]): string[] {
+  return scanned.flatMap((f) =>
+    f.text.split("\n").flatMap((line, i) => (pattern.test(line) ? [`${f.name}:${i + 1}: ${line.trim()}`] : [])),
+  );
+}
 
 /** Escape introducer as written in TS source: \x1b, \u001b, \u{1b} or \033. */
 const ESC = String.raw`\\(?:x1b|u001b|u\{1b\}|033)`;
@@ -60,12 +72,19 @@ describe("single terminal-drawing doorway", () => {
 
   for (const { what, pattern } of RULES) {
     it(`no file under src/agent/ outside Display and LiveRegion contains ${what}`, () => {
-      const hits = files.flatMap((f) =>
-        f.text.split("\n").flatMap((line, i) => (pattern.test(line) ? [`${f.name}:${i + 1}: ${line.trim()}`] : [])),
-      );
-      expect(hits).toEqual([]);
+      expect(hitsFor(pattern, files)).toEqual([]);
     });
   }
+
+  it("only Display constructs a LiveRegion", () => {
+    // A second region would be a second owner of the bottom of the screen.
+    expect(hitsFor(CONSTRUCTS_REGION, allFiles.filter((f) => f.name !== REGION_OWNER))).toEqual([]);
+    // Guard against the check passing vacuously.
+    expect(hitsFor(CONSTRUCTS_REGION, allFiles.filter((f) => f.name === REGION_OWNER))).toHaveLength(1);
+    expect(CONSTRUCTS_REGION.test("const r = new LiveRegion(() => 80);")).toBe(true);
+    expect(CONSTRUCTS_REGION.test("new  LiveRegion(cols)")).toBe(true);
+    expect(CONSTRUCTS_REGION.test("region: LiveRegion")).toBe(false);
+  });
 
   it("the rules catch what they are meant to", () => {
     const matches = (src: string) => RULES.some(({ pattern }) => pattern.test(src));
