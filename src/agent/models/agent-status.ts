@@ -29,7 +29,8 @@ const WORKER_NAMES = [
 
 // ── Worker status types ────────────────────────────────────────────────────────
 
-export type WorkerConnectionStatus = "connected" | "disconnected" | "reconnecting" | "handshaking";
+/** "paused": disconnected until the user fixes their GitHub token (see WorkerController.pauseForAuth). */
+export type WorkerConnectionStatus = "connected" | "disconnected" | "reconnecting" | "handshaking" | "paused";
 
 export type WorkerStatusPatch = {
   connectionStatus?: WorkerConnectionStatus;

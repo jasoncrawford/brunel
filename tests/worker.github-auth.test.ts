@@ -109,16 +109,16 @@ describe("worker_hello", () => {
   it("advertises the github_app_auth capability", async () => {
     await startRegistered();
     const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
-    expect(hello?.capabilities).toEqual(["github_app_auth"]);
+    expect(hello?.capabilities).toEqual(["github_app_auth", "auth_recovery"]);
   });
 
-  it("advertises no capabilities without GithubAppAuth", async () => {
+  it("doesn't advertise github_app_auth without GithubAppAuth", async () => {
     worker = new WorkerController(status, display, { pick: vi.fn() } as unknown as Picker, undefined, "owner/repo", {
       wsFactory: vi.fn().mockReturnValue(fakeWs),
     });
     await startRegistered();
     const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
-    expect(hello?.capabilities).toBeUndefined();
+    expect(hello?.capabilities).toEqual(["auth_recovery"]);
   });
 });
 

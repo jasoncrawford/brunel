@@ -1542,4 +1542,122 @@ describe("GitHub token auth in worker_hello", () => {
     expect(msg.type).toBe("foreman_error");
     if (msg.type === "foreman_error") expect(msg.fatal).toBe(true);
   });
+  describe("auth failure kinds (auth_recovery workers)", () => {
+    async function setupAppRepo(name: string, installId: number): Promise<void> {
+      getConfig().appId = "app-1";
+      getConfig().appPrivateKey = makeTestPrivateKey();
+      const { repo } = await seedRepoWithInstallation(name, installId);
+      await repo.activate();
+    }
+
+    async function helloError(repo: string, workerId: string, extra: Record<string, unknown> = {}) {
+      const ws = await connect();
+      const q = makeQueue(ws);
+      send(ws, { type: "worker_hello", repo, workerId, status: "ready", githubToken: "ghp_personal", ...extra });
+      const msg = await q.next();
+      expect(msg.type).toBe("foreman_error");
+      return msg as Extract<Wire.ForemanMessage, { type: "foreman_error" }>;
+    }
+
+    it("reports a token GitHub rejects (401) as a recoverable auth_rejected", async () => {
+      await setupAppRepo("auth-owner/rejected-repo", 801);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 401 } as any);
+      const msg = await helloError("auth-owner/rejected-repo", "w-kind-1", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_rejected");
+      expect(msg.message).toContain("gh auth login");
+      expect(Worker.fromRegistry("w-kind-1")).toBeUndefined();
+    });
+
+    it("reports a GitHub server error while checking the token as auth_unavailable", async () => {
+      await setupAppRepo("auth-owner/outage-repo", 802);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as any);
+      const msg = await helloError("auth-owner/outage-repo", "w-kind-2", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+    });
+
+    it("reports a network error while checking the token as auth_unavailable", async () => {
+      await setupAppRepo("auth-owner/network-repo", 803);
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError("fetch failed"));
+      const msg = await helloError("auth-owner/network-repo", "w-kind-3", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+    });
+
+    it("reports a failure to mint the foreman's installation token as auth_unavailable", async () => {
+      await setupAppRepo("auth-owner/mint-repo", 804);
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ login: "alice", id: 1 }) } as any)
+        .mockResolvedValueOnce({ ok: false, status: 500 } as any);
+      const msg = await helloError("auth-owner/mint-repo", "w-kind-4", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+    });
+
+    it.each([
+      ["minting the installation token (App uninstalled)", [{ ok: false, status: 404 }], 809],
+      ["the permission check", [{ ok: true, json: async () => ({ token: "ghs_inst" }) }, { ok: false, status: 404 }], 810],
+    ])("keeps a 404 from %s fatal, since retrying can't fix it", async (_label, responses, installId) => {
+      const repoName = `auth-owner/gone-${installId}`;
+      await setupAppRepo(repoName, installId);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ login: "alice", id: 1 }) } as any);
+      for (const r of responses) vi.mocked(fetch).mockResolvedValueOnce(r as any);
+      const msg = await helloError(repoName, `w-kind-${installId}`, { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(true);
+      expect(msg.code).toBeUndefined();
+    });
+
+    it("treats GitHub rate limiting (429) as auth_unavailable", async () => {
+      await setupAppRepo("auth-owner/rate-repo", 811);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 429 } as any);
+      const msg = await helloError("auth-owner/rate-repo", "w-kind-811", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+    });
+
+    it("keeps a real lack of push access fatal", async () => {
+      await setupAppRepo("auth-owner/no-push-repo", 805);
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ login: "alice", id: 1 }) } as any)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ token: "ghs_inst" }) } as any)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ permission: "read" }) } as any);
+      const msg = await helloError("auth-owner/no-push-repo", "w-kind-5", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(true);
+      expect(msg.code).toBeUndefined();
+    });
+
+    it("keeps transient failures fatal for workers without auth_recovery", async () => {
+      await setupAppRepo("auth-owner/old-worker-repo", 806);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503 } as any);
+      const msg = await helloError("auth-owner/old-worker-repo", "w-kind-6");
+      expect(msg.fatal).toBe(true);
+      expect(msg.code).toBeUndefined();
+    });
+
+    it.each([
+      ["with auth_recovery", ["auth_recovery"], false, "auth_missing", 807],
+      ["without auth_recovery", undefined, true, undefined, 808],
+    ])("tells a worker with no token to run gh auth login (%s)", async (_label, capabilities, fatal, code, installId) => {
+      const repoName = `auth-owner/missing-token-repo-${installId}`;
+      await setupAppRepo(repoName, installId);
+      const srv = http.createServer();
+      const { wss: secretWss } = new ForemanWss({ server: srv, config: { ...defaultCfg, workerSecret: "s3cr3t" } });
+      const p = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+      const ws = await connectWorker(p);
+      try {
+        send(ws, { type: "worker_hello", repo: repoName, workerId: `w-kind-${installId}`, status: "ready", ...(capabilities && { capabilities }) });
+        const msg = await nextMsg(ws);
+        expect(msg.type).toBe("foreman_error");
+        if (msg.type === "foreman_error") {
+          expect(msg.fatal).toBe(fatal);
+          expect(msg.code).toBe(code);
+          expect(msg.message).toContain("gh auth login");
+        }
+      } finally {
+        await closeClient(ws);
+        await new Promise<void>((r) => secretWss.close(() => srv.close(() => r())));
+      }
+    });
+  });
 });

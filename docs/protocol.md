@@ -14,7 +14,21 @@ Every `worker_hello` includes a `repo` field (owner/name parsed from `git remote
 
 **Worker authentication** uses one of two paths, evaluated after repo resolution:
 - **GitHub token auth** (preferred): if `worker_hello` carries a `githubToken` and the App is configured (`appId` + `appPrivateKey`), the foreman checks for a repo installation. If the repo has no `installationId`, the foreman checks for an org-level `Installation` whose `accountLogin` matches the repo owner (lazy activation for org installs). If one is found, the repo is linked, activated, and tasks are seeded before auth proceeds. If no installation exists at any level, the foreman sends a fatal `foreman_error` directing the user to install the App. If an installation is found, the foreman calls `GET /user` with the worker token to get the login, then `GET /repos/.../collaborators/{login}/permission` with a minted installation token. Workers without `push` or `admin` receive a fatal `foreman_error`.
-- **Worker secret fallback**: if `githubToken` is absent or the App is not configured, the foreman falls back to comparing `msg.workerSecret` against `config.workerSecret` (no-op when neither is set).
+- **Worker secret fallback**: if `githubToken` is absent or the App is not configured, the foreman falls back to comparing `msg.workerSecret` against `config.workerSecret` (no-op when neither is set). If the worker sent no token and the App is configured, a mismatch is reported as a missing token ("run `gh auth login`"), not as an invalid secret.
+
+The worker resolves its token (config/env, else `gh auth token` with a timeout) afresh for every hello, so a token refreshed with `gh auth login` is picked up on the next connect.
+
+### Recovering from auth failures
+
+A worker that advertises the `auth_recovery` capability gets auth failures at hello as a **non-fatal** `foreman_error` with a `code` (`Wire.AuthErrorCode`); older workers get the same failures as fatal errors. The foreman doesn't register the worker in either case.
+
+| `code` | Cause | Worker |
+|---|---|---|
+| `auth_unavailable` | GitHub or the network failed while checking the token: a network error, a 5xx or a 429 (from `GET /user`, minting the foreman's installation token, or the permission check) | Closes the socket and reconnects with the normal backoff. |
+| `auth_rejected` | `GET /user` returned 401 | The first time since the last `hello_ack`, reconnects at once with a freshly resolved token; after that, pauses. |
+| `auth_missing` | No token, the App is configured, and the worker secret doesn't match | Pauses. |
+
+While paused, the worker is disconnected but keeps its task, workspace and conversation (a running query is not aborted), and the status bar says to run `gh auth login`. It checks for a new token every few seconds and reconnects with a normal hello (e.g. `assigned`, resuming the task) once it finds a token different from the one that was rejected; `/worker:reconnect` retries at once. Meanwhile it reads as disconnected to the foreman, like any dropped worker. A real lack of push access, a repo without the App installed, and any other GitHub error (e.g. a 404 because the App was uninstalled) stay fatal, since retrying can't fix them. If the token comes from `GITHUB_TOKEN`, polling can't find a new one: the user fixes it and restarts.
 
 ## Acting as the bot
 
@@ -57,4 +71,4 @@ Worker connectivity is derived from the socket, never stored in memory: a regist
 
 ## Errors
 
-If a catastrophic error occurs, the foreman sends `foreman_error` (`{ type, message, fatal }`). `fatal: true` causes the worker to stop reconnecting and return to interactive REPL mode.
+If a catastrophic error occurs, the foreman sends `foreman_error` (`{ type, message, fatal, code? }`). `fatal: true` causes the worker to stop reconnecting and return to interactive REPL mode. A non-fatal error with a `code` is a recoverable auth failure (see [Recovering from auth failures](#recovering-from-auth-failures)); other non-fatal errors are just shown.

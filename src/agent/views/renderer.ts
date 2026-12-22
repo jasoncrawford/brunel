@@ -598,6 +598,7 @@ export class Renderer {
       status.connectionStatus === "connected"    ? "Connected" :
       status.connectionStatus === "handshaking"  ? "Handshaking..." :
       status.connectionStatus === "reconnecting" ? "Reconnecting..." :
+      status.connectionStatus === "paused"       ? "Paused: run gh auth login" :
       retryInSeconds != null                     ? `Disconnected${codeStr}. Retrying in ${retryInSeconds}s` :
                                                    `Disconnected${codeStr}`;
     const eventsStr = status.eventsPaused

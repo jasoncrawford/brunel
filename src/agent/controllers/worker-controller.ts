@@ -47,11 +47,18 @@ export type QueuedPrompt = { prompt: string; fresh: boolean };
 export type WorkerControllerOptions = {
   /** Inject a WS factory (default: builds from config in start()). */
   wsFactory?: WsFactory;
-  /** GitHub token to include in worker_hello for the foreman. */
-  githubToken?: string;
+  /** Where to get the GitHub token sent in worker_hello. Resolved afresh for
+   *  every hello, so a token refreshed with `gh auth login` is picked up. */
+  githubToken?: GithubTokenSource;
   /** Bot credentials manager: applied while a task is assigned, cleared when it ends. */
   githubAppAuth?: GithubAppAuth;
 };
+
+/** Resolves the user's current GitHub token, or null if there is none. */
+export type GithubTokenSource = { resolve(): Promise<string | null> };
+
+/** How often a worker paused on auth checks whether a new token is available. */
+const AUTH_PAUSE_POLL_MS = 5_000;
 
 /** How long to wait for the foreman's github_token reply before giving up. */
 const GITHUB_TOKEN_REQUEST_TIMEOUT_MS = 15_000;
@@ -186,6 +193,13 @@ export class WorkerController extends EventEmitter {
   // "ready" ack announces the waiting state; later ones (reconnects) stay silent.
   private _hasConnected = false;
   private _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  // Auth recovery (see handleAuthError): the token sent in the latest hello,
+  // auth_rejected replies since the last hello_ack, and, while paused waiting
+  // for the user to fix their token, the token that didn't work.
+  private _helloToken: string | undefined;
+  private _authRejections = 0;
+  private _authPause: { failedToken: string | undefined } | undefined;
+  private _authPollTimer: ReturnType<typeof setTimeout> | null = null;
   // ── Reserved state ────────────────────────────────────────────────────────
   private _isReserved = false;
 
@@ -243,6 +257,8 @@ export class WorkerController extends EventEmitter {
    * foreman hasn't answered with hello_ack yet. Reconnects don't count.
    */
   get isStarting(): boolean { return this._isActive && !this._hasConnected; }
+  /** True while disconnected waiting for the user to fix their GitHub token. */
+  get isPaused(): boolean { return this._authPause !== undefined; }
   /** True when the worker has been reserved (waiting but not auto-assignable). */
   get isReserved(): boolean { return this._isReserved; }
   /** True when event auto-processing is paused (after ^C or first keystroke). */
@@ -838,7 +854,13 @@ export class WorkerController extends EventEmitter {
         }
         if (!await this.prepareForNewTask(signal)) return undefined;
         this.sendWorkerReady();
-        this.transitionToIdle();
+        if (this.ws?.readyState === WebSocket.OPEN && this.connectionState === "registered") {
+          this.transitionToIdle();
+        } else {
+          // Not connected (e.g. paused on auth, or backing off): the hello sent
+          // on reconnect says "ready", and hello_ack enters waiting then.
+          this._setIdleState();
+        }
         return undefined;
       },
     });
@@ -941,6 +963,7 @@ export class WorkerController extends EventEmitter {
           return undefined;
         }
         this.display.print(c.sageGreen("Reconnecting..."));
+        this.clearAuthPause();
         this.forceReconnect();
         return undefined;
       },
@@ -957,6 +980,7 @@ export class WorkerController extends EventEmitter {
    */
   private _deactivate(): void {
     this._isActive = false;
+    this.clearAuthPause();
     this.agentStatus.setWorkerModeActive(false);
     this.agentStatus.update({ connectionStatus: "disconnected", reconnectAt: undefined });
   }
@@ -980,6 +1004,7 @@ export class WorkerController extends EventEmitter {
     this.connectionState = "registered";
     this.bufferedMessages = [];
     this.reconnectAttempts = 0;
+    this._authRejections = 0;
     this._hasConnected = false;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
@@ -1111,33 +1136,20 @@ export class WorkerController extends EventEmitter {
     };
 
     ws.on("open", () => {
-      // If reserved, or a claim is pending, connect as "reserved" so the foreman doesn't
-      // auto-assign while we're about to claim a specific task. After hello_ack,
-      // transitionToRegistered() will send the claim_task message automatically.
-      // Do NOT put _pendingClaim in the hello — it will be sent as claim_task.
-      const hasPendingClaim = !!this._pendingClaim;
-      const isAssigned = !!this.currentTaskId;
-      // A pending claim means we're reserved until a task is assigned, so a
-      // failed claim leaves us reserved on both sides.
-      if (hasPendingClaim && !isAssigned) this._markReserved();
-      const status = isAssigned ? "assigned" as const
-        : this._isReserved ? "reserved" as const
-        : "ready" as const;
-      ws.send(JSON.stringify({
-        type: "worker_hello",
-        workerId: this.agentStatus.agentId,
-        repo: this.repo,
-        ...(this.currentTaskId !== undefined && { taskId: this.currentTaskId }),
-        status,
-        ...(isAssigned && this.lastSeenEventSeqId !== undefined && { lastSeenEventSeqId: this.lastSeenEventSeqId }),
-        ...(this.options?.githubToken !== undefined && { githubToken: this.options.githubToken }),
-        version: PACKAGE_VERSION,
-        protocolVersion: Wire.PROTOCOL_VERSION,
-        ...(this.options?.githubAppAuth && { capabilities: ["github_app_auth"] }),
-      } satisfies Wire.WorkerMessage));
-
+      // Handshake in progress: hold task messages until hello_ack.
       this.connectionState = "hello_sent";
       this.agentStatus.update({ connectionStatus: "handshaking" });
+      // Resolve the token afresh for every hello, so a token the user refreshed
+      // (e.g. with `gh auth login`) is picked up on the next connect.
+      const source = this.options?.githubToken;
+      if (!source) {
+        this.sendHello(ws, undefined);
+      } else {
+        void source.resolve().catch(() => null).then((token) => {
+          // The socket may have closed or been replaced while the token resolved.
+          if (ws === this.ws && ws.readyState === WebSocket.OPEN) this.sendHello(ws, token ?? undefined);
+        });
+      }
 
       // Heartbeat: detect silent connection drops (network loss, laptop sleep, etc.)
       // Each tick sends a ping. If no pong/ping arrives before the next tick, the
@@ -1202,6 +1214,105 @@ export class WorkerController extends EventEmitter {
     });
   }
 
+  private sendHello(ws: WebSocket, githubToken: string | undefined): void {
+    // If reserved, or a claim is pending, connect as "reserved" so the foreman doesn't
+    // auto-assign while we're about to claim a specific task. After hello_ack,
+    // transitionToRegistered() will send the claim_task message automatically.
+    // Do NOT put _pendingClaim in the hello — it will be sent as claim_task.
+    const hasPendingClaim = !!this._pendingClaim;
+    const isAssigned = !!this.currentTaskId;
+    // A pending claim means we're reserved until a task is assigned, so a
+    // failed claim leaves us reserved on both sides.
+    if (hasPendingClaim && !isAssigned) this._markReserved();
+    const status = isAssigned ? "assigned" as const
+      : this._isReserved ? "reserved" as const
+      : "ready" as const;
+    const capabilities: Wire.WorkerCapability[] = this.options?.githubAppAuth
+      ? ["github_app_auth", "auth_recovery"]
+      : ["auth_recovery"];
+    this._helloToken = githubToken;
+    ws.send(JSON.stringify({
+      type: "worker_hello",
+      workerId: this.agentStatus.agentId,
+      repo: this.repo,
+      ...(this.currentTaskId !== undefined && { taskId: this.currentTaskId }),
+      status,
+      ...(isAssigned && this.lastSeenEventSeqId !== undefined && { lastSeenEventSeqId: this.lastSeenEventSeqId }),
+      ...(githubToken !== undefined && { githubToken }),
+      version: PACKAGE_VERSION,
+      protocolVersion: Wire.PROTOCOL_VERSION,
+      capabilities,
+    } satisfies Wire.WorkerMessage));
+  }
+
+  /**
+   * Recover from a failed hello authentication (a non-fatal foreman_error with
+   * a code; see docs/protocol.md). The foreman couldn't check the token →
+   * reconnect with the normal backoff. The token was rejected → retry once at
+   * once with a freshly resolved token, then pause. No token → pause.
+   */
+  private handleAuthError(code: Wire.AuthErrorCode): void {
+    if (code === "auth_unavailable") {
+      this.ws?.close(); // the close handler schedules a reconnect with backoff
+      return;
+    }
+    if (code === "auth_rejected" && ++this._authRejections === 1) {
+      this.forceReconnect();
+      return;
+    }
+    this.pauseForAuth(code);
+  }
+
+  /**
+   * Disconnect and wait for the user to fix their GitHub token, keeping the
+   * task, workspace and conversation. Polls for a new token and reconnects
+   * (with a normal hello) once one appears; /worker:reconnect retries at once.
+   */
+  private pauseForAuth(code: "auth_rejected" | "auth_missing"): void {
+    this._authPause = { failedToken: code === "auth_rejected" ? this._helloToken : undefined };
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    // Detach first so the close handler treats the socket as stale and doesn't reconnect.
+    const oldWs = this.ws;
+    this.ws = undefined;
+    oldWs?.close();
+    this.agentStatus.update({ connectionStatus: "paused", reconnectAt: undefined });
+    const problem = code === "auth_rejected" ? "Your GitHub token was rejected." : "No GitHub token found.";
+    this.display.print(c.amber(
+      `${problem} Run \`gh auth login\` in another terminal: worker mode is paused and will reconnect ` +
+      "once it finds a new token (or run /worker:reconnect). Your task and conversation are kept. " +
+      "If the token comes from GITHUB_TOKEN, fix it and restart brunel instead.",
+    ));
+    this.scheduleAuthPoll();
+  }
+
+  private scheduleAuthPoll(): void {
+    const pause = this._authPause;
+    this._authPollTimer = setTimeout(() => {
+      this._authPollTimer = null;
+      void this.options?.githubToken?.resolve().catch(() => null).then((token) => {
+        // Resumed, stopped, or paused afresh (with its own poll) meanwhile.
+        if (this._authPause !== pause || !this._isActive) return;
+        if (token && token !== pause!.failedToken) {
+          this.clearAuthPause();
+          this.connect();
+        } else {
+          this.scheduleAuthPoll();
+        }
+      });
+    }, AUTH_PAUSE_POLL_MS);
+  }
+
+  private clearAuthPause(): void {
+    this._authPause = undefined;
+    if (this._authPollTimer) {
+      clearTimeout(this._authPollTimer);
+      this._authPollTimer = null;
+    }
+  }
+
   /**
    * Cancel any pending backoff timer, tear down the current socket, and
    * immediately open a fresh connection. Called by /worker:reconnect.
@@ -1238,6 +1349,8 @@ export class WorkerController extends EventEmitter {
         this.ws?.close();
         void this.clearGithubAuth();
         this.emit("fatal");
+      } else if (msg.code) {
+        this.handleAuthError(msg.code);
       }
       return;
     }
@@ -1258,6 +1371,7 @@ export class WorkerController extends EventEmitter {
 
     if (msg.type === "hello_ack") {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
+      this._authRejections = 0;
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;
       if (msg.status === "cancelled") {
