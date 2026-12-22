@@ -263,28 +263,45 @@ export class WorkerController {
           log(`[worker ${shortWorkerId(workerId)}] ERROR loading issues for ${msg.repo}: ${fmtError(err)}`);
         }
       }
-      let authorized: boolean;
+      let installation: Installation | null;
       try {
-        const installation = await repo.installation;
-        if (!installation) {
-          // Retrying can't fix a link to an installation we have no record of.
-          this.messenger.sendError(ws, "GitHub token auth failed: installation record not found", true, workerId, repo.id);
-          return;
-        }
-        const client = new GithubClient(msg.repo, installation.githubId);
-        githubUser = await client.fetchUser(msg.githubToken!);
-        authorized = await client.verifyPushAccess(githubUser.login);
+        installation = await repo.installation;
       } catch (err) {
-        log(`[worker ${shortWorkerId(workerId)}] GitHub token auth error: ${fmtError(err)}`);
-        // A 401 from GET /user means the token itself is bad. A network error,
-        // 5xx or rate limit is worth retrying. Any other GitHub error (e.g. the
-        // App was uninstalled) won't fix itself, so it stays fatal.
+        log(`[worker ${shortWorkerId(workerId)}] installation lookup error: ${fmtError(err)}`);
+        this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not look up its GitHub App installation: ${fmtError(err)}`, workerId, repo.id);
+        return;
+      }
+      if (!installation) {
+        // Retrying can't fix a link to an installation we have no record of.
+        this.messenger.sendError(ws, "GitHub token auth failed: installation record not found", true, workerId, repo.id);
+        return;
+      }
+      const client = new GithubClient(msg.repo, installation.githubId);
+      try {
+        githubUser = await client.fetchUser(msg.githubToken);
+      } catch (err) {
+        log(`[worker ${shortWorkerId(workerId)}] GitHub token auth error (GET /user): ${fmtError(err)}`);
+        // A 401 from GET /user means the user's token itself is bad.
         if (err instanceof GithubApiError && err.status === 401) {
           this.sendAuthError(ws, msg, "auth_rejected", "GitHub rejected your token. Run `gh auth login` (or update GITHUB_TOKEN and restart) to fix it.", workerId, repo.id);
-        } else if (!(err instanceof GithubApiError) || err.status >= 500 || err.status === 429) {
+        } else if (isRetryableGithubError(err)) {
           this.sendAuthError(ws, msg, "auth_unavailable", `Could not check your GitHub token: ${fmtError(err)}`, workerId, repo.id);
         } else {
           this.messenger.sendError(ws, `GitHub token auth failed: ${fmtError(err)}`, true, workerId, repo.id);
+        }
+        return;
+      }
+      let authorized: boolean;
+      try {
+        authorized = await client.verifyPushAccess(githubUser.login);
+      } catch (err) {
+        // This call uses the foreman's own installation token, so a failure is
+        // never the user's token's fault: don't tell them to log in again.
+        log(`[worker ${shortWorkerId(workerId)}] GitHub repo access check error: ${fmtError(err)}`);
+        if (isRetryableGithubError(err)) {
+          this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not check your repo access: ${fmtError(err)}`, workerId, repo.id);
+        } else {
+          this.messenger.sendError(ws, `The foreman could not check your repo access (a problem with the foreman's GitHub App setup, not your token): ${fmtError(err)}`, true, workerId, repo.id);
         }
         return;
       }
@@ -634,4 +651,13 @@ export class WorkerController {
   private _workerLog(wid: string, line: string): void {
     log(`[worker ${shortWorkerId(wid)}] ${line}`);
   }
+}
+
+/**
+ * A network error, GitHub server error or rate limit may clear up on its own,
+ * so it's worth retrying. Any other GitHub error (e.g. the App was
+ * uninstalled) won't fix itself.
+ */
+function isRetryableGithubError(err: unknown): boolean {
+  return !(err instanceof GithubApiError) || err.status >= 500 || err.rateLimited;
 }
