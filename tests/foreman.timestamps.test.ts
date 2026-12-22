@@ -4,7 +4,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import http from "http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -14,6 +13,8 @@ import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 import { waitUntil } from "./helpers/wait.js";
+import { startServer } from "./helpers/server.js";
+import { connectWorker, nextMsg, send } from "./helpers/ws.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -30,24 +31,6 @@ async function registerReady(
   await Task.upsert(taskId, issueNumber, repoSlug, title, body, labels);
   tm.trackIssue(issueNumber);
   tm.markBlockersLoaded(issueNumber);
-}
-
-function connectWorker(port: number): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
-    ws.once("error", reject);
-  });
-}
-
-function nextMsg(ws: WebSocket): Promise<Wire.ForemanMessage> {
-  return new Promise((resolve) => {
-    ws.once("message", (data) => resolve(JSON.parse(data.toString())));
-  });
-}
-
-function send(ws: WebSocket, msg: object) {
-  ws.send(JSON.stringify(msg));
 }
 
 /** Collects messages until predicate returns true; resolves with the matching message. */
@@ -99,12 +82,7 @@ beforeEach(async () => {
   foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
   ({ wss } = foremanWss);
 
-  return new Promise<void>((resolve) => {
-    httpServer.listen(0, () => {
-      port = (httpServer.address() as AddressInfo).port;
-      resolve();
-    });
-  });
+  port = await startServer(httpServer);
 });
 
 afterEach(() => {

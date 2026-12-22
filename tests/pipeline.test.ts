@@ -16,8 +16,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import http from "http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
-import * as Wire from "../shared/wire.js";
 import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -26,7 +24,8 @@ import { initDb } from "../src/foreman/clients/db-client.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { createTestSupabase } from "./helpers/db.js";
 import { createTestTaskManager, findTask } from "./helpers/task.js";
-import { roundTrip, spyOnNextDepsLoadedAssignPass } from "./helpers/ws.js";
+import { connectWorker, makeQueue, roundTrip, send, spyOnNextDepsLoadedAssignPass } from "./helpers/ws.js";
+import { startServer } from "./helpers/server.js";
 
 // ── One-time setup ────────────────────────────────────────────────────────────
 
@@ -35,39 +34,6 @@ const supabase = createTestSupabase();
 initDb(supabase);
 
 // ── Generic helpers ───────────────────────────────────────────────────────────
-
-/** FIFO queue that buffers all incoming WebSocket messages. */
-function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMessage>; isEmpty: () => boolean } {
-  const pending: Wire.ForemanMessage[] = [];
-  const waiters: Array<(m: Wire.ForemanMessage) => void> = [];
-  ws.on("message", (data: Buffer | string) => {
-    const msg = JSON.parse(data.toString()) as Wire.ForemanMessage;
-    const waiter = waiters.shift();
-    if (waiter) waiter(msg);
-    else pending.push(msg);
-  });
-  return {
-    next(): Promise<Wire.ForemanMessage> {
-      if (pending.length > 0) return Promise.resolve(pending.shift()!);
-      return new Promise((r) => waiters.push(r));
-    },
-    isEmpty(): boolean {
-      return pending.length === 0;
-    },
-  };
-}
-
-function send(ws: WebSocket, msg: object) {
-  ws.send(JSON.stringify(msg));
-}
-
-function connectWorker(port: number): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
-    ws.once("error", reject);
-  });
-}
 
 /**
  * Polls an async predicate until it returns a truthy value.
@@ -220,16 +186,7 @@ async function buildForeman(): Promise<{
   const foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
   const { wss } = foremanWss;
 
-  // port is assigned synchronously when listen() resolves; we'll resolve it
-  // asynchronously below, but return the object immediately so the caller can
-  // await `teardown` in afterEach regardless.
-  let port = 0;
-  const ready = new Promise<void>((resolve) => {
-    httpServer.listen(0, () => {
-      port = (httpServer.address() as AddressInfo).port;
-      resolve();
-    });
-  });
+  const port = await startServer(httpServer);
 
   function connect(): Promise<WebSocket> {
     return connectWorker(port).then((ws) => {
@@ -256,12 +213,7 @@ async function buildForeman(): Promise<{
     });
   }
 
-  // Expose everything; caller must await `ready` before using `port`.
-  const result = { taskModel, httpServer, foremanWss, wss, port, openClients, connect, teardown };
-  // Patch port lazily via a getter so callers don't have to await ready separately
-  Object.defineProperty(result, "port", { get: () => port });
-  void ready; // ensure listen is called (it is already)
-  return result;
+  return { taskModel, httpServer, foremanWss, wss, port, openClients, connect, teardown };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -281,9 +233,6 @@ describe("pipeline: happy path and queued-then-assigned", () => {
       supabase.from("webhook_events").delete().in("task_id", ["42", "55"]),
     ]);
     foreman = await buildForeman();
-    await new Promise<void>((resolve) =>
-      foreman.httpServer.once("listening", resolve),
-    );
   });
 
   afterEach(async () => {
@@ -381,9 +330,6 @@ describe("pipeline: worker disconnect/reclaim", () => {
       supabase.from("webhook_events").delete().in("task_id", ["70"]),
     ]);
     foreman = await buildForeman();
-    await new Promise<void>((resolve) =>
-      foreman.httpServer.once("listening", resolve),
-    );
   });
 
   afterEach(async () => {
@@ -475,9 +421,6 @@ describe("pipeline: dependency blocking", () => {
       supabase.from("webhook_events").delete().in("task_id", ["91", "92"]),
     ]);
     foreman = await buildForeman();
-    await new Promise<void>((resolve) =>
-      foreman.httpServer.once("listening", resolve),
-    );
   });
 
   afterEach(async () => {
@@ -545,9 +488,6 @@ describe("pipeline: PR events forwarded and logged to DB", () => {
       supabase.from("foreman_messages").delete().eq("worker_id", "w-pr"),
     ]);
     foreman = await buildForeman();
-    await new Promise<void>((resolve) =>
-      foreman.httpServer.once("listening", resolve),
-    );
   });
 
   afterEach(async () => {

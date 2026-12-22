@@ -8,10 +8,17 @@ import type { WorkerController } from "../../src/foreman/controllers/worker-cont
 import * as Wire from "../../shared/wire.js";
 import { spyOnNextCall } from "./spy.js";
 
-export function connectWorker(port: number): Promise<WebSocket> {
+/**
+ * Opens a worker socket to the foreman on `port`. If `hello` is given, it is
+ * sent as soon as the socket opens, before the promise resolves.
+ */
+export function connectWorker(port: number, hello?: object): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
+    ws.once("open", () => {
+      if (hello) send(ws, hello);
+      resolve(ws);
+    });
     ws.once("error", reject);
   });
 }
@@ -22,8 +29,12 @@ export function nextMsg(ws: WebSocket): Promise<Wire.ForemanMessage> {
   });
 }
 
-/** FIFO queue that buffers all messages — safe against hello_ack + task_assigned in same TCP packet. */
-export function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMessage> } {
+/**
+ * FIFO queue that buffers all messages from now on — safe against hello_ack +
+ * task_assigned in the same TCP packet. `isEmpty()` reports whether every
+ * message received so far has been taken with `next()`.
+ */
+export function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMessage>; isEmpty: () => boolean } {
   const pending: Wire.ForemanMessage[] = [];
   const waiters: Array<(m: Wire.ForemanMessage) => void> = [];
   ws.on("message", (data: Buffer | string) => {
@@ -36,6 +47,9 @@ export function makeQueue(ws: WebSocket): { next: () => Promise<Wire.ForemanMess
     next(): Promise<Wire.ForemanMessage> {
       if (pending.length > 0) return Promise.resolve(pending.shift()!);
       return new Promise((r) => waiters.push(r));
+    },
+    isEmpty(): boolean {
+      return pending.length === 0;
     },
   };
 }

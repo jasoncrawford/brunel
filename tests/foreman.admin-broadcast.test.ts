@@ -11,7 +11,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import http from "http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -22,6 +21,8 @@ const defaultCfg = await loadDefaultConfig();
 import type { AdminWss } from "../src/foreman/servers/admin-ws.js";
 import type { LogEntry } from "../shared/wire.js";
 import { waitUntil } from "./helpers/wait.js";
+import { startServer } from "./helpers/server.js";
+import { connectWorker, send } from "./helpers/ws.js";
 
 // ── Mock AdminWss ─────────────────────────────────────────────────────────────
 
@@ -32,18 +33,6 @@ function makeMockAdminWss(): Pick<AdminWss, "broadcastLogEvent"> {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function connectWorker(port: number): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => resolve(ws));
-    ws.once("error", reject);
-  });
-}
-
-function send(ws: WebSocket, msg: object) {
-  ws.send(JSON.stringify(msg));
-}
 
 // ── Test harness ──────────────────────────────────────────────────────────────
 
@@ -74,12 +63,7 @@ beforeEach(async () => {
   foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg, adminWss });
   ({ wss } = foremanWss);
 
-  return new Promise<void>((resolve) => {
-    httpServer.listen(0, () => {
-      port = (httpServer.address() as AddressInfo).port;
-      resolve();
-    });
-  });
+  port = await startServer(httpServer);
 });
 
 afterEach(() => {
