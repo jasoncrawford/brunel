@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { Picker, PickerCancelledError, PickerAbortedError } from "../src/agent/views/picker.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
+import { Input } from "../src/agent/views/input.js";
 import { getConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
@@ -84,21 +85,18 @@ describe("Picker bar management", () => {
 
 // ── Issue #832: status bar corruption when ask() is active ───────────────────
 //
-// Bug: when the picker runs while ask() owns the screen (e.g. SIGINT fires
-// during the "[agent] > " prompt), display.clearBar() exits early because
-// inputPrint is set. Picker options overwrite the status bar rows. After the
-// picker, drawBar() routes through the no-op inputPrint callback and never
-// redraws the status bar below the options.
+// Bug: when the picker ran while ask() owned the screen (e.g. SIGINT fired
+// during the "[agent] > " prompt), picker options overwrote the status bar
+// rows, and the bar was never redrawn below the options.
 //
 // Fix: Picker accepts an optional onStart callback called before startPicker().
-// The composition root wires this to input.cancel(), which nulls inputPrint so
-// startPicker() erases the old bar and stopPicker() redraws it below the options.
+// The composition root wires this to input.cancel(), which takes the prompt
+// off the screen so startPicker() erases the old bar and stopPicker() redraws
+// it below the options.
 //
-// Behavioral test: start a real persistent status bar, simulate ask() being
-// active, run a picker, then verify that the status bar text appears in stdout
-// *after* the picker options. Without the fix, stopPicker() routes through the
-// no-op inputPrint and never writes status bar text after the options — meaning
-// the bar was not redrawn below the picker (it was left on top of it, corrupted).
+// Behavioral test: start a real persistent status bar and a real ask(), run a
+// picker, then verify that the status bar text appears in stdout *after* the
+// picker options.
 
 describe("Picker: status bar not corrupted when ask() is active (issue #832)", () => {
   afterEach(() => {
@@ -120,23 +118,19 @@ describe("Picker: status bar not corrupted when ask() is active (issue #832)", (
     // the first 8 chars of the agentId) to stdout before the picker runs.
     display.startPersistentBar();
 
-    // Simulate ask() owning the screen: clearBar() and drawBar() become no-ops
-    // or route through these callbacks instead of writing bar text directly.
-    display.inputPrint = () => {};
+    // ask() owns the prompt, as it does at the "[agent] > " prompt.
+    const input = new Input(display);
+    void input.ask("\n[agent] > ");
 
-    // onStart tears down ask() state so clearBar()/drawBar() operate normally
-    const onStart = () => {
-      display.inputPrint = null;
-      display.inputStatus = null;
-      display.inputClear = null;
-    };
+    // As wired by the composition root.
+    const onStart = () => input.cancel();
 
     return { display, written, onStart };
   }
 
   // "status-b" is the first 8 chars of agentId "status-bar-test", which the
   // status bar renders as "worker status-b". It appears in stdout whenever
-  // drawBar() runs the normal (non-inputPrint) code path.
+  // the status layer is drawn.
   const BAR_MARKER = "status-b";
 
   it("pick(): status bar text appears after picker options in stdout", async () => {

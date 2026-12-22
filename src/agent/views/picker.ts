@@ -195,9 +195,9 @@ class MenuArea {
  *
  * The optional onStart callback is called at the very start of each pick method,
  * before display.startPicker(). The composition root wires this to
- * input.cancel() so that any active ask() prompt is torn down before the picker
- * renders — otherwise startPicker() can't erase the status bars while ask()
- * owns the screen, and picker options overwrite the status bar lines (issue #832).
+ * input.cancel() so that any active ask() prompt is taken off the screen before
+ * the picker renders; otherwise the prompt would be drawn again below the
+ * picker when the region resumes (issue #832).
  */
 export class Picker {
   constructor(private display?: PickerDisplay, private onStart?: () => void) {}

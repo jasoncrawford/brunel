@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { hardWrap, layout, truncate } from "./text-layout.js";
 
 // ── Frames ───────────────────────────────────────────────────────────────────
@@ -37,7 +38,6 @@ export type RenderFn = () => Frame;
 
 // ── LiveRegion ───────────────────────────────────────────────────────────────
 
-/** A line as it was written: the text sent to the terminal and how it was fitted. */
 /** A written row and a text offset in it. */
 interface CursorLine {
   index: number;
@@ -60,8 +60,12 @@ interface WrittenRow {
  *
  * When nothing in the frame supplies a cursor, the cursor is parked, hidden,
  * at the start of the region's first row.
+ *
+ * Emits "print" after output has been printed above the region and before
+ * the region is redrawn below it, so a layer can change what it renders in
+ * response (the prompt drops its blank prefix row once output is above it).
  */
-export class LiveRegion {
+export class LiveRegion extends EventEmitter {
   private readonly _layers = new Map<Layer, RenderFn>();
   /** The rows last written, or [] when nothing of ours is on screen. */
   private _drawn: WrittenRow[] = [];
@@ -77,7 +81,7 @@ export class LiveRegion {
   private _listening = false;
   private readonly _onResize = () => this._handleResize();
 
-  constructor(private readonly _getColumns: () => number) {}
+  constructor(private readonly _getColumns: () => number) { super(); }
 
   /** Register (or replace) the render function of a layer. */
   setLayer(layer: Layer, render: RenderFn): void {
@@ -119,6 +123,7 @@ export class LiveRegion {
     if (this._suspended) { write(); return; }
     this.erase();
     write();
+    this.emit("print");
     this.redraw();
   }
 
@@ -134,9 +139,8 @@ export class LiveRegion {
 
   /**
    * Hand the bottom of the screen to a view that still draws itself (the
-   * transitional adapter for Input and Picker). The region stops drawing
-   * until `resume()`. It doesn't erase what it drew: Input draws over it.
-   * Call `erase()` first if the other view expects a clear screen.
+   * transitional adapter for Picker). The region stops drawing until
+   * `resume()`. It doesn't erase what it drew: call `erase()` first.
    */
   suspend(): void {
     this._suspended = true;
@@ -153,20 +157,6 @@ export class LiveRegion {
     this._forget();
     // The other view may have shown or hidden the cursor.
     this._cursorHidden = null;
-  }
-
-  /**
-   * The text of the region's status layer, formatted for a view that draws
-   * itself (the transitional adapter): a blank separator row and each status
-   * line, each preceded by "\r\n". Returns the text and its row count.
-   */
-  renderStatusRows(): { text: string; rows: number } {
-    const cols = this._getColumns();
-    const render = this._layers.get("status");
-    const lines = render ? render().lines.flatMap(l => fitLine(l, cols)) : [];
-    if (lines.length === 0) return { text: "", rows: 0 };
-    const all = [{ text: "", terminalWrapped: false }, ...lines];
-    return { text: all.map(r => "\r\n" + finishRow(r.text)).join(""), rows: all.length };
   }
 
   /**

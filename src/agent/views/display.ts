@@ -29,12 +29,11 @@ const VERBOSE_PREFIX_LEN = 9;
  * The two status bars are a layer of the live region: startBar()/stopBar()
  * for the animated query-progress bar and startPersistentBar()/
  * stopPersistentBar() for the persistent worker status bar only update state
- * and ask the region to redraw, as does an agentStatus "change".
+ * and ask the region to redraw, as does an agentStatus "change". Input
+ * registers its prompt and suggestions as layers of the same region.
  *
- * Transitional adapter: Input and Picker still draw themselves. While either
- * is active (the inputPrint/inputClear/inputStatus callbacks are set, or
- * between startPicker() and stopPicker()) the region is suspended, and Input
- * draws the status bars itself with drawRaw().
+ * Transitional adapter: Picker still draws itself. Between startPicker() and
+ * stopPicker() the region is suspended.
  */
 export class Display {
   /** The color object, exposed as an instance property for convenience. */
@@ -67,44 +66,6 @@ export class Display {
   // ── Persistent (worker) bar ────────────────────────────────────────────────
   /** Whether the persistent worker status bar is currently active. */
   persistentActive = false;
-
-  // ── Transitional adapter for Input and Picker ──────────────────────────────
-  // They still draw themselves; while either owns the screen the region is
-  // suspended. Removed once they render through the region (#1380, #1381).
-
-  /** Set while a Picker is active. */
-  private _pickerActive = false;
-  private _inputPrint: (() => void) | null = null;
-  private _inputStatus: (() => void) | null = null;
-  private _inputClear: (() => void) | null = null;
-
-  // Registered by ask() while it is active. print() routes through these so
-  // output doesn't corrupt the interactive prompt/suggestion area.
-
-  /** Fired after print() writes output, at a fresh line: ask() redraws its prompt there. */
-  get inputPrint(): (() => void) | null { return this._inputPrint; }
-  set inputPrint(fn: (() => void) | null) { this._inputPrint = fn; this._syncSuspended(); }
-  /** Called while the cursor is in the prompt: ask() redraws in place with the status bars below. */
-  get inputStatus(): (() => void) | null { return this._inputStatus; }
-  set inputStatus(fn: (() => void) | null) { this._inputStatus = fn; this._syncSuspended(); }
-  /** Called by print() before writing output, to clear the prompt area (see issue #418). */
-  get inputClear(): (() => void) | null { return this._inputClear; }
-  set inputClear(fn: (() => void) | null) { this._inputClear = fn; this._syncSuspended(); }
-
-  /** Whether Input or a Picker is drawing the bottom of the screen itself. */
-  private get _adapterActive(): boolean {
-    return !!(this._inputPrint || this._inputStatus || this._inputClear) || this._pickerActive;
-  }
-
-  /**
-   * Suspend the region when Input or a Picker takes the screen, and resume it
-   * when they give it back. Both leave the cursor at the start of a row with
-   * nothing below it when they finish, which is what resume() expects.
-   */
-  private _syncSuspended(): void {
-    if (this._adapterActive) this.region.suspend();
-    else this.region.resume();
-  }
 
   constructor(readonly config: BrunelConfig, readonly agentStatus: AgentStatus, private readonly _settings?: Settings) {
     this.renderer = new Renderer(this);
@@ -145,8 +106,8 @@ export class Display {
     return (this.getColumns() ?? fallback) - (this.verbose ? VERBOSE_PREFIX_LEN : 0);
   }
 
-  private _printLine(line: string): void {
-    if (this.config.verbose) {
+  private _printLine(line: string, timestamp: boolean): void {
+    if (this.config.verbose && timestamp) {
       const ts = `\x1b[90m${fmtTime()} \x1b[39m`;
       const parts = line.split("\n");
       const openColor = (line.match(/^(\x1b\[[0-9;]*m)+/) ?? [""])[0];
@@ -156,25 +117,13 @@ export class Display {
     }
   }
 
-  /** Print a line to stdout above the live region. */
-  print(line: string | null): void {
+  /**
+   * Print a line to stdout above the live region. Pass `timestamp: false` to
+   * leave out the verbose-mode timestamp (for echoing what the user typed).
+   */
+  print(line: string | null, { timestamp = true }: { timestamp?: boolean } = {}): void {
     if (line === null) return;
-    const inputPrint = this.inputPrint;
-    if (inputPrint) {
-      // ask() is active: erase from current cursor position to end of screen
-      // (clears the prompt, suggestion row, and status bars), write the new
-      // content line, then let drawFresh redraw the prompt + status bars below.
-      const inputClear = this.inputClear;
-      if (inputClear) {
-        inputClear();
-      } else {
-        process.stdout.write("\r\x1b[J");
-      }
-      this._printLine(line);
-      inputPrint();
-      return;
-    }
-    this.region.printAbove(() => this._printLine(line));
+    this.region.printAbove(() => this._printLine(line, timestamp));
   }
 
   /** Print a single content block from an assistant/user message. */
@@ -250,37 +199,22 @@ export class Display {
 
   /** Show the current state of the status bars. */
   private _redrawBars(): void {
-    // ask() owns the screen: it redraws in place, with the bars below its prompt.
-    if (this.inputStatus) { this.inputStatus(); return; }
     this.region.redraw();
   }
 
-  /** Called by Picker at the start of any pick operation: erases the status bars
-   * and hands the screen to the picker until stopPicker() is called. */
+  /** Called by Picker at the start of any pick operation: erases the region
+   * and hands the screen to the picker until stopPicker() is called.
+   * (Transitional: removed once Picker renders through the region, #1381.) */
   startPicker(): void {
     this.region.erase();
-    this._pickerActive = true;
-    this._syncSuspended();
+    this.region.suspend();
   }
 
   /** Called by Picker when a pick operation finishes: takes the screen back and
    * redraws the status bars. */
   stopPicker(): void {
-    this._pickerActive = false;
-    this._syncSuspended();
+    this.region.resume();
     this._redrawBars();
-  }
-
-  /**
-   * Write the status bar rows starting from the current cursor position, for
-   * ask() to draw them below its prompt and suggestions. Returns the number
-   * of rows written (0 if no bars are active, or 1+n for blank-separator + n
-   * bar rows).
-   */
-  drawRaw(): number {
-    const { text, rows } = this.region.renderStatusRows();
-    if (text) process.stdout.write(text);
-    return rows;
   }
 
   // ── Primary (animated) status bar ─────────────────────────────────────────
@@ -336,9 +270,7 @@ export class Display {
     if (!this.persistentActive) return;
     // While the animation interval is running, its next tick shows the new
     // text; redrawing now as well would add redraws between ticks (issue #986).
-    // When inputStatus is set, ask() owns the screen and redraws in place
-    // through that callback, so redraw now.
-    if (this.active && !this.inputStatus) return;
+    if (this.active) return;
     this._redrawBars();
   }
 }

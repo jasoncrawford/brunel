@@ -933,7 +933,7 @@ describe("foreground operation failures", () => {
 
   function printedBy(agent: BrunelAgent): () => string[] {
     const printSpy = vi.spyOn(agent.display, "print").mockImplementation(() => {});
-    return () => printSpy.mock.calls.map(([s]: [unknown]) => stripAnsi(String(s ?? "")));
+    return () => printSpy.mock.calls.map(([s]) => stripAnsi(String(s ?? "")));
   }
 
   it("a CLI command with exitAfterRunFromArgs that throws prints the error, cleans up, and exits non-zero", async () => {

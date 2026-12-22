@@ -904,33 +904,29 @@ describe("ask() - cancel() auto-stash", () => {
     });
   });
 
-  it("cancel() with non-empty buffer writes a stash notification", async () => {
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("cancel() with non-empty buffer prints a stash notification", async () => {
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
       stdin.push("test");
-      writeSpy.mockClear();
       testInput.cancel();
       await p;
     });
 
-    const out = writeSpy.mock.calls.map((c) => String(c[0])).join("");
-    expect(out).toContain("stashed");
+    expect(term.lines()).toEqual(["earlier", "✦ Prompt stashed — will be restored on next input"]);
   });
 
-  it("cancel() with empty buffer does NOT write a stash notification", async () => {
-    const writeSpy = vi.mocked(process.stdout.write);
+  it("cancel() with empty buffer does NOT print a stash notification", async () => {
+    const term = startScreen();
 
     await withFakeStdin(async (_stdin) => {
       const p = testInput.ask("> ", () => []);
-      writeSpy.mockClear();
       testInput.cancel();
       await p;
     });
 
-    const out = writeSpy.mock.calls.map((c) => String(c[0])).join("");
-    expect(out).not.toContain("stashed");
+    expect(term.lines()).toEqual(["earlier"]);
   });
 
   it("cancel() auto-stash overwrites existing stash with full buffer", async () => {
@@ -1024,12 +1020,8 @@ describe("ask() - stash (^S)", () => {
     });
   });
 
-  it("^S writes a 'stashed' notification to stdout", async () => {
-    const writes: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation((s: any) => {
-      writes.push(String(s));
-      return true;
-    });
+  it("^S prints a 'stashed' notification above the prompt", async () => {
+    const term = startScreen();
 
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
@@ -1039,8 +1031,7 @@ describe("ask() - stash (^S)", () => {
       await p;
     });
 
-    const out = writes.join("");
-    expect(out).toContain("stashed");
+    expect(term.lines()).toEqual(["earlier", "✦ Prompt stashed — will be restored on next submit", ">"]);
   });
 
   it("pressing ^S twice: second stash overwrites first", async () => {

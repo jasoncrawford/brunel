@@ -148,25 +148,6 @@ export class AgentController {
   ): Promise<{ sessionId: string | undefined; stats: QueryStats; stallRetry: boolean }> {
     logFull("QUERY", { prompt, sessionId });
     const { display } = this;
-    // Save and clear the input callbacks while the query runs. In worker
-    // mode, ask() registers drawFresh() as the callback so the prompt redraws
-    // after background WebSocket messages — but during a query run the callback
-    // fires on every display.print() call, adding an extra \r\n after each piece
-    // of output and causing double-spacing. After the query finishes we restore
-    // and invoke the callback so the prompt redraws once (fixes issue #108).
-    const savedInputCallback = display.inputPrint;
-    const savedStatusCallback = display.inputStatus;
-    const savedClearCallback = display.inputClear;
-    display.inputPrint = null;
-    display.inputStatus = null;
-    display.inputClear = null;
-    if (savedInputCallback) {
-      // ask() was active when this query started (e.g., debounce-triggered while the
-      // worker prompt was showing). Clear from cursor to end of screen so the prompt
-      // area is wiped and _clearStatus/_drawStatus can track the cursor correctly.
-      process.stdout.write("\r\n\x1b[J");
-    }
-
     const stats = new QueryStats();
     const getStatusText = () => c.darkGray(stats.getStatusText());
     display.startBar(getStatusText);
@@ -307,11 +288,6 @@ export class AgentController {
     if (!resultReceived && !stallRetry) {
       display.print(c.darkGray("\nInterrupted. What should the agent do instead?"));
     }
-
-    display.inputPrint = savedInputCallback;
-    display.inputStatus = savedStatusCallback;
-    display.inputClear = savedClearCallback;
-    savedInputCallback?.();
 
     return { sessionId: capturedSessionId, stats, stallRetry };
   }
