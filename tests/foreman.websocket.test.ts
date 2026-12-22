@@ -1616,6 +1616,53 @@ describe("GitHub token auth in worker_hello", () => {
       expect(msg.code).toBe("auth_unavailable");
     });
 
+    it.each([
+      ["primary (x-ratelimit-remaining: 0)", { "x-ratelimit-remaining": "0" }, 812],
+      ["secondary (retry-after)", { "retry-after": "60" }, 813],
+    ])("treats a 403 %s rate limit as auth_unavailable", async (_label, headers, installId) => {
+      const repoName = `auth-owner/rate-403-${installId}`;
+      await setupAppRepo(repoName, installId);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 403, headers: new Headers(headers) } as any);
+      const msg = await helloError(repoName, `w-kind-${installId}`, { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+    });
+
+    it("keeps a 403 that is not a rate limit fatal", async () => {
+      await setupAppRepo("auth-owner/forbidden-repo", 814);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 403, headers: new Headers({ "x-ratelimit-remaining": "4999" }) } as any);
+      const msg = await helloError("auth-owner/forbidden-repo", "w-kind-814", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(true);
+      expect(msg.code).toBeUndefined();
+    });
+
+    it.each([
+      ["minting the installation token", [{ ok: false, status: 401 }], 815],
+      ["the permission check", [{ ok: true, json: async () => ({ token: "ghs_inst" }) }, { ok: false, status: 401 }], 816],
+    ])("does not blame the user's token for a 401 from %s", async (_label, responses, installId) => {
+      const repoName = `auth-owner/foreman-401-${installId}`;
+      await setupAppRepo(repoName, installId);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({ login: "alice", id: 1 }) } as any);
+      for (const r of responses) vi.mocked(fetch).mockResolvedValueOnce(r as any);
+      const msg = await helloError(repoName, `w-kind-${installId}`, { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(true);
+      expect(msg.code).toBeUndefined();
+      expect(msg.message).not.toContain("gh auth login");
+      expect(msg.message).toMatch(/foreman/i);
+    });
+
+    it("reports a rate limit on the foreman's own check as auth_unavailable", async () => {
+      await setupAppRepo("auth-owner/foreman-rate-repo", 817);
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ login: "alice", id: 1 }) } as any)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ token: "ghs_inst" }) } as any)
+        .mockResolvedValueOnce({ ok: false, status: 403, headers: new Headers({ "x-ratelimit-remaining": "0" }) } as any);
+      const msg = await helloError("auth-owner/foreman-rate-repo", "w-kind-817", { capabilities: ["auth_recovery"] });
+      expect(msg.fatal).toBe(false);
+      expect(msg.code).toBe("auth_unavailable");
+      expect(msg.message).not.toContain("your GitHub token");
+    });
+
     it("keeps a real lack of push access fatal", async () => {
       await setupAppRepo("auth-owner/no-push-repo", 805);
       vi.mocked(fetch)

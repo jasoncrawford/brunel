@@ -562,6 +562,20 @@ describe("Workspace git auth", () => {
     await expect(ws.create()).rejects.toThrow(/gh auth setup-git/);
   });
 
+  it("adds a gh auth hint when a fetch fails for lack of credentials", async () => {
+    const ws = await makeWorkspace();
+    mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
+      if (cmd === "git" && args[0] === "fetch") {
+        return cb(new Error("Command failed: git fetch origin\nfatal: could not read Username for 'https://github.com': terminal prompts disabled"));
+      }
+      cb(null, { stdout: "", stderr: "" });
+    });
+    const retries: string[] = [];
+    ws.on("reset-retry", ({ error }: { error: string }) => retries.push(error));
+    await ws.prepare().catch(() => {});
+    expect(retries[0]).toMatch(/gh auth setup-git/);
+  });
+
   it("does not add the hint to other clone failures", async () => {
     mockExecFile.mockImplementation((cmd: string, args: string[], _opts: object, cb: Function) => {
       if (cmd === "git" && args[0] === "clone") return cb(new Error("fatal: unable to access: Could not resolve host"));

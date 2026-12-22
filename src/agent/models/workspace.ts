@@ -192,7 +192,11 @@ export class Workspace extends EventEmitter {
       await gitExec(args, this.dir, signal);
     };
     signal?.throwIfAborted();
-    await gitExec(["fetch", "origin"], this.dir, signal, networkEnv());
+    try {
+      await gitExec(["fetch", "origin"], this.dir, signal, networkEnv());
+    } catch (err) {
+      throw isCancellation(err, signal) ? err : withAuthHint(err);
+    }
     await git(["checkout", "main"]);
     await git(["reset", "--hard", "origin/main"]);
     await git(["clean", "-fdx", "-e", "node_modules", "-e", ".env", "-e", ".brunel.lock"]);

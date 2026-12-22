@@ -29,8 +29,26 @@ function mintAppJwt(appId: string, privateKey: string): string {
 
 /** A GitHub API request that got a non-2xx response. */
 export class GithubApiError extends Error {
-  constructor(readonly status: number) {
-    super(`GitHub API error: ${status}`);
+  constructor(
+    readonly status: number,
+    /** GitHub refused the request for exceeding a rate limit; retrying later can succeed. */
+    readonly rateLimited = status === 429,
+  ) {
+    super(`GitHub API error: ${status}${rateLimited ? " (rate limited)" : ""}`);
+  }
+
+  /**
+   * Builds the error for a failed response. GitHub reports most rate limits
+   * as 403, not 429: a primary limit with `x-ratelimit-remaining: 0`, a
+   * secondary limit with `retry-after`. Only the headers tell them apart from
+   * a real "forbidden".
+   */
+  static from(res: Response): GithubApiError {
+    // Test doubles often omit headers.
+    const header = (name: string) => (res.headers as Headers | undefined)?.get(name) ?? null;
+    const rateLimited = res.status === 429 ||
+      (res.status === 403 && (header("x-ratelimit-remaining") === "0" || header("retry-after") !== null));
+    return new GithubApiError(res.status, rateLimited);
   }
 }
 
@@ -143,7 +161,7 @@ export class GithubClient {
       method: "POST",
       headers: ghHeaders(jwt),
     });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     const body = await res.json() as { token: string };
     return body.token;
   }
@@ -158,7 +176,7 @@ export class GithubClient {
     const jwt = GithubClient.appJwt();
     const installationId = this.requireInstallationId();
     const instRes = await fetch(`${apiUrl}/app/installations/${installationId}`, { headers: ghHeaders(jwt) });
-    if (!instRes.ok) throw new GithubApiError(instRes.status);
+    if (!instRes.ok) throw GithubApiError.from(instRes);
     const { permissions = {} } = await instRes.json() as { permissions?: Record<string, string> };
     const missing = ["contents", "pull_requests"].filter(p => permissions[p] !== "write");
     if (missing.length) {
@@ -169,7 +187,7 @@ export class GithubClient {
       headers: { ...ghHeaders(jwt), "Content-Type": "application/json" },
       body: JSON.stringify({ repositories: [this.repoName], permissions: workerPermissions(permissions) }),
     });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     const body = await res.json() as { token: string; expires_at: string };
     return { token: body.token, expiresAt: body.expires_at };
   }
@@ -179,13 +197,13 @@ export class GithubClient {
     if (GithubClient.appBot) return GithubClient.appBot;
     const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
     const appRes = await fetch(`${apiUrl}/app`, { headers: ghHeaders(GithubClient.appJwt()) });
-    if (!appRes.ok) throw new GithubApiError(appRes.status);
+    if (!appRes.ok) throw GithubApiError.from(appRes);
     const { slug } = await appRes.json() as { slug: string };
     // Public endpoint: no auth needed, and the App JWT isn't accepted outside /app.
     const userRes = await fetch(`${apiUrl}/users/${encodeURIComponent(`${slug}[bot]`)}`, {
       headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     });
-    if (!userRes.ok) throw new GithubApiError(userRes.status);
+    if (!userRes.ok) throw GithubApiError.from(userRes);
     const { login, id } = await userRes.json() as GithubIdentity;
     GithubClient.appBot = { login, id };
     return GithubClient.appBot;
@@ -217,7 +235,7 @@ export class GithubClient {
     const { taskLabel, githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
     const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues?labels=${encodeURIComponent(taskLabel)}&state=open&per_page=100`;
     const res = await fetch(url, { headers: ghHeaders(token) });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     return res.json() as Promise<GithubIssue[]>;
   }
 
@@ -226,7 +244,7 @@ export class GithubClient {
     const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
     const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues/${issueNumber}/comments?per_page=100`;
     const res = await fetch(url, { headers: ghHeaders(token) });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     return res.json() as Promise<GithubIssueComment[]>;
   }
 
@@ -238,7 +256,7 @@ export class GithubClient {
     const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues/${issueNumber}`;
     const res = await fetch(url, { headers: ghHeaders(token) });
     if (res.status === 404) return null;
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     return res.json() as Promise<GithubIssue>;
   }
 
@@ -251,7 +269,7 @@ export class GithubClient {
       issueNumbers.map(async (n) => {
         const url = `${apiUrl}/repos/${this.owner}/${this.repoName}/issues/${n}`;
         const res = await fetch(url, { headers: ghHeaders(token) });
-        if (!res.ok) throw new GithubApiError(res.status);
+        if (!res.ok) throw GithubApiError.from(res);
         const issue = await res.json() as { number: number; state: string };
         result.set(issue.number, issue.state === "open" ? "open" : "closed");
       }),
@@ -271,7 +289,7 @@ export class GithubClient {
     });
     // 422 = validation failed, i.e. a label with this name already exists.
     if (res.status === 422) return false;
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     return true;
   }
 
@@ -279,7 +297,7 @@ export class GithubClient {
   async fetchUser(personalToken: string): Promise<GithubIdentity> {
     const { githubApiUrl: apiUrl = "https://api.github.com" } = getConfig();
     const res = await fetch(`${apiUrl}/user`, { headers: ghHeaders(personalToken) });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     const { login, id } = await res.json() as GithubIdentity;
     return { login, id };
   }
@@ -295,7 +313,7 @@ export class GithubClient {
       `${apiUrl}/repos/${this.owner}/${this.repoName}/collaborators/${username}/permission`,
       { headers: ghHeaders(token) },
     );
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     const body = await res.json() as { permission: string };
     return body.permission === "push" || body.permission === "admin";
   }
@@ -319,7 +337,7 @@ export class GithubClient {
       headers: { ...ghHeaders(token), "Content-Type": "application/json" },
       body: JSON.stringify({ query, variables: { owner: this.owner, repo: this.repoName, number: issueNumber } }),
     });
-    if (!res.ok) throw new GithubApiError(res.status);
+    if (!res.ok) throw GithubApiError.from(res);
     const body = await res.json() as {
       data?: { repository?: { issue?: { blockedBy?: { nodes: Array<{ number: number }> } | null } | null } | null };
     };
