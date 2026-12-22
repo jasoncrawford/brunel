@@ -32,7 +32,7 @@ A new view class, owned by `Display`:
 - Remembers the height of what it last drew, erases it and redraws.
 - Writes each frame with a single `process.stdout.write`, and writes nothing if the frame is unchanged.
 - Manages cursor visibility: shown when a frame supplies a cursor position, hidden otherwise.
-- `display.print()` becomes: erase the region, write the output, redraw the region. The blank separator row is part of the frame, not an implicit convention between components.
+- `display.print()` becomes: erase the region, write the output, redraw the region, all composed into one write so the region never disappears for a frame (issue #1459). The blank separator row is part of the frame, not an implicit convention between components.
 - Handles resize, in this one place. It remembers the width it last drew at; on resize it moves up by the larger of the old-width and new-width cursor rows, erases to the end of the screen and redraws. (Terminals differ on whether they reflow wrapped lines, so neither row count alone is reliable.)
 
 ### Wrapping

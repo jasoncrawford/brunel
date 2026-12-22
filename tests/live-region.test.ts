@@ -26,7 +26,7 @@ function resize(width: number, mode: "reflow" | "truncate") {
 
 /** Print a line above the region, as Display.print() does. */
 function print(text: string) {
-  region.printAbove(() => console.log(text));
+  region.printAbove(text + "\n");
 }
 
 const lastShowHide = () => {
@@ -219,7 +219,7 @@ describe("LiveRegion: printing above", () => {
     expect(term.lines()).toEqual(["output", "line 1", "line 2", "", "bar"]);
   });
 
-  it("emits 'print' after the output and before redrawing, so a layer can respond", () => {
+  it("emits 'print' before composing the frame below the output, so a layer can respond", () => {
     let prefix = true;
     region.setLayer("prompt", () => ({ lines: prefix ? ["", "> "] : ["> "], cursor: { line: prefix ? 1 : 0, offset: 2 } }));
     region.on("print", () => { prefix = false; });
@@ -227,6 +227,23 @@ describe("LiveRegion: printing above", () => {
     expect(term.lines()).toEqual(["", ">"]);
     print("output");
     expect(term.lines()).toEqual(["output", ">"]);
+  });
+
+  it("prints with a single write, so the region never leaves the screen (issue #1459)", () => {
+    region.setLayer("prompt", () => ({ lines: ["> typed"], cursor: { line: 0, offset: 7 } }));
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    const frames = recordFrames(term);
+    print("output");
+    expect(frames).toEqual(["output\n> typed\n\nbar"]);
+  });
+
+  it("redraws an unchanged region after printing above it", () => {
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    print("one");
+    print("two");
+    expect(term.lines()).toEqual(["one", "two", "", "bar"]);
   });
 });
 
@@ -237,6 +254,14 @@ describe("LiveRegion: printing lines above", () => {
     region.printLinesAbove(["short", { text: "z".repeat(45), wrap: "hard" }]);
     expect(term.lines()).toEqual(["short", "z".repeat(39), "z".repeat(6), "", "bar"]);
     expect(term.cursor()).toEqual({ row: 3, col: 0 });
+  });
+
+  it("prints the lines and redraws the region with a single write", () => {
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    const frames = recordFrames(term);
+    region.printLinesAbove(["kept"]);
+    expect(frames).toEqual(["kept\n\nbar"]);
   });
 
   it("leaves the cursor below the lines when the region is empty", () => {

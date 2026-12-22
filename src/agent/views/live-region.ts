@@ -63,14 +63,15 @@ interface FittedRow extends WrittenRow {
  * identical to the last one is not written at all.
  *
  * Output printed above the region goes through `printAbove()`, which erases
- * the region, writes the output and redraws below it.
+ * the region, writes the output and redraws below it, also in one write, so
+ * the region never disappears from the screen while output streams above it.
  *
  * When nothing in the frame supplies a cursor, the cursor is parked, hidden,
  * at the start of the region's first row.
  *
- * Emits "print" after output has been printed above the region and before
- * the region is redrawn below it, so a layer can change what it renders in
- * response (the prompt drops its blank prefix row once output is above it).
+ * Emits "print" when output is printed above the region, before the frame
+ * below it is composed, so a layer can change what it renders in response
+ * (the prompt drops its blank prefix row once output is above it).
  */
 export class LiveRegion extends EventEmitter {
   private readonly _layers = new Map<Layer, RenderFn>();
@@ -101,16 +102,33 @@ export class LiveRegion extends EventEmitter {
 
   /** Render all layers and bring the screen up to date. Writes nothing if the frame is unchanged. */
   redraw(): void {
+    this._write("");
+  }
+
+  /**
+   * Erase the region, write `output` above it and redraw the region below,
+   * in a single write. `output` should end in a newline.
+   */
+  printAbove(output: string): void {
+    this.emit("print");
+    this._write(output);
+  }
+
+  /**
+   * Write the erase sequence, then `output`, then the current frame, as one
+   * write. With no output, an unchanged frame is not written.
+   */
+  private _write(output: string): void {
     const cols = this._getColumns();
     const { rows, cursorLine } = this._compose(cols);
     const draw = this._drawSequence(rows, cursorLine, cols);
     const key = cols + "\0" + draw.text;
-    if (key === this._lastKey && rows.length > 0) return;
+    if (!output && key === this._lastKey && rows.length > 0) return;
     const hidden = rows.length > 0 && !cursorLine;
     // An empty frame leaves an unknown cursor state alone: there may be nothing of ours on screen at all.
     const unchanged = hidden === this._cursorHidden || (rows.length === 0 && this._cursorHidden === null);
     const visibility = unchanged ? "" : hidden ? "\x1b[?25l" : "\x1b[?25h";
-    const data = this._eraseSequence() + draw.text + visibility;
+    const data = this._eraseSequence() + output + draw.text + visibility;
     if (data) process.stdout.write(data);
     this._drawn = rows;
     this._lastKey = rows.length > 0 ? key : "";
@@ -118,17 +136,6 @@ export class LiveRegion extends EventEmitter {
     this._cursorLine = cursorLine;
     if (!unchanged) this._cursorHidden = hidden;
     if (rows.length > 0) this._startListening(); else this._stopListening();
-  }
-
-  /**
-   * Erase the region, run `write` (which prints output ending in a newline),
-   * and redraw the region below the output.
-   */
-  printAbove(write: () => void): void {
-    this.erase();
-    write();
-    this.emit("print");
-    this.redraw();
   }
 
   /**
@@ -149,9 +156,7 @@ export class LiveRegion extends EventEmitter {
   printLinesAbove(lines: FrameLine[]): void {
     const cols = this._getColumns();
     const rows = lines.flatMap(line => fitLine(line, cols));
-    this.printAbove(() => {
-      if (rows.length > 0) process.stdout.write("\r" + rows.map(r => finishRow(r, cols) + "\r\n").join(""));
-    });
+    this.printAbove(rows.length > 0 ? "\r" + rows.map(r => finishRow(r, cols) + "\r\n").join("") : "");
   }
 
   /**

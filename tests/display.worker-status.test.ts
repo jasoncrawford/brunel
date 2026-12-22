@@ -308,6 +308,16 @@ describe("Display persistent status bar", () => {
     expect(frames).toEqual([]);
   });
 
+  it("print keeps the status bar on screen in every frame (issue #1459)", () => {
+    agentStatus.update({ connectionStatus: "connected" });
+    display.startPersistentBar();
+    const frames = recordFrames(term);
+    display.print("hello", { timestamp: false });
+    expect(frames.length).toBeGreaterThan(0);
+    for (const frame of frames) expect(frame).toContain("Connected");
+    expect(term.lines()[0]).toBe("hello");
+  });
+
   it("startPersistentBar draws a status line below the cursor's blank row", () => {
     agentStatus.update({ connectionStatus: "connected" });
     display.startPersistentBar();

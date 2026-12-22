@@ -54,7 +54,7 @@ function captureConsole() {
   const lines: string[] = [];
   const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { lines.push(String(s)); });
   const errSpy = vi.spyOn(console, "error").mockImplementation((s: any) => { lines.push(String(s)); });
-  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { lines.push(String(s).replace(/\n$/, "")); return true; });
   return {
     lines,
     restore() {
