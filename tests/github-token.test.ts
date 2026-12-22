@@ -133,6 +133,30 @@ describe("GithubToken: recovering from a rejected token", () => {
     expect(process.env.GITHUB_TOKEN).toBe("pasted-token");
   });
 
+  it("reject() clears GITHUB_TOKEN/GH_TOKEN holding the rejected token, so the agent's gh and git use gh's login", () => {
+    process.env.GITHUB_TOKEN = "env-token";
+    process.env.GH_TOKEN = "env-token";
+    new GithubToken({ githubToken: "env-token" }).reject("env-token");
+    expect(process.env.GITHUB_TOKEN).toBeUndefined();
+    expect(process.env.GH_TOKEN).toBeUndefined();
+  });
+
+  it("reject() leaves an environment variable that holds a different token", () => {
+    process.env.GITHUB_TOKEN = "env-token";
+    process.env.GH_TOKEN = "other-token";
+    new GithubToken({ githubToken: "env-token" }).reject("env-token");
+    expect(process.env.GITHUB_TOKEN).toBeUndefined();
+    expect(process.env.GH_TOKEN).toBe("other-token");
+  });
+
+  it("reject() of a pasted token clears it from the environment set() put it in", () => {
+    delete process.env.GH_TOKEN;
+    const source = new GithubToken({});
+    source.set("pasted-token");
+    source.reject("pasted-token");
+    expect(process.env.GITHUB_TOKEN).toBeUndefined();
+  });
+
   it("falls back to gh if a pasted token is rejected too", async () => {
     ghReturns("ghp_cli");
     const source = new GithubToken({ githubToken: "env-token" });
