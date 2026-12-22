@@ -1,7 +1,7 @@
 // tests/config.test.ts
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-import { loadConfig, parseCommandFromArgs, VALID_PERMISSION_MODES } from "../src/config.js";
+import { loadConfig, loadDefaultConfig, parseCommandFromArgs, VALID_PERMISSION_MODES } from "../src/config.js";
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -276,6 +276,12 @@ describe("secrets warnings", () => {
   it("does NOT warn when token from env var", async () => {
     baseEnv();
     await loadConfig(["node", "repl.js"]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it("loadDefaultConfig's placeholder token doesn't warn, since it isn't from a file", async () => {
+    const cfg = await loadDefaultConfig();
+    expect(cfg.githubToken).toBe("tok");
     expect(warnSpy).not.toHaveBeenCalled();
   });
 

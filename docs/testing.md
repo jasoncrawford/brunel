@@ -11,6 +11,18 @@ Patterns and pitfalls for writing tests in this repo. Read the relevant section 
 - **No real network access.** `tests/setup.ts` replaces `fetch` with a guard (`tests/helpers/network-guard.ts`): a request to any host other than `localhost`/`127.0.0.1`/`::1` (the tests' own HTTP and WebSocket servers, and local Supabase) is rejected and fails the test that made it, even if the code under test catches the error. Stub every GitHub call a test triggers, either with `vi.stubGlobal("fetch", ...)` or by spying on `GithubClient` methods; `stubGithubIssues()` in `tests/helpers/github.ts` covers the issue and comment lookups made when a task is assigned or claimed. Then assert on the stubbed result, so a test can't quietly pass through an error path. `tests/setup.ts` also removes `GITHUB_TOKEN`, `GH_TOKEN`, `BRUNEL_GITHUB_TOKEN` and the enterprise token variables from the environment, so tests never pick up a developer's token.
 - The in-memory DB shim (`tests/helpers/memory-db.ts`) is generic — it works for any table and needs no changes when the schema evolves. When adding a new table with `NOT NULL DEFAULT` columns that models read, add an entry to `columnDefaultFns` in `memory-db.ts` so the shim mirrors those defaults.
 
+## Test output
+
+A passing run prints the reporter's summary and little else. Application output from passing tests is hidden; output from a failing test is still shown with its failure.
+
+- `console.*` calls are hidden by vitest's `silent: "passed-only"` (`vitest.config.ts`).
+- Direct `process.stdout`/`process.stderr` writes (e.g. `Display`'s printed lines and status bars) are buffered per test by `tests/helpers/quiet-output.ts` (installed in `tests/setup.ts`) and replayed only if the test fails. Writes outside a test (module load, `beforeAll`/`afterAll`) are dropped.
+- To see all of it while debugging, set `BRUNEL_TEST_LOGS=1`, e.g. `BRUNEL_TEST_LOGS=1 npx vitest run tests/foreman.websocket.test.ts`.
+- Tests that assert on output are unaffected: spies and mocks on `console.*` or `process.stdout.write` (including `captureScreen()`) wrap the buffering `write` and restore it afterwards. The buffering `write` is installed by assignment rather than `vi.spyOn`, so `vi.restoreAllMocks()` doesn't remove it.
+- Vitest switches to its "agent" reporter when it detects an AI agent (e.g. `CLAUDECODE` in the environment), which hides console output on its own. To see what CI's default reporter shows, run with `--reporter=default`.
+- `tests/test-output.test.ts` checks all this by running the real config on a fixture file.
+- The frontend suite (`frontend/`) prints no application output, so it has no such setup.
+
 ## Waiting for work: no fixed sleeps
 
 The ESLint rule `brunel/no-fixed-sleeps` (`eslint-rules/no-fixed-sleeps.js`, run by `npm run lint` on `tests/`) flags any test that sleeps: a `new Promise` whose resolver is passed to, or called from, a `setTimeout` callback (including inside `Promise.race`), or any import of `timers/promises`. A timer that only rejects (a deadline that fails the test) is allowed. A sleep that isn't waiting for work (e.g. spacing out `created_at` timestamps) may stay with `// eslint-disable-next-line brunel/no-fixed-sleeps -- <reason>`; the reason is required (`eslint-comments/require-description`). To test a timeout or debounce itself, prefer fake timers.
