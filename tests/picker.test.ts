@@ -7,6 +7,30 @@ import { getConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 import { captureScreen } from "./helpers/screen.js";
 
+// ── Pickers for tests that don't care about the display ─────────────────────
+//
+// A Picker draws through a display's region. Tests that only look at the menu
+// use a fresh Display (no bars started) for each picker, disposed after the
+// test. Disposal writes a show-cursor escape, so it is swallowed here: the
+// describe blocks' own afterEach hooks restore their stdout mocks first.
+
+const pickerDisplays: Display[] = [];
+
+function newPicker(): Picker {
+  const display = new Display(getConfig(), new AgentStatus({ agentId: "picker-test" }));
+  pickerDisplays.push(display);
+  return new Picker(display.region);
+}
+
+afterEach(() => {
+  const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  try {
+    for (const display of pickerDisplays.splice(0)) display.dispose();
+  } finally {
+    write.mockRestore();
+  }
+});
+
 // ── Status bars ──────────────────────────────────────────────────────────────
 //
 // A picker is a layer of the display's live region, drawn above the status
@@ -88,19 +112,13 @@ describe("Picker: status bars stay visible below the menu", () => {
   });
 });
 
-describe("Picker without a region", () => {
-  afterEach(() => {
-    process.stdin.removeAllListeners("data");
-    vi.restoreAllMocks();
-  });
-
-  it("draws on a region of its own (pick still resolves)", async () => {
-    vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
-
-    const promise = picker.pick(["A", "B"]);
-    process.stdin.emit("data", "\r");
-    await expect(promise).resolves.toBe(0);
+// A Picker has no region of its own: it draws only through the display's
+// region, so there is never a second owner of the bottom of the screen.
+describe("Picker requires a region", () => {
+  it("cannot be constructed without one", () => {
+    // @ts-expect-error — the region argument is required
+    const construct = () => new Picker();
+    expect(construct).toBeTypeOf("function");
   });
 });
 
@@ -213,7 +231,7 @@ describe("Picker: textEntryIndex allows text entry on any option", () => {
 
   it("non-last option with textEntryIndex: typing text and Enter returns { type: 'other', text }", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Option A", "Claim a task...", "Option C"], { textEntryIndex: 1 });
     // Navigate down to index 1 (text entry)
@@ -232,7 +250,7 @@ describe("Picker: textEntryIndex allows text entry on any option", () => {
 
   it("non-last option with textEntryIndex: non-text-entry options still return { type: 'selected', index }", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Option A", "Claim a task...", "Option C"], { textEntryIndex: 1 });
     // Navigate down twice to index 2 (regular option after text-entry option)
@@ -244,7 +262,7 @@ describe("Picker: textEntryIndex allows text entry on any option", () => {
 
   it("textEntryIndex: ^C in text mode resolves with { type: 'cancelled' }", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Option A", "Claim a task...", "Option C"], { textEntryIndex: 1 });
     process.stdin.emit("data", "\x11"); // navigate to text-entry option
@@ -276,7 +294,7 @@ describe("Picker: textEntryPrefix option (issue #1007)", () => {
       written.push(String(chunk));
       return true;
     });
-    const picker = new Picker();
+    const picker = newPicker();
 
     const prefix = "Claim a specific task: ";
     const promise = picker.pick(
@@ -299,7 +317,7 @@ describe("Picker: textEntryPrefix option (issue #1007)", () => {
       written.push(String(chunk));
       return true;
     });
-    const picker = new Picker();
+    const picker = newPicker();
 
     const prefix = "Claim a specific task: "; // 23 chars → cursor col = 2 ("▶ ") + 23 = 25
     const promise = picker.pick(
@@ -326,7 +344,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pick() without config: ^C resolves with -1 instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Allow", "Deny"]);
     process.stdin.emit("data", "\x03");
@@ -335,7 +353,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pick() with config: ^C resolves with { type: 'cancelled' } instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Allow", "Deny"], { escapable: true });
     process.stdin.emit("data", "\x03");
@@ -344,7 +362,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pick() with config (non-escapable): ^C resolves with { type: 'cancelled' } instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Allow", "Deny"], {});
     process.stdin.emit("data", "\x03");
@@ -353,7 +371,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pick() without config in text mode: ^C resolves with -1 instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pick(["Option A", "Other"], { lastIsTextEntry: true });
     // Navigate to "Other" to enter text mode, then ^C
@@ -364,7 +382,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pickMultiple(): ^C rejects with PickerCancelledError instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
 
     const promise = picker.pickMultiple(["A", "B"]);
     process.stdin.emit("data", "\x03");
@@ -373,7 +391,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pickQuestion(): ^C rejects with PickerCancelledError instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
     const opts = [{ label: "Yes", description: "Proceed" }];
 
     const promise = picker.pickQuestion(opts);
@@ -383,7 +401,7 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
 
   it("pickQuestion() in text mode: ^C rejects with PickerCancelledError instead of exiting", async () => {
     vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const picker = new Picker();
+    const picker = newPicker();
     const opts = [{ label: "Yes", description: "Proceed" }];
 
     const promise = picker.pickQuestion(opts);
@@ -432,7 +450,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
 
   it("pickQuestion(): arrowing up and down leaves exactly one copy of each option", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const opts = [
       { label: "Ella", description: long("Ella") },
       { label: "Billie", description: long("Billie") },
@@ -456,7 +474,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pickQuestion(): typing into Other: below wrapped options writes on the Other: row", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const opts = [
       { label: "Ella", description: long("Ella") },
       { label: "Billie", description: long("Billie") },
@@ -487,7 +505,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pickQuestion(): typing an Other: answer long enough to wrap does not duplicate rows", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
     process.stdin.emit("data", DOWN); // Other:
     const answer = "an answer that is long enough to wrap past the edge of the terminal";
@@ -508,7 +526,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pick(): arrowing leaves exactly one copy of each wrapped option", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pick([long("Alpha"), long("Beta"), long("Gamma")]);
     for (const key of [DOWN, DOWN, DOWN, UP]) process.stdin.emit("data", key);
 
@@ -523,7 +541,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pick(): text entry row above wrapped options keeps typed text on its own row", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pick(
       ["Short", "Other:", long("Alpha"), long("Beta")],
       { textEntryIndex: 1 },
@@ -545,7 +563,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pick(): Escape erases all wrapped rows", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pick([long("Alpha"), long("Beta")], { escapable: true });
     process.stdin.emit("data", DOWN);
     process.stdin.emit("data", "\x1b");
@@ -554,7 +572,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pickMultiple(): arrowing and toggling leaves exactly one copy of each wrapped option", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickMultiple([long("Alpha"), long("Beta")]);
     for (const key of [DOWN, " ", UP, DOWN]) process.stdin.emit("data", key);
 
@@ -571,7 +589,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   const cjk = (name: string) => `${name} ${"東京大阪京都".repeat(4)}`; // 1 + name + 48 cols: wraps at 40
 
   it("pick(): arrowing leaves exactly one copy of options containing wide characters", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pick([cjk("A"), cjk("B"), `C ${"🎉".repeat(20)}`]);
     for (const key of [DOWN, DOWN, UP, UP, DOWN]) process.stdin.emit("data", key);
 
@@ -586,7 +604,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pick(): a wide character that doesn't fit the last column wraps early and is counted", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     // "▶ a" (3 cols) + 18 wide chars fills 39 cols; the 19th can't fit in the
     // last column, so it starts row 2, which 20 wide chars fill; "b" is on row 3.
     // Total width is 80 = 2 × 40, but the line occupies three rows.
@@ -604,7 +622,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pickQuestion(): typing wide characters into Other: keeps them on the Other: row", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickQuestion([{ label: "Yes", description: cjk("Proceed") }]);
     process.stdin.emit("data", DOWN); // Other:
     for (const ch of "日本語".repeat(7)) process.stdin.emit("data", ch); // wraps
@@ -623,7 +641,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
   });
 
   it("pickSettingsMenu(): arrowing leaves exactly one copy of each wrapped row", async () => {
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickSettingsMenu(
       [
         { label: "model", display: long("Model") },
@@ -690,7 +708,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
       const before = process.stdin.listenerCount("data");
       const ac = new AbortController();
 
-      const promise = start(new Picker(), ac.signal);
+      const promise = start(newPicker(), ac.signal);
       expect(process.stdin.listenerCount("data")).toBe(before + 1);
       expect(term.text()).not.toBe("");
 
@@ -704,7 +722,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
     it(`${name}: abort removes the resize listener`, async () => {
       const before = process.stdout.listenerCount("resize");
       const ac = new AbortController();
-      const promise = start(new Picker(), ac.signal);
+      const promise = start(newPicker(), ac.signal);
       expect(process.stdout.listenerCount("resize")).toBe(before + 1);
 
       ac.abort();
@@ -714,7 +732,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
 
     it(`${name}: stdin data after abort produces no output`, async () => {
       const ac = new AbortController();
-      const promise = start(new Picker(), ac.signal);
+      const promise = start(newPicker(), ac.signal);
       ac.abort();
       await promise.catch(() => {});
       writes.length = 0;
@@ -731,7 +749,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
       const ac = new AbortController();
       ac.abort();
 
-      await expect(start(new Picker(), ac.signal)).rejects.toBeInstanceOf(PickerAbortedError);
+      await expect(start(newPicker(), ac.signal)).rejects.toBeInstanceOf(PickerAbortedError);
 
       expect(process.stdin.listenerCount("data")).toBe(before);
       expect(writes).toEqual([]);
@@ -740,7 +758,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
 
   it("pickQuestion() in Other: text mode: abort erases the whole menu", async () => {
     const ac = new AbortController();
-    const promise = new Picker().pickQuestion([{ label: "Yes", description: long }], ac.signal);
+    const promise = newPicker().pickQuestion([{ label: "Yes", description: long }], ac.signal);
     process.stdin.emit("data", "\x1b[B"); // down → "Other:" (text mode; cursor parked on that row)
     process.stdin.emit("data", "typed answer");
 
@@ -752,7 +770,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
 
   it("completing normally removes the abort listener (later abort is a no-op)", async () => {
     const ac = new AbortController();
-    const promise = new Picker().pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
+    const promise = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
     process.stdin.emit("data", "\r");
     await expect(promise).resolves.toEqual({ type: "answer", value: "Yes" });
     writes.length = 0;
@@ -821,7 +839,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
   for (const [name, from, to, mode] of cases) {
     it(`pickQuestion(): ${name} leaves one copy of each option`, async () => {
       start(from);
-      const picker = new Picker();
+      const picker = newPicker();
       const opts = [
         { label: "Ella", description: long("Ella") },
         { label: "Billie", description: long("Billie") },
@@ -853,7 +871,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
 
     it(`pick(): ${name} keeps typed text-entry on its own row`, async () => {
       start(from);
-      const picker = new Picker();
+      const picker = newPicker();
       const promise = picker.pick([long("Alpha"), "Other:", long("Beta")], { textEntryIndex: 1 });
       process.stdin.emit("data", DOWN);
       process.stdin.emit("data", "hello");
@@ -874,7 +892,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
   it("reflowing terminal, narrower: content printed above the menu survives", async () => {
     start(80);
     process.stdout.write("Which singer?\r\n");
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickQuestion([{ label: "Ella", description: long("Ella") }]);
     resize(30, "reflow");
     expect(term.lines()[0]).toBe("Which singer?");
@@ -885,7 +903,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
 
   it("pickMultiple() and pickSettingsMenu() redraw cleanly on resize", async () => {
     start(80);
-    const picker = new Picker();
+    const picker = newPicker();
     const multi = picker.pickMultiple([long("Alpha"), long("Beta")], "Pick some:");
     resize(30, "reflow");
     process.stdin.emit("data", DOWN);
@@ -914,7 +932,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
 
   it("options with wide characters redraw cleanly after narrowing", async () => {
     start(80);
-    const picker = new Picker();
+    const picker = newPicker();
     const wide = "漢字のオプションはとても長い説明があり狭い端末では折り返されます";
     const promise = picker.pickQuestion([{ label: "Kanji", description: wide }, { label: "Kana", description: wide }]);
     resize(25, "reflow");
@@ -930,7 +948,7 @@ describe("Picker: terminal resize (issue #1343)", () => {
 
   it("stops listening for resize once the picker finishes", async () => {
     start(80);
-    const picker = new Picker();
+    const picker = newPicker();
     const promise = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
     expect(process.stdout.listenerCount("resize")).toBe(baselineResizeListeners + 1);
     process.stdin.emit("data", "\r");
