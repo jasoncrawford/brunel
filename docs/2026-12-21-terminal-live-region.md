@@ -68,7 +68,7 @@ Done in #1377–#1382:
 
 - `LiveRegion` (`src/agent/views/live-region.ts`) owns the bottom of the screen and is the only code that moves the cursor, erases, toggles cursor visibility or handles `resize`. `Display` owns the region and prints everything else above it, and also owns the terminal mode switches (`enableBracketedPaste()`, and `restoreTerminal()` on exit).
 - The status bars, the prompt and suggestions (`Input`) and the pickers are layers of the region. `Display`'s coordination hooks (`inputClear`, `inputPrint`, `inputStatus`, `_pickerActive`), the transitional `suspend()`/`resume()` adapter and `AgentController.runQuery`'s hook juggling are gone.
-- There is only one region, the display's: `Input` and `Picker` draw through `display.region` and have no fallback region of their own (#1443), so nothing can become a second owner of the bottom of the screen.
+- There is only one region, the display's: `Input` and `Picker` draw through `display.region` and have no fallback region of their own (#1443), so nothing can become a second owner of the bottom of the screen. `tests/terminal-doorway.test.ts` also fails if `new LiveRegion` appears in any `src/agent/` file other than `display.ts` (#1445).
 - `tests/terminal-doorway.test.ts` scans `src/agent/` and fails if any file other than `display.ts` and `live-region.ts` writes to stdout or contains a cursor-movement, erase or mode escape sequence. Colour and style codes, and escape sequences in input-parsing regexes, are allowed. There is no other allow-list: the bracketed-paste switches and the `version` output in `src/agent/index.ts` go through `Display`.
 
 ## Alternatives considered
