@@ -6,7 +6,9 @@
  * - GET /: health check
  * - GET /api/log: log query
  * - GET /api/repos/:owner/:repo/tasks/:id[/events]: repo-scoped task + events query
- * - GET /api/workers/:id/messages: worker messages query
+ * - GET /api/workers/:id[/messages]: worker detail and messages query
+ * - GET /api/repos, GET /api/repos/:owner/:repo/log: repo list and repo activity log
+ * - JSON 500 when any API route's query fails
  * - 404 for unknown routes with no static build, and the SPA fallback with one
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -19,7 +21,9 @@ import { join } from "path";
 import type { Webhooks } from "@octokit/webhooks";
 import { HttpServer } from "../src/foreman/servers/http-server.js";
 import { Task } from "../src/foreman/models/task.js";
-import { resetDb, createTestTaskManager, createTestRepo, seedRepoWithInstallation } from "./helpers/task.js";
+import { Repo } from "../src/foreman/models/repo.js";
+import { Worker } from "../src/foreman/models/worker.js";
+import { resetDb, createTestTaskManager, createTestRepo, seedRepoWithInstallation, seedWorker } from "./helpers/task.js";
 
 vi.mock("../src/foreman/models/activity-log.js", () => ({
   queryActivityLog: vi.fn().mockResolvedValue([]),
@@ -469,6 +473,96 @@ describe("GET /api/repos/:owner/:repo", () => {
     } finally {
       await stopServer(s);
     }
+  });
+});
+
+describe("GET /api/workers/:id", () => {
+  it("returns 404 for a worker that has never connected", async () => {
+    resetDb();
+    const res = await request(port, "GET", "/api/workers/http-no-such-worker");
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body)).toEqual({ error: "not found" });
+  });
+
+  it("returns a disconnected worker from the DB", async () => {
+    resetDb();
+    const repo = await createTestRepo("owner/http-worker-repo");
+    await seedWorker({ worker_id: "http-w1", repo_id: repo.id });
+    const res = await request(port, "GET", "/api/workers/http-w1");
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toMatchObject({ workerId: "http-w1", status: "disconnected" });
+  });
+});
+
+describe("GET /api/repos", () => {
+  it("lists every known repo", async () => {
+    resetDb();
+    await createTestRepo("owner/http-list-a");
+    await createTestRepo("owner/http-list-b");
+    const res = await request(port, "GET", "/api/repos");
+    expect(res.status).toBe(200);
+    const names = (JSON.parse(res.body) as { fullName: string }[]).map((r) => r.fullName);
+    expect(names).toEqual(expect.arrayContaining(["owner/http-list-a", "owner/http-list-b"]));
+  });
+});
+
+describe("GET /api/repos/:owner/:repo/log", () => {
+  it("queries the activity log for that repo with limit 50", async () => {
+    resetDb();
+    const repo = await createTestRepo("owner/http-log-repo");
+    const entries = [{ kind: "event", id: 1 }];
+    vi.mocked(queryActivityLog).mockResolvedValue(entries as never);
+    const res = await request(port, "GET", "/api/repos/owner/http-log-repo/log");
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body)).toEqual(entries);
+    expect(queryActivityLog).toHaveBeenLastCalledWith({ repoId: repo.id, limit: 50 });
+  });
+
+  it("passes the before cursor through", async () => {
+    resetDb();
+    const repo = await createTestRepo("owner/http-log-repo");
+    const before = "2026-01-01T00:00:00.000Z";
+    const res = await request(port, "GET", `/api/repos/owner/http-log-repo/log?before=${encodeURIComponent(before)}`);
+    expect(res.status).toBe(200);
+    expect(queryActivityLog).toHaveBeenLastCalledWith({ repoId: repo.id, limit: 50, before });
+  });
+
+  it("returns 404 when the repo does not exist", async () => {
+    resetDb();
+    const res = await request(port, "GET", "/api/repos/owner/no-such-repo/log");
+    expect(res.status).toBe(404);
+    expect(queryActivityLog).not.toHaveBeenCalled();
+  });
+});
+
+describe("API errors", () => {
+  // Every API route turns an unexpected failure into a JSON 500 rather than
+  // dropping the connection or leaking the error.
+  const failingModel = (): void => {
+    vi.mocked(queryActivityLog).mockRejectedValue(new Error("db down"));
+    vi.spyOn(Repo, "findByFullName").mockRejectedValue(new Error("db down"));
+    vi.spyOn(Repo, "list").mockRejectedValue(new Error("db down"));
+    vi.spyOn(Worker, "get").mockRejectedValue(new Error("db down"));
+    vi.spyOn(Task, "list").mockRejectedValue(new Error("db down"));
+  };
+
+  it.each([
+    "/api/log",
+    "/api/repos/owner/repo/tasks/1",
+    "/api/repos/owner/repo/tasks/1/events",
+    "/api/workers/w1",
+    "/api/workers/w1/messages",
+    "/api/tasks",
+    "/api/repos",
+    "/api/repos/owner/repo",
+    "/api/repos/owner/repo/log",
+  ])("GET %s returns a JSON 500 and logs the error", async (path) => {
+    failingModel();
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const res = await request(port, "GET", path);
+    expect(res.status).toBe(500);
+    expect(JSON.parse(res.body)).toEqual({ error: "internal error" });
+    expect(logSpy.mock.calls.flat().join("\n")).toMatch(/ERROR API query failed: .*db down/);
   });
 });
 

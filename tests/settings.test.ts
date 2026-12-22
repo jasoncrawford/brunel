@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Settings } from "../src/agent/models/settings.js";
 import { SettingsController } from "../src/agent/controllers/settings-controller.js";
 import type { PickConfig, PickResult } from "../src/agent/views/picker.js";
+import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 import { stripAnsi } from "./helpers.js";
 
 const MODELS = [
@@ -611,5 +612,244 @@ describe("pickThinkOutLoud (interactive picker)", () => {
     const s = new Settings({ thinkOutLoud: true });
     await makeCtrl(s, picker).pickThinkOutLoud("");
     expect(s.thinkOutLoud).toBe(false);
+  });
+});
+
+// ── pickPermissions: direct set ────────────────────────────────────────────────
+
+describe("pickPermissions <arg> (direct set)", () => {
+  it("sets each named mode", async () => {
+    for (const mode of ["acceptEdits", "plan", "dontAsk", "auto", "bypassPermissions"] as const) {
+      const s = new Settings();
+      printed = [];
+      await makeCtrl(s).pickPermissions(mode);
+      expect(s.permissionMode).toBe(mode);
+      expect(printed.join("")).toContain(`Permissions set to ${mode}.`);
+    }
+  });
+
+  it("'default' resets to undefined", async () => {
+    const s = new Settings({ permissionMode: "plan" });
+    await makeCtrl(s).pickPermissions("default");
+    expect(s.permissionMode).toBeUndefined();
+    expect(printed.join("")).toContain("Permissions set to default.");
+  });
+
+  it("rejects unknown modes and lists the valid ones", async () => {
+    const s = new Settings({ permissionMode: "plan" });
+    await makeCtrl(s).pickPermissions("yolo");
+    expect(s.permissionMode).toBe("plan"); // unchanged
+    const output = printed.join("");
+    expect(output).toContain('Unknown permission mode "yolo"');
+    expect(output).toContain("acceptEdits");
+    expect(output).toContain("bypassPermissions");
+  });
+});
+
+// ── pickPermissions: interactive picker ────────────────────────────────────────
+
+describe("pickPermissions (interactive picker)", () => {
+  const idxOf = (mode: string) => Settings.PERMISSION_MODES.findIndex(m => m.value === mode);
+
+  it("offers every mode with its description, highlighting the current one", async () => {
+    const picker = makePicker();
+    const s = new Settings({ permissionMode: "acceptEdits" });
+    await makeCtrl(s, picker).pickPermissions("");
+    const [options, config] = picker.pick.mock.calls[0];
+    expect(options).toHaveLength(Settings.PERMISSION_MODES.length);
+    expect(options[idxOf("plan")]).toBe("Plan · Auto-approve planning, ask for file/tool use");
+    expect(config.currentIdx).toBe(idxOf("acceptEdits"));
+  });
+
+  it("highlights Default when no mode is set", async () => {
+    const picker = makePicker();
+    await makeCtrl(new Settings(), picker).pickPermissions("");
+    expect(picker.pick.mock.calls[0][1].currentIdx).toBe(idxOf("default"));
+  });
+
+  it("selecting a mode sets it", async () => {
+    const picker = makePicker({ type: "selected", index: idxOf("dontAsk") });
+    const s = new Settings();
+    await makeCtrl(s, picker).pickPermissions("");
+    expect(s.permissionMode).toBe("dontAsk");
+    expect(printed.join("")).toContain("Permissions set to dontAsk.");
+  });
+
+  it("selecting Default clears a set mode", async () => {
+    const picker = makePicker({ type: "selected", index: idxOf("default") });
+    const s = new Settings({ permissionMode: "plan" });
+    await makeCtrl(s, picker).pickPermissions("");
+    expect(s.permissionMode).toBeUndefined();
+    expect(printed.join("")).toContain("Permissions set to default.");
+  });
+
+  it("selecting Default when already default is a silent no-op", async () => {
+    const picker = makePicker({ type: "selected", index: idxOf("default") });
+    const s = new Settings();
+    const onChange = vi.fn();
+    s.on("change", onChange);
+    await makeCtrl(s, picker).pickPermissions("");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(printed.join("")).not.toContain("Permissions set to");
+  });
+
+  it("cancel preserves the current mode", async () => {
+    const s = new Settings({ permissionMode: "plan" });
+    await makeCtrl(s).pickPermissions("");
+    expect(s.permissionMode).toBe("plan");
+  });
+});
+
+// ── Re-selecting the current value is a no-op ─────────────────────────────────
+
+describe("picking the value that is already set", () => {
+  it("verbose: does not emit change or print", async () => {
+    const idx = Settings.VERBOSE_OPTIONS.findIndex(o => o.value === "true");
+    const s = new Settings({ verbose: true });
+    const onChange = vi.fn();
+    s.on("change", onChange);
+    await makeCtrl(s, makePicker({ type: "selected", index: idx })).pickVerbose("");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(printed.join("")).not.toContain("Verbose set to");
+  });
+
+  it("think-out-loud: does not emit change or print", async () => {
+    const idx = Settings.THINK_OUT_LOUD_OPTIONS.findIndex(o => o.value === "false");
+    const s = new Settings({ thinkOutLoud: false });
+    const onChange = vi.fn();
+    s.on("change", onChange);
+    await makeCtrl(s, makePicker({ type: "selected", index: idx })).pickThinkOutLoud("");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(printed.join("")).not.toContain("Think-out-loud set to");
+  });
+});
+
+// ── pickSettings: the /settings overview ──────────────────────────────────────
+
+describe("pickSettings (overview menu)", () => {
+  type OnCycle = (i: number, v: string) => void;
+
+  /** A picker whose settings menu records its entries and lets the test cycle values. */
+  function menuPicker() {
+    const picker = makePicker();
+    let onCycle: OnCycle = () => {};
+    picker.pickSettingsMenu.mockImplementation(async (_entries: unknown, cb: OnCycle) => {
+      onCycle = cb;
+      return { type: "cancelled" };
+    });
+    return {
+      picker,
+      entries: () => picker.pickSettingsMenu.mock.calls[0][0] as { label: string; display: string; cycleValues?: string[] }[],
+      cycle: (i: number, v: string) => onCycle(i, v),
+    };
+  }
+
+  it("shows every setting with its current value", async () => {
+    const { picker, entries } = menuPicker();
+    const s = new Settings({ model: "opus", effort: "high", permissionMode: "plan", verbose: true, thinkOutLoud: false });
+    await makeCtrl(s, picker).pickSettings();
+    expect(entries().map(e => [e.label, e.display])).toEqual([
+      ["Model", "opus"],
+      ["Effort", "high"],
+      ["Permissions", "plan"],
+      ["Verbose", "on"],
+      ["Think-out-loud", "off"],
+    ]);
+  });
+
+  it("shows defaults when nothing is set", async () => {
+    const { picker, entries } = menuPicker();
+    await makeCtrl(new Settings(), picker).pickSettings();
+    expect(entries().map(e => e.display)).toEqual(["default", "auto", "default", "off", "default"]);
+  });
+
+  it("fetches the model list so the model can be cycled", async () => {
+    const { picker, entries } = menuPicker();
+    const s = new Settings();
+    const fetchModels = vi.fn().mockResolvedValue(MODELS);
+    await makeCtrl(s, picker).pickSettings(fetchModels);
+    expect(entries()[0].cycleValues).toEqual(["default", "opus", "haiku"]);
+    expect(s.getCachedModels()).toEqual(MODELS);
+  });
+
+  it("still opens, with the model not cyclable, when fetching models fails", async () => {
+    const { picker, entries } = menuPicker();
+    await makeCtrl(new Settings(), picker).pickSettings(vi.fn().mockRejectedValue(new Error("offline")));
+    expect(entries()[0].cycleValues).toBeUndefined();
+  });
+
+  it("cycling a value applies it to the settings immediately", async () => {
+    const { picker, cycle } = menuPicker();
+    const s = new Settings();
+    s.setCachedModels(MODELS);
+    await makeCtrl(s, picker).pickSettings();
+
+    cycle(0, "opus");
+    cycle(1, "max");
+    cycle(2, "acceptEdits");
+    cycle(3, "on");
+    cycle(4, "on");
+    expect([s.model, s.effort, s.permissionMode, s.verbose, s.thinkOutLoud])
+      .toEqual(["opus", "max", "acceptEdits", true, true]);
+
+    cycle(4, "off");
+    expect(s.thinkOutLoud).toBe(false);
+  });
+
+  it("cycling back to a default value clears the setting", async () => {
+    const { picker, cycle } = menuPicker();
+    const s = new Settings({ model: "opus", effort: "max", permissionMode: "plan", verbose: true, thinkOutLoud: true });
+    await makeCtrl(s, picker).pickSettings();
+
+    cycle(0, "default");
+    cycle(1, "auto");
+    cycle(2, "default");
+    cycle(3, "off");
+    cycle(4, "default");
+    expect([s.model, s.effort, s.permissionMode, s.verbose, s.thinkOutLoud])
+      .toEqual([undefined, undefined, undefined, false, "default"]);
+  });
+});
+
+// ── registerAll: commands reach the controller ────────────────────────────────
+
+describe("registerAll", () => {
+  function registered(s: Settings, picker = makePicker(), fetchModels?: () => Promise<typeof MODELS>) {
+    const registry = new CommandRegistry();
+    makeCtrl(s, picker).registerAll(registry.scoped("settings"), registry, fetchModels);
+    return registry;
+  }
+
+  it("registers each /settings:* command and /settings", () => {
+    const names = registered(new Settings()).listAll().map(e => e.name);
+    expect(names).toEqual(expect.arrayContaining([
+      "settings", "settings:model", "settings:effort", "settings:permissions", "settings:verbose", "settings:think-out-loud",
+    ]));
+  });
+
+  it("each command applies its argument", async () => {
+    const s = new Settings();
+    const registry = registered(s);
+    await registry.execute("settings:model", "opus");
+    await registry.execute("settings:effort", "low");
+    await registry.execute("settings:permissions", "plan");
+    await registry.execute("settings:verbose", "on");
+    await registry.execute("settings:think-out-loud", "off");
+    expect([s.model, s.effort, s.permissionMode, s.verbose, s.thinkOutLoud])
+      .toEqual(["opus", "low", "plan", true, false]);
+  });
+
+  it("/settings:model uses the given model fetcher", async () => {
+    const s = new Settings();
+    const fetchModels = vi.fn().mockResolvedValue(MODELS);
+    await registered(s, makePicker(), fetchModels).execute("settings:model", "haiku");
+    expect(fetchModels).toHaveBeenCalled();
+    expect(printed.join("")).toContain("Model set to Haiku 4.5.");
+  });
+
+  it("/settings opens the overview menu", async () => {
+    const picker = makePicker();
+    await registered(new Settings(), picker).execute("settings", "");
+    expect(picker.pickSettingsMenu).toHaveBeenCalledOnce();
   });
 });

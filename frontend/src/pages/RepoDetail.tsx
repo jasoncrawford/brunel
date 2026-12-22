@@ -24,7 +24,7 @@ export default function RepoDetail() {
       .then((r) => r.json() as Promise<Repo>)
       .then((r) => {
         setRepo(r);
-        return fetch(`/api/repos/${r.repoId}/log`);
+        return fetch(`/api/repos/${r.fullName}/log`);
       })
       .then((r) => r.json() as Promise<LogEntry[]>)
       .then((entries) => setRecentLog(entries.slice(0, 50)))

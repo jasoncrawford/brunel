@@ -20,6 +20,8 @@ export class ApiController {
     });
 
     // Tasks are scoped to a repo: task IDs are only unique within a repo.
+    // Every route under /api/repos/ is keyed by :owner/:repo: a route like
+    // /api/repos/:id/log would be shadowed by /api/repos/:owner/:repo.
     const findRepoTask = async (owner: string, name: string, taskId: string): Promise<Task | null> => {
       const repo = await Repo.findByFullName(`${owner}/${name}`);
       return repo ? repo.getTask(taskId) : null;
@@ -110,11 +112,12 @@ export class ApiController {
       }
     });
 
-    app.get("/api/repos/:id/log", async (c) => {
+    app.get("/api/repos/:owner/:repo/log", async (c) => {
       try {
-        const repoId = Number(c.req.param("id"));
+        const repo = await Repo.findByFullName(`${c.req.param("owner")}/${c.req.param("repo")}`);
+        if (!repo) return c.json({ error: "not found" }, 404);
         const before = c.req.query("before");
-        const entries = await queryActivityLog({ repoId, limit: 50, ...(before ? { before } : {}) });
+        const entries = await queryActivityLog({ repoId: repo.id, limit: 50, ...(before ? { before } : {}) });
         return c.json(entries);
       } catch (err) {
         log(`ERROR API query failed: ${fmtError(err)}`);

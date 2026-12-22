@@ -98,6 +98,7 @@ import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
 import { Workspace } from "../src/agent/models/workspace.js";
+import { stripAnsi } from "./helpers.js";
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -563,5 +564,147 @@ describe("^C while a command or query runs (the routing loop owns ^C)", () => {
     expect(queryAborts).toBe(1);
     expect(sentTypes()).not.toContain("worker_reserved");
     expect(promptsUsed[2]).toBe(""); // still waiting for a task, not reserved or stopped
+  });
+});
+
+describe("routing loop", () => {
+  beforeEach(() => {
+    capturedControllers.list = [];
+    createdSockets.list = [];
+    makeMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  /** Spy on what the agent prints; returns a getter for the plain text so far. */
+  function printedBy(agent: BrunelAgent): () => string {
+    const lines: string[] = [];
+    vi.spyOn(agent.display, "print").mockImplementation((line) => { if (line) lines.push(stripAnsi(String(line))); });
+    return () => lines.join("\n");
+  }
+
+  /** Answer each prompt with the next input; ^D once they run out. */
+  function typeInputs(...inputs: Array<string | (() => string | Promise<string>)>): string[] {
+    const prompts: string[] = [];
+    mockInput.ask.mockImplementation(async (promptStr: string) => {
+      prompts.push(promptStr);
+      const next = inputs.shift();
+      return next === undefined ? "__eof__" : typeof next === "string" ? next : await next();
+    });
+    return prompts;
+  }
+
+  const queryResult = (sessionId: string) => ({ sessionId, stats: { inputTokens: 1, outputTokens: 1 }, stallRetry: false });
+
+  it("reports an unknown command and returns to the prompt", async () => {
+    const agent = newAgent();
+    const printed = printedBy(agent);
+    const prompts = typeInputs("/no-such-command");
+    await runAgent(false, agent);
+    expect(printed()).toContain("Unknown command: /no-such-command");
+    expect(prompts).toEqual(["\n> ", "\n> "]);
+  });
+
+  it("/clear starts a fresh conversation for the next query", async () => {
+    const runQuery = vi.fn()
+      .mockResolvedValueOnce(queryResult("s1"))
+      .mockResolvedValueOnce(queryResult("s1"))
+      .mockResolvedValueOnce(queryResult("s2"));
+    vi.mocked(AgentController).mockImplementation(function() { return { runQuery } as unknown as AgentController; });
+    const agent = newAgent();
+    const printed = printedBy(agent);
+    typeInputs("first", "second", "/clear", "third");
+
+    await runAgent(false, agent);
+
+    // The second query continues the first's session; the third, after /clear, doesn't.
+    expect(runQuery.mock.calls.map(([prompt, sessionId]) => [prompt, sessionId])).toEqual([
+      ["first", undefined],
+      ["second", "s1"],
+      ["third", undefined],
+    ]);
+    expect(printed()).toContain(stripAnsi(agent.display.renderer.clearBreak()).trim());
+  });
+
+  it("asks before a workspace operation loses data, and honours the answer", async () => {
+    const agent = newAgent();
+    const printed = printedBy(agent);
+    await runAgent(false, agent);
+    const confirm = vi.mocked(Workspace).mock.calls.at(-1)![4] as (msg: string) => Promise<boolean>;
+
+    mockPicker.pick.mockResolvedValueOnce(1); // "No, cancel"
+    expect(await confirm("2 uncommitted files")).toBe(false);
+    expect(printed()).toContain("Potential data loss:\n2 uncommitted files");
+    expect(mockPicker.pick).toHaveBeenLastCalledWith(["Yes, proceed", "No, cancel"]);
+
+    mockPicker.pick.mockResolvedValueOnce(0); // "Yes, proceed"
+    expect(await confirm("2 uncommitted files")).toBe(true);
+  });
+
+  it("SIGTERM says goodbye to the foreman, removes the workspace and exits 0", async () => {
+    // What had happened by the time the agent exited.
+    let atExit: { goodbye: boolean; destroyed: boolean } | undefined;
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {
+      const workspace = vi.mocked(Workspace).mock.results.at(-1)!.value as { destroy: ReturnType<typeof vi.fn> };
+      atExit = { goodbye: sentTypes().includes("worker_goodbye"), destroyed: workspace.destroy.mock.calls.length > 0 };
+    }) as never);
+    vi.spyOn(process, "chdir").mockImplementation(() => {});
+    const agent = newAgent();
+    typeInputs(
+      "/worker:start",
+      async () => {
+        ackHello();
+        process.emit("SIGTERM");
+        await vi.waitFor(() => expect(exitSpy).toHaveBeenCalled());
+        return "__eof__";
+      },
+    );
+
+    await agent.start(null);
+
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    expect(atExit).toEqual({ goodbye: true, destroyed: true });
+  });
+
+  it("a SIGINT with nothing running neither exits nor interrupts the session", async () => {
+    const agent = newAgent();
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as never);
+    const prompts = typeInputs(async () => { process.emit("SIGINT"); return ""; });
+    vi.spyOn(process, "chdir").mockImplementation(() => {});
+    await agent.start(null);
+    expect(exitSpy).not.toHaveBeenCalled();
+    expect(prompts).toEqual(["\n> ", "\n> "]);
+  });
+
+  it("holds GitHub events that arrive once the user starts typing, and says so at the next prompt", async () => {
+    const agent = newAgent();
+    const printed = printedBy(agent);
+    mockPicker.pick.mockResolvedValue(1); // confirm quitting the task on the final ^D
+    typeInputs(
+      "/worker:start",
+      async () => {
+        ackHello();
+        const ctrl = capturedControllers.list[0];
+        (ctrl as any).currentTaskId = "task-99";
+        (ctrl as any).currentIssue = { number: 99, title: "Test", body: "", labels: [], repoUrl: "" };
+        // The user's first keystroke at the prompt pauses event processing.
+        const onFirstKeystroke = mockInput.on.mock.calls.find(([name]) => name === "firstKeystroke")![1] as () => void;
+        onFirstKeystroke();
+        createdSockets.list.at(-1)!.emit("message", Buffer.from(JSON.stringify({
+          type: "event_notification",
+          taskId: "task-99",
+          event: { id: "d1", name: "issue_comment", payload: { action: "created", issue: { number: 99 }, comment: { body: "please fix", user: { login: "someone" } } } },
+        })));
+        await vi.waitFor(() => expect(ctrl.pendingEventDetails).toHaveLength(1));
+        return "";
+      },
+    );
+
+    await runAgent(false, agent);
+
+    expect(printed()).toContain("1 event received (issue_comment/created) — /worker:resume-events to process them");
   });
 });
