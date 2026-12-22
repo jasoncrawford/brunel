@@ -5,76 +5,97 @@ import { Display } from "../src/agent/views/display.js";
 import { Input } from "../src/agent/views/input.js";
 import { getConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { captureScreen } from "./helpers/screen.js";
 
-// ── Bar management ────────────────────────────────────────────────────────────
+// ── Status bars ──────────────────────────────────────────────────────────────
 //
-// The bug: Picker.pick() writes its menu starting at the cursor's resting
-// position, which is the blank separator row immediately above the status bar.
-// Without bar management, picker options overwrite the status bar lines.
-//
-// The fix: display.startPicker() is called before any options are written to
-// stdout, and display.stopPicker() is called after the user selects. These tests
-// verify that the option text appears in stdout *after* startPicker fires and
-// *before* stopPicker fires — confirming options land on freshly-cleared lines.
+// A picker is a layer of the display's live region, drawn above the status
+// bars. The bars stay visible below the menu while it is open (they used to be
+// cleared for the duration) and are redrawn below whatever the menu leaves on
+// screen when it finishes.
 
-describe("Picker bar management", () => {
+describe("Picker: status bars stay visible below the menu", () => {
+  const COLS = 60;
+  let term: VirtualTerminal;
+  let display: Display;
+  let originalColumns: number | undefined;
+
+  beforeEach(() => {
+    originalColumns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: COLS, configurable: true, writable: true });
+    term = captureScreen(COLS);
+    display = new Display(getConfig(), new AgentStatus({ agentId: "status-bar-test" }));
+    display.startPersistentBar();
+  });
+
+  afterEach(() => {
+    display.dispose();
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+    Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true, writable: true });
+  });
+
+  // The status bar renders the agentId's first 8 chars ("worker status-b").
+  const BAR_MARKER = "status-b";
+  const barRow = () => term.lines().findIndex(l => l.includes(BAR_MARKER));
+  const barCount = () => term.text().split(BAR_MARKER).length - 1;
+
+  type Case = { name: string; start: (p: Picker) => Promise<unknown>; first: string };
+  const cases: Case[] = [
+    { name: "pick()", start: p => p.pick(["Option A", "Option B"]), first: "Option A" },
+    { name: "pickMultiple()", start: p => p.pickMultiple(["Choice A", "Choice B"]), first: "○ Choice A" },
+    { name: "pickQuestion()", start: p => p.pickQuestion([{ label: "Yes", description: "Proceed" }]), first: "1. Yes. Proceed" },
+    { name: "pickSettingsMenu()", start: p => p.pickSettingsMenu([{ label: "model", display: "opus" }], () => {}), first: "Arrows to choose settings, Enter when done" },
+  ];
+
+  for (const { name, start, first } of cases) {
+    it(`${name}: the bar is drawn below the open menu, and below the menu it leaves on Enter`, async () => {
+      const promise = start(new Picker(display.region));
+      expect(term.lines()[0]).toBe(`▶ ${first}`);
+      expect(barRow()).toBeGreaterThan(1);
+      expect(term.lines()[barRow() - 1]).toBe("");
+      expect(barCount()).toBe(1);
+
+      process.stdin.emit("data", "\r");
+      await promise;
+      expect(term.lines()[0]).toContain(first);
+      expect(barRow()).toBeGreaterThan(1);
+      expect(term.lines()[barRow() - 1]).toBe("");
+      expect(barCount()).toBe(1);
+    });
+  }
+
+  it("Escape takes the menu off the screen and leaves the bar", async () => {
+    const promise = new Picker(display.region).pick(["Option A", "Option B"], { escapable: true });
+    process.stdin.emit("data", "\x1b");
+    await promise;
+    expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+  });
+
+  it("^C in pick() without config takes the menu off the screen and leaves the bar", async () => {
+    const promise = new Picker(display.region).pick(["Allow", "Deny"]);
+    process.stdin.emit("data", "\x03");
+    await expect(promise).resolves.toBe(-1);
+    expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+  });
+
+  it("abort takes the menu off the screen and leaves the bar", async () => {
+    const ac = new AbortController();
+    const promise = new Picker(display.region).pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
+    ac.abort();
+    await expect(promise).rejects.toBeInstanceOf(PickerAbortedError);
+    expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+  });
+});
+
+describe("Picker without a region", () => {
   afterEach(() => {
     process.stdin.removeAllListeners("data");
     vi.restoreAllMocks();
   });
 
-  /** Returns a tracking display and a spy on stdout.write. */
-  function setup(optionText: string) {
-    const events: Array<"startPicker" | "option" | "stopPicker"> = [];
-
-    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
-      if (String(chunk).includes(optionText)) events.push("option");
-      return true;
-    });
-
-    const display = {
-      startPicker: vi.fn(() => { events.push("startPicker"); }),
-      stopPicker:  vi.fn(() => { events.push("stopPicker"); }),
-    };
-
-    return { events, display };
-  }
-
-  it("pick(): options are written to stdout after startPicker and before stopPicker", async () => {
-    const { events, display } = setup("Option A");
-    const picker = new Picker(display);
-
-    const promise = picker.pick(["Option A", "Option B"]);
-    process.stdin.emit("data", "\r");
-    await promise;
-
-    expect(events).toEqual(["startPicker", "option", "stopPicker"]);
-  });
-
-  it("pickMultiple(): options are written to stdout after startPicker and before stopPicker", async () => {
-    const { events, display } = setup("Choice A");
-    const picker = new Picker(display);
-
-    const promise = picker.pickMultiple(["Choice A", "Choice B"]);
-    process.stdin.emit("data", "\r");
-    await promise;
-
-    expect(events).toEqual(["startPicker", "option", "stopPicker"]);
-  });
-
-  it("pickQuestion(): options are written to stdout after startPicker and before stopPicker", async () => {
-    const { events, display } = setup("Yes");
-    const picker = new Picker(display);
-    const opts = [{ label: "Yes", description: "Proceed" }];
-
-    const promise = picker.pickQuestion(opts);
-    process.stdin.emit("data", "\r");
-    await promise;
-
-    expect(events).toEqual(["startPicker", "option", "stopPicker"]);
-  });
-
-  it("works with no display (no bar methods called, pick still resolves)", async () => {
+  it("draws on a region of its own (pick still resolves)", async () => {
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const picker = new Picker();
 
     const promise = picker.pick(["A", "B"]);
@@ -89,10 +110,9 @@ describe("Picker bar management", () => {
 // during the "[agent] > " prompt), picker options overwrote the status bar
 // rows, and the bar was never redrawn below the options.
 //
-// Fix: Picker accepts an optional onStart callback called before startPicker().
+// Fix: Picker accepts an optional onStart callback called before it draws.
 // The composition root wires this to input.cancel(), which takes the prompt
-// off the screen so startPicker() erases the old bar and stopPicker() redraws
-// it below the options.
+// off the screen, so the bar is drawn below the options.
 //
 // Behavioral test: start a real persistent status bar and a real ask(), run a
 // picker, then verify that the status bar text appears in stdout *after* the
@@ -135,7 +155,7 @@ describe("Picker: status bar not corrupted when ask() is active (issue #832)", (
 
   it("pick(): status bar text appears after picker options in stdout", async () => {
     const { display, written, onStart } = setup();
-    const picker = new Picker(display, onStart);
+    const picker = new Picker(display.region, onStart);
 
     const promise = picker.pick(["Option A", "Option B"]);
     process.stdin.emit("data", "\r");
@@ -148,7 +168,7 @@ describe("Picker: status bar not corrupted when ask() is active (issue #832)", (
 
   it("pickMultiple(): status bar text appears after picker options in stdout", async () => {
     const { display, written, onStart } = setup();
-    const picker = new Picker(display, onStart);
+    const picker = new Picker(display.region, onStart);
 
     const promise = picker.pickMultiple(["Choice A", "Choice B"]);
     process.stdin.emit("data", "\r");
@@ -161,7 +181,7 @@ describe("Picker: status bar not corrupted when ask() is active (issue #832)", (
 
   it("pickQuestion(): status bar text appears after picker options in stdout", async () => {
     const { display, written, onStart } = setup();
-    const picker = new Picker(display, onStart);
+    const picker = new Picker(display.region, onStart);
     const opts = [{ label: "Yes", description: "Proceed" }];
 
     const promise = picker.pickQuestion(opts);
@@ -375,17 +395,6 @@ describe("Picker: ^C cancels cleanly without calling process.exit (issue #887)",
     await expect(promise).rejects.toBeInstanceOf(PickerCancelledError);
   });
 
-  it("pick() without config: stopPicker() is called after ^C cancellation", async () => {
-    vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const display = { startPicker: vi.fn(), stopPicker: vi.fn() };
-    const picker = new Picker(display);
-
-    const promise = picker.pick(["Allow", "Deny"]);
-    process.stdin.emit("data", "\x03");
-    await promise;
-
-    expect(display.stopPicker).toHaveBeenCalled();
-  });
 });
 
 // ── Wrapped rows (issue #1331) ────────────────────────────────────────────────
@@ -639,7 +648,7 @@ describe("Picker: options that wrap across multiple terminal rows (issue #1331)"
 //
 // When the SDK gives up on a PreToolUse hook (timeout), it aborts the hook's
 // signal. The picker must then tear itself down — remove its stdin listener,
-// erase its menu, and restore the status bar — instead of lingering invisibly
+// and take its menu off the screen — instead of lingering invisibly
 // and swallowing keystrokes typed later at the prompt.
 
 describe("Picker: abort signal tears the picker down (issue #1342)", () => {
@@ -667,7 +676,6 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
   });
 
   const long = "a fairly long description that will certainly wrap across several rows of a narrow terminal";
-  const newDisplay = () => ({ startPicker: vi.fn(), stopPicker: vi.fn() });
 
   type Case = { name: string; start: (p: Picker, signal: AbortSignal) => Promise<unknown> };
   const cases: Case[] = [
@@ -678,12 +686,11 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
   ];
 
   for (const { name, start } of cases) {
-    it(`${name}: abort rejects with PickerAbortedError, removes the stdin listener, erases the menu, and calls stopPicker`, async () => {
-      const display = newDisplay();
+    it(`${name}: abort rejects with PickerAbortedError, removes the stdin listener, and erases the menu`, async () => {
       const before = process.stdin.listenerCount("data");
       const ac = new AbortController();
 
-      const promise = start(new Picker(display), ac.signal);
+      const promise = start(new Picker(), ac.signal);
       expect(process.stdin.listenerCount("data")).toBe(before + 1);
       expect(term.text()).not.toBe("");
 
@@ -691,14 +698,13 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
       await expect(promise).rejects.toBeInstanceOf(PickerAbortedError);
 
       expect(process.stdin.listenerCount("data")).toBe(before);
-      expect(display.stopPicker).toHaveBeenCalledTimes(1);
       expect(term.text()).toBe("");
     });
 
     it(`${name}: abort removes the resize listener`, async () => {
       const before = process.stdout.listenerCount("resize");
       const ac = new AbortController();
-      const promise = start(new Picker(newDisplay()), ac.signal);
+      const promise = start(new Picker(), ac.signal);
       expect(process.stdout.listenerCount("resize")).toBe(before + 1);
 
       ac.abort();
@@ -708,7 +714,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
 
     it(`${name}: stdin data after abort produces no output`, async () => {
       const ac = new AbortController();
-      const promise = start(new Picker(newDisplay()), ac.signal);
+      const promise = start(new Picker(), ac.signal);
       ac.abort();
       await promise.catch(() => {});
       writes.length = 0;
@@ -721,15 +727,13 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
     });
 
     it(`${name}: an already-aborted signal rejects without rendering or listening`, async () => {
-      const display = newDisplay();
       const before = process.stdin.listenerCount("data");
       const ac = new AbortController();
       ac.abort();
 
-      await expect(start(new Picker(display), ac.signal)).rejects.toBeInstanceOf(PickerAbortedError);
+      await expect(start(new Picker(), ac.signal)).rejects.toBeInstanceOf(PickerAbortedError);
 
       expect(process.stdin.listenerCount("data")).toBe(before);
-      expect(display.startPicker).not.toHaveBeenCalled();
       expect(writes).toEqual([]);
     });
   }
@@ -747,9 +751,8 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
   });
 
   it("completing normally removes the abort listener (later abort is a no-op)", async () => {
-    const display = newDisplay();
     const ac = new AbortController();
-    const promise = new Picker(display).pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
+    const promise = new Picker().pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
     process.stdin.emit("data", "\r");
     await expect(promise).resolves.toEqual({ type: "answer", value: "Yes" });
     writes.length = 0;
@@ -757,7 +760,6 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
     ac.abort();
 
     expect(writes).toEqual([]);
-    expect(display.stopPicker).toHaveBeenCalledTimes(1);
   });
 });
 

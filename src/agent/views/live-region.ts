@@ -29,9 +29,11 @@ export interface Frame {
 
 /**
  * The layers of the region, top to bottom. A blank separator row is drawn
- * above the status layer whenever it has lines.
+ * above the status layer whenever it has lines. A picker normally replaces
+ * the prompt (the prompt is cancelled when a picker opens), but has its own
+ * layer so neither can remove the other's.
  */
-export const LAYERS = ["prompt", "suggestions", "status"] as const;
+export const LAYERS = ["picker", "prompt", "suggestions", "status"] as const;
 export type Layer = typeof LAYERS[number];
 
 export type RenderFn = () => Frame;
@@ -47,6 +49,11 @@ interface CursorLine {
 interface WrittenRow {
   text: string;
   terminalWrapped: boolean;
+}
+
+/** A written row and the offset in its frame line's text where the row starts. */
+interface FittedRow extends WrittenRow {
+  start: number;
 }
 
 /**
@@ -77,7 +84,6 @@ export class LiveRegion extends EventEmitter {
   private _cursorLine: CursorLine | null = null;
   /** Whether the cursor is hidden; null when unknown (nothing drawn yet, or after another view drew). */
   private _cursorHidden: boolean | null = null;
-  private _suspended = false;
   private _listening = false;
   private readonly _onResize = () => this._handleResize();
 
@@ -95,7 +101,6 @@ export class LiveRegion extends EventEmitter {
 
   /** Render all layers and bring the screen up to date. Writes nothing if the frame is unchanged. */
   redraw(): void {
-    if (this._suspended) return;
     const cols = this._getColumns();
     const { rows, cursorLine } = this._compose(cols);
     const draw = this._drawSequence(rows, cursorLine, cols);
@@ -120,7 +125,6 @@ export class LiveRegion extends EventEmitter {
    * and redraw the region below the output.
    */
   printAbove(write: () => void): void {
-    if (this._suspended) { write(); return; }
     this.erase();
     write();
     this.emit("print");
@@ -132,31 +136,22 @@ export class LiveRegion extends EventEmitter {
    * first row was. The next `redraw()` draws from there.
    */
   erase(): void {
-    if (this._suspended || this._drawn.length === 0) return;
+    if (this._drawn.length === 0) return;
     process.stdout.write(this._eraseSequence());
     this._forget();
   }
 
   /**
-   * Hand the bottom of the screen to a view that still draws itself (the
-   * transitional adapter for Picker). The region stops drawing until
-   * `resume()`. It doesn't erase what it drew: call `erase()` first.
+   * Print `lines` above the region, fitted to the terminal width like frame
+   * lines, and redraw the region below them. For leaving something on screen
+   * when a component that drew it in the region finishes.
    */
-  suspend(): void {
-    this._suspended = true;
-  }
-
-  /**
-   * Take the bottom of the screen back. The view that had it must leave the
-   * cursor at the start of a row with nothing below it; the region draws
-   * from there on the next `redraw()`.
-   */
-  resume(): void {
-    if (!this._suspended) return;
-    this._suspended = false;
-    this._forget();
-    // The other view may have shown or hidden the cursor.
-    this._cursorHidden = null;
+  printLinesAbove(lines: FrameLine[]): void {
+    const cols = this._getColumns();
+    const rows = lines.flatMap(line => fitLine(line, cols));
+    this.printAbove(() => {
+      if (rows.length > 0) process.stdout.write("\r" + rows.map(r => finishRow(r.text) + "\r\n").join(""));
+    });
   }
 
   /**
@@ -184,10 +179,13 @@ export class LiveRegion extends EventEmitter {
       frame.lines.forEach((line, i) => {
         const fitted = fitLine(line, cols);
         if (frame.cursor && frame.cursor.line === i && !cursorLine) {
-          // The cursor goes on the first written row of this line.
-          cursorLine = { index: rows.length, offset: frame.cursor.offset };
+          // The cursor goes on the last written row of this line that starts at or before its offset.
+          const { offset } = frame.cursor;
+          let k = 0;
+          while (k + 1 < fitted.length && fitted[k + 1].start <= offset) k++;
+          cursorLine = { index: rows.length + k, offset: offset - fitted[k].start };
         }
-        rows.push(...fitted);
+        rows.push(...fitted.map(({ text, terminalWrapped }) => ({ text, terminalWrapped })));
       });
     }
     return { rows, cursorLine };
@@ -259,7 +257,7 @@ export class LiveRegion extends EventEmitter {
    * worst this also erases a few rows of output above the region.
    */
   private _handleResize(): void {
-    if (this._suspended || this._drawn.length === 0) return;
+    if (this._drawn.length === 0) return;
     const cols = this._getColumns();
     const up = Math.max(this._cursor.row, this._cursorRowAt(cols));
     process.stdout.write(this._eraseSequence(up));
@@ -286,10 +284,20 @@ function finishRow(text: string): string {
   return `${text}\x1b[K\x1b[0m`;
 }
 
-function fitLine(line: FrameLine, cols: number): WrittenRow[] {
+function fitLine(line: FrameLine, cols: number): FittedRow[] {
   const { text, wrap } = typeof line === "string" ? { text: line, wrap: "truncate" as const } : line;
   const width = Math.max(1, cols - 1);
-  if (wrap === "terminal") return [{ text, terminalWrapped: true }];
-  if (wrap === "hard") return hardWrap(text, width).map(t => ({ text: t, terminalWrapped: false }));
-  return [{ text: truncate(text.split("\n")[0], width), terminalWrapped: false }];
+  if (wrap === "terminal") return [{ text, terminalWrapped: true, start: 0 }];
+  if (wrap === "hard") {
+    // hardWrap's rows are the text in order, less the newlines it breaks at.
+    let pos = 0;
+    return hardWrap(text, width).map(t => {
+      const start = pos;
+      pos += t.length;
+      if (text.startsWith("\r\n", pos)) pos += 2;
+      else if (text[pos] === "\n") pos += 1;
+      return { text: t, terminalWrapped: false, start };
+    });
+  }
+  return [{ text: truncate(text.split("\n")[0], width), terminalWrapped: false, start: 0 }];
 }

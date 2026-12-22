@@ -30,10 +30,8 @@ const VERBOSE_PREFIX_LEN = 9;
  * for the animated query-progress bar and startPersistentBar()/
  * stopPersistentBar() for the persistent worker status bar only update state
  * and ask the region to redraw, as does an agentStatus "change". Input
- * registers its prompt and suggestions as layers of the same region.
- *
- * Transitional adapter: Picker still draws itself. Between startPicker() and
- * stopPicker() the region is suspended.
+ * registers its prompt and suggestions, and Picker its menus, as layers of
+ * the same region.
  */
 export class Display {
   /** The color object, exposed as an instance property for convenience. */
@@ -200,21 +198,6 @@ export class Display {
   /** Show the current state of the status bars. */
   private _redrawBars(): void {
     this.region.redraw();
-  }
-
-  /** Called by Picker at the start of any pick operation: erases the region
-   * and hands the screen to the picker until stopPicker() is called.
-   * (Transitional: removed once Picker renders through the region, #1381.) */
-  startPicker(): void {
-    this.region.erase();
-    this.region.suspend();
-  }
-
-  /** Called by Picker when a pick operation finishes: takes the screen back and
-   * redraws the status bars. */
-  stopPicker(): void {
-    this.region.resume();
-    this._redrawBars();
   }
 
   // ── Primary (animated) status bar ─────────────────────────────────────────

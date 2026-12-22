@@ -1,6 +1,7 @@
-import { s } from "./style.js";
+import { s, W } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
-import { displayWidth, layout, padEnd } from "./text-layout.js";
+import { displayWidth, padEnd } from "./text-layout.js";
+import { LiveRegion, type Frame, type FrameLine } from "./live-region.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -15,7 +16,7 @@ export class PickerCancelledError extends Error {
 /**
  * Thrown when a picker's abort signal fires before the user answers — e.g. the
  * SDK gave up waiting on the PreToolUse hook that opened it. The picker has
- * already removed its stdin listener, erased its menu, and restored the bar.
+ * already removed its stdin listener and taken its menu off the screen.
  */
 export class PickerAbortedError extends Error {
   constructor() {
@@ -67,120 +68,48 @@ export type PickQuestionResult =
   | { type: "other"; text: string }
   | { type: "discuss" };
 
-/** Minimal display interface needed to clear/restore the status bar around picker menus. */
-export type PickerDisplay = { startPicker(): void; stopPicker(): void };
-
-// ── MenuArea ──────────────────────────────────────────────────────────────────
+// ── MenuFrame ─────────────────────────────────────────────────────────────────
 
 /**
- * Owns the block of terminal rows a picker menu occupies, so it can be redrawn
- * or erased in place. Lines longer than the terminal width wrap onto several
- * physical rows; MenuArea measures each line and tracks the cursor in physical
- * rows, so cursor movement stays correct however the lines wrap (issue #1331).
- * Wide characters (CJK, most emoji) count as two columns (issue #1344).
- *
- * Assumes nothing below the menu needs preserving (the status bar is cleared
- * by display.startPicker() while a picker is active), so redraws erase to the
- * end of the screen — this also clears leftover rows when a redraw is shorter.
- *
- * Redraws itself when the terminal is resized (issue #1343). Terminals differ
- * on resize: most reflow wrapped lines to the new width, some (xterm) leave the
- * rows where they were. The cursor's distance from the top of the menu is
- * therefore taken as the larger of the two, so the erase always covers the old
- * menu — at worst it also erases a few rows of earlier output above it.
- * Call close() when the picker finishes to stop listening for resizes.
+ * One picker's menu as the "picker" layer of the live region. The region
+ * draws it (hard-wrapping long option lines so they stay fully readable,
+ * issue #1331), redraws it on resize, and keeps the status bars below it.
  */
-class MenuArea {
-  private lines: string[] = [];
-  /** Width the lines were last drawn at. */
-  private drawnCols = Infinity;
-  /** Line whose end the cursor sits at (inline text entry), or null when it is below the menu. */
-  private cursorLine: number | null = null;
-  private listening = false;
-  private readonly onResize = () => this.redrawAfterResize();
-
-  /** Draws the menu (first call) or redraws it in place; leaves the cursor below the last line. */
-  draw(lines: string[]): void {
-    let out = this.lines.length > 0 ? MenuArea.up(this.cursorRowAt(this.drawnCols)) + "\x1b[J" : "";
-    for (const line of lines) out += line + "\x1b[K\r\n";
-    process.stdout.write(out);
-    this.lines = lines;
-    this.drawnCols = MenuArea.columns();
-    this.cursorLine = null;
-    if (!this.listening) {
-      process.stdout.on("resize", this.onResize);
-      this.listening = true;
-    }
+class MenuFrame {
+  constructor(private readonly region: LiveRegion, private readonly render: () => Frame) {
+    region.setLayer("picker", render);
+    region.redraw();
   }
 
-  /** Erases the menu, leaving the cursor where the menu started. */
+  redraw(): void {
+    this.region.redraw();
+  }
+
+  /** Takes the menu off the screen. */
   erase(): void {
-    process.stdout.write(MenuArea.up(this.cursorRowAt(this.drawnCols)) + "\x1b[J");
-    this.lines = [];
-    this.cursorLine = null;
-    this.close();
+    this.region.removeLayer("picker");
+    this.region.redraw();
   }
 
-  /** Stops listening for terminal resizes. Call when the picker finishes. */
-  close(): void {
-    if (!this.listening) return;
-    process.stdout.off("resize", this.onResize);
-    this.listening = false;
+  /** Leaves the menu as it is now on screen, above the region. */
+  keep(): void {
+    const { lines } = this.render();
+    this.region.removeLayer("picker");
+    this.region.printLinesAbove(lines);
   }
+}
 
-  /** Moves the cursor to just after the last visible character of line `i` (for inline text entry). */
-  cursorToEndOf(i: number): void {
-    const cols = this.drawnCols;
-    const current = this.cursorRowAt(cols);
-    const target = this.endOfLinePos(i, cols);
-    const delta = target.row - current;
-    let out = delta < 0 ? `\x1b[${-delta}A` : delta > 0 ? `\x1b[${delta}B` : "";
-    out += "\r";
-    if (target.col > 0) out += `\x1b[${target.col}C`;
-    process.stdout.write(out);
-    this.cursorLine = i;
-  }
+/** A menu line: hard-wrapped by the region rather than truncated. */
+function menuLine(text: string): FrameLine {
+  return { text, wrap: "hard" };
+}
 
-  private redrawAfterResize(): void {
-    if (this.lines.length === 0) return;
-    const cursorLine = this.cursorLine;
-    // Rows between the cursor and the menu top: as drawn (terminal didn't
-    // reflow) or re-wrapped at the new width (terminal reflowed). Use the larger.
-    const up = Math.max(this.cursorRowAt(this.drawnCols), this.cursorRowAt(MenuArea.columns()));
-    process.stdout.write(MenuArea.up(up) + "\x1b[J");
-    const lines = this.lines;
-    this.lines = [];
-    this.draw(lines);
-    if (cursorLine !== null) this.cursorToEndOf(cursorLine);
-  }
-
-  /** Physical rows from the top of the menu to the cursor, if the lines were wrapped at `cols`. */
-  private cursorRowAt(cols: number): number {
-    if (this.cursorLine === null) return this.heightsAt(cols).reduce((a, b) => a + b, 0);
-    return this.endOfLinePos(this.cursorLine, cols).row;
-  }
-
-  private heightsAt(cols: number): number[] {
-    return this.lines.map(line => layout(line, 0, cols).rows);
-  }
-
-  /** Screen position (relative to the menu top) just after the last visible character of line `i`. */
-  private endOfLinePos(i: number, cols: number): { row: number; col: number } {
-    const above = this.heightsAt(cols).slice(0, i).reduce((a, b) => a + b, 0);
-    const line = this.lines[i];
-    const end = layout(line, 0, cols).positionOf(line.length);
-    // After an exactly full row the cursor rests on the last column (pending wrap).
-    return { row: above + end.row, col: Math.min(end.col, cols - 1) };
-  }
-
-  private static up(rows: number): string {
-    return (rows > 0 ? `\x1b[${rows}A` : "") + "\r";
-  }
-
-  private static columns(): number {
-    const cols = process.stdout.columns;
-    return cols && cols > 0 ? cols : Infinity;
-  }
+/** A frame of menu lines, with the cursor at the end of line `cursorAt` (inline text entry), if given. */
+function menuFrame(lines: string[], cursorAt: number | null = null): Frame {
+  return {
+    lines: lines.map(menuLine),
+    ...(cursorAt !== null ? { cursor: { line: cursorAt, offset: lines[cursorAt].length } } : {}),
+  };
 }
 
 // ── Picker class ──────────────────────────────────────────────────────────────
@@ -189,18 +118,21 @@ class MenuArea {
  * Arrow-key picker menus. Stateless — each method runs an independent raw-mode
  * stdin loop. Instantiate once in startup (index.ts) and inject where needed.
  *
- * When a display is provided, each pick method clears the status bar before
- * rendering its menu and restores it after the user makes a selection. This
- * prevents the picker options from overwriting the status bar rows.
+ * Each pick method keeps its own selection state and key handling, and draws
+ * its menu as the "picker" layer of the live region (`display.region`), so
+ * the status bars stay visible below it. When the pick finishes, the menu is
+ * either left on screen above the region or taken off it.
  *
- * The optional onStart callback is called at the very start of each pick method,
- * before display.startPicker(). The composition root wires this to
- * input.cancel() so that any active ask() prompt is taken off the screen before
- * the picker renders; otherwise the prompt would be drawn again below the
- * picker when the region resumes (issue #832).
+ * The optional onStart callback is called at the very start of each pick
+ * method. The composition root wires this to input.cancel() so that any
+ * active ask() prompt is taken off the screen while the picker is open
+ * (issue #832).
  */
 export class Picker {
-  constructor(private display?: PickerDisplay, private onStart?: () => void) {}
+  constructor(
+    private readonly region: LiveRegion = new LiveRegion(() => process.stdout.columns || W),
+    private readonly onStart?: () => void,
+  ) {}
 
   /** Formats a single picker row: adds marker and dims non-selected rows. */
   private static pickerLine(text: string, isSelected: boolean, marker?: string): string {
@@ -225,11 +157,10 @@ export class Picker {
     const escapable = config?.escapable ?? false;
     const lastIsTextEntry = config?.lastIsTextEntry ?? false;
     const hasConfig = config != null;
-    const { display } = this;
+    const { region } = this;
     if (signal?.aborted) return Promise.reject(new PickerAbortedError());
 
     this.onStart?.();
-    display?.startPicker();
 
     return new Promise((resolve, reject) => {
       let idx = hasConfig && currentIdx >= 0 ? currentIdx : 0;
@@ -246,15 +177,11 @@ export class Picker {
         return Picker.pickerLine(text, i === idx, marker);
       };
 
-      const menu = new MenuArea();
-      const lines = () => Array.from({ length: count }, (_, i) => renderLine(i));
-
-      function redraw() {
-        menu.draw(lines());
-        if (idx === otherIdx && textMode) menu.cursorToEndOf(otherIdx);
-      }
-
-      redraw();
+      const menu = new MenuFrame(region, () => menuFrame(
+        Array.from({ length: count }, (_, i) => renderLine(i)),
+        idx === otherIdx && textMode ? otherIdx : null,
+      ));
+      const redraw = () => menu.redraw();
 
       function navigateTo(newIdx: number) {
         if (idx === otherIdx && textMode) {
@@ -266,27 +193,22 @@ export class Picker {
         redraw();
       }
 
-      function eraseMenu() {
-        menu.erase();
-      }
-
       function teardown() {
         done = true;
         unsubscribeAbort();
-        menu.close();
         stopReadingKeys(onData);
-        display?.stopPicker();
       }
 
-      function finish(result: number | PickResult) {
+      function finish(result: number | PickResult, erase = false) {
         teardown();
+        if (erase) menu.erase(); else menu.keep();
         resolve(result);
       }
 
       const unsubscribeAbort = onAbort(signal, () => {
         if (done) return;
-        eraseMenu();
         teardown();
+        menu.erase();
         reject(new PickerAbortedError());
       });
 
@@ -297,8 +219,7 @@ export class Picker {
         data = data.replace(/\x1b\[B/g, "\x11"); // down arrow
 
         if (escapable && raw === "\x1b") {
-          eraseMenu();
-          finish({ type: "cancelled" });
+          finish({ type: "cancelled" }, true);
           return;
         }
 
@@ -308,17 +229,14 @@ export class Picker {
         for (const ch of data) {
           if (textMode) {
             if (ch === "\r" || ch === "\n") {
-              menu.draw(lines()); // park the cursor below the menu
               finish({ type: "other", text: textBuf });
               return;
             } else if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
             else if (ch === "\x11")   { navigateTo((idx + 1) % count); }
             else if (ch === "\x7f" || ch === "\x08") {
-              // Redraw on each edit (rather than echoing) so wrapped text and resizes stay tracked
               if (textBuf.length > 0) { textBuf = textBuf.slice(0, -1); redraw(); }
             } else if (ch === "\x03") {
-              eraseMenu();
-              if (hasConfig) { finish({ type: "cancelled" }); } else { finish(-1); }
+              finish(hasConfig ? { type: "cancelled" } : -1, true);
               return;
             } else if (ch.charCodeAt(0) >= 32) { textBuf += ch; redraw(); }
           } else {
@@ -326,7 +244,6 @@ export class Picker {
             else if (ch === "\x11") { navigateTo((idx + 1) % count); }
             else if (ch === "\r" || ch === "\n") {
               if (idx === otherIdx) {
-                process.stdout.write("\r\n");
                 finish({ type: "other", text: textBuf });
               } else if (hasConfig) {
                 finish({ type: "selected", index: idx });
@@ -335,8 +252,7 @@ export class Picker {
               }
               return;
             } else if (ch === "\x03") {
-              eraseMenu();
-              if (hasConfig) { finish({ type: "cancelled" }); } else { finish(-1); }
+              finish(hasConfig ? { type: "cancelled" } : -1, true);
               return;
             }
           }
@@ -353,10 +269,9 @@ export class Picker {
    * Ctrl-C exits the process.
    */
   pickMultiple(options: string[], promptStr?: string, signal?: AbortSignal): Promise<number[]> {
-    const { display } = this;
+    const { region } = this;
     if (signal?.aborted) return Promise.reject(new PickerAbortedError());
     this.onStart?.();
-    display?.startPicker();
 
     return new Promise((resolve, reject) => {
       let idx = 0;
@@ -364,34 +279,29 @@ export class Picker {
       const count = options.length;
       const selected = new Set<number>();
 
-      const menu = new MenuArea();
-      function redraw() {
+      const menu = new MenuFrame(region, () => {
         const lines = options.map((opt, i) => {
           const check = selected.has(i) ? "◉" : "○";
           return Picker.pickerLine(`${check} ${opt}`, i === idx);
         });
-        // The prompt is part of the menu block so a resize redraw keeps it with the options
-        menu.draw(promptStr ? [promptStr, ...lines] : lines);
-      }
+        // The prompt is part of the menu so it stays with the options
+        return menuFrame(promptStr ? [promptStr, ...lines] : lines);
+      });
+      const redraw = () => menu.redraw();
 
-      redraw();
-
-      function eraseMenu() {
-        menu.erase();
-      }
-
+      /** Stops listening; the menu is left on screen. */
       function teardown() {
         done = true;
         unsubscribeAbort();
-        menu.close();
         stopReadingKeys(onData);
-        display?.stopPicker();
+        menu.keep();
       }
 
       const unsubscribeAbort = onAbort(signal, () => {
         if (done) return;
-        eraseMenu();
-        teardown();
+        done = true;
+        stopReadingKeys(onData);
+        menu.erase();
         reject(new PickerAbortedError());
       });
 
@@ -436,10 +346,9 @@ export class Picker {
     options: Array<{ label: string; description: string }>,
     signal?: AbortSignal,
   ): Promise<PickQuestionResult> {
-    const { display } = this;
+    const { region } = this;
     if (signal?.aborted) return Promise.reject(new PickerAbortedError());
     this.onStart?.();
-    display?.startPicker();
 
     return new Promise((resolve, reject) => {
       const extras = [
@@ -478,15 +387,9 @@ export class Picker {
         }
       };
 
-      const menu = new MenuArea();
-
-      function redraw() {
-        menu.draw(all.map((_, i) => renderLine(i)));
-        // When Other: is selected, put the terminal cursor at the end of the text entry
-        if (idx === otherIdx) menu.cursorToEndOf(otherIdx);
-      }
-
-      redraw();
+      // When Other: is selected, the cursor goes at the end of the text entry
+      const menu = new MenuFrame(region, () => menuFrame(all.map((_, i) => renderLine(i)), idx === otherIdx ? otherIdx : null));
+      const redraw = () => menu.redraw();
 
       function navigateTo(newIdx: number) {
         if (idx === otherIdx && textMode) {
@@ -498,16 +401,12 @@ export class Picker {
         redraw();
       }
 
-      function eraseMenu() {
-        menu.erase();
-      }
-
+      /** Stops listening; the menu is left on screen. */
       function teardown() {
         done = true;
         unsubscribeAbort();
-        menu.close();
         stopReadingKeys(onData);
-        display?.stopPicker();
+        menu.keep();
       }
 
       function finish(result: PickQuestionResult) {
@@ -517,8 +416,9 @@ export class Picker {
 
       const unsubscribeAbort = onAbort(signal, () => {
         if (done) return;
-        eraseMenu();
-        teardown();
+        done = true;
+        stopReadingKeys(onData);
+        menu.erase();
         reject(new PickerAbortedError());
       });
 
@@ -531,9 +431,8 @@ export class Picker {
         data = data.replace(/\x1b./gs, "");
         for (const ch of data) {
           if (textMode) {
-            // Inline text entry for Other: — each edit redraws, so a wrapping answer stays tracked
+            // Inline text entry for Other:
             if (ch === "\r" || ch === "\n") {
-              menu.draw(all.map((_, i) => renderLine(i))); // park the cursor below the menu
               finish({ type: "other", text: textBuf });
               return;
             } else if (ch === "\x10") { navigateTo((idx - 1 + count) % count); }
@@ -559,7 +458,6 @@ export class Picker {
                 finish({ type: "discuss" });
               } else if (idx === otherIdx) {
                 // Already in textMode; Enter submits (textBuf is empty if they just navigated here)
-                menu.draw(all.map((_, i) => renderLine(i))); // park the cursor below the menu
                 finish({ type: "other", text: textBuf });
               } else {
                 finish({ type: "answer", value: options[idx].label });
@@ -594,8 +492,8 @@ export class Picker {
     entries: SettingsMenuEntry[],
     onCycle: (entryIndex: number, newValue: string) => void,
   ): Promise<SettingsMenuResult> {
+    const { region } = this;
     this.onStart?.();
-    this.display?.startPicker();
 
     return new Promise((resolve) => {
       let idx = -1; // -1 = heading row, 0..count-1 = settings entry
@@ -635,17 +533,9 @@ export class Picker {
         return selected ? `▶ ${label}  ${displays[i]}` : s.dim(full);
       };
 
-      const menu = new MenuArea();
-
-      function redraw(finished = false) {
-        menu.draw(Array.from({ length: totalRows }, (_, row) => renderLine(row, finished)));
-      }
-
-      redraw();
-
-      function eraseMenu() {
-        menu.erase();
-      }
+      let finished = false;
+      const menu = new MenuFrame(region, () => menuFrame(Array.from({ length: totalRows }, (_, row) => renderLine(row, finished))));
+      const redraw = () => menu.redraw();
 
       function cycle(direction: 1 | -1) {
         if (idx < 0) return;
@@ -658,13 +548,12 @@ export class Picker {
         redraw();
       }
 
-      const { display } = this;
       function finish(erase: boolean) {
         done = true;
         stopReadingKeys(onData);
-        if (erase) { eraseMenu(); } else { redraw(true); }
-        menu.close();
-        display?.stopPicker();
+        // Enter leaves the menu in place in its finished, un-highlighted state
+        finished = true;
+        if (erase) menu.erase(); else menu.keep();
         resolve({ type: "cancelled" });
       }
 
