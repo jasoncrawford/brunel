@@ -110,11 +110,12 @@ export class ApiController {
       }
     });
 
-    app.get("/api/repos/:id/log", async (c) => {
+    app.get("/api/repos/:owner/:repo/log", async (c) => {
       try {
-        const repoId = Number(c.req.param("id"));
+        const repo = await Repo.findByFullName(`${c.req.param("owner")}/${c.req.param("repo")}`);
+        if (!repo) return c.json({ error: "not found" }, 404);
         const before = c.req.query("before");
-        const entries = await queryActivityLog({ repoId, limit: 50, ...(before ? { before } : {}) });
+        const entries = await queryActivityLog({ repoId: repo.id, limit: 50, ...(before ? { before } : {}) });
         return c.json(entries);
       } catch (err) {
         log(`ERROR API query failed: ${fmtError(err)}`);

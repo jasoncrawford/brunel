@@ -209,3 +209,23 @@ test("repo detail page: shows activation banner for new (unactivated) repo", asy
   await expect(page.getByText(/This repo is not yet activated/)).toBeVisible();
   await expect(page.getByText(/run.*brunel.*in this repo/)).toBeVisible();
 });
+
+test("repo detail page: lists events that happened before the page loaded", async ({ page }) => {
+  // The event is logged before the page opens, so it can only appear via the
+  // REST load of the repo's recent log, not the live admin WebSocket stream.
+  await postWebhook("issues", {
+    action: "labeled",
+    label: { name: "brunel:ready" },
+    issue: {
+      number: 9400,
+      title: "Test issue for repo recent events",
+      body: "",
+      labels: [{ name: "brunel:ready" }],
+    },
+    repository: { full_name: "owner/recent-log-9400" },
+  });
+
+  await page.goto("/repos/owner/recent-log-9400");
+  const recent = page.locator("section").filter({ has: page.locator("h3").filter({ hasText: "Recent Events" }) });
+  await expect(recent.getByRole("link", { name: "#9400" })).toBeVisible();
+});
