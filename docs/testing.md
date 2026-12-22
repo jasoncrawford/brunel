@@ -26,6 +26,10 @@ The ESLint rule `brunel/no-fixed-sleeps` (`eslint-rules/no-fixed-sleeps.js`, run
 - **Never sleep as a stand-in for "the foreman has processed this"**: to know a worker message has been *handled*, await its `assignWork` pass (`spyOnNextAssignPass`); to know the foreman has *received* earlier messages (e.g. so they're queued behind a gated handler), do a `roundTrip`, since the ping arrives after them.
 - Foreman `WorkerController` registers a listener on the static `TaskManager.events`; it is removed via `dispose()` when `ForemanWss`'s WebSocket server closes, so tests should close the wss.
 
+## HTTP server tests
+
+`HttpServer` serves the SPA from the package's `dist/` by default, so a test that constructs one without `staticRoot` behaves differently once someone runs `npm run build`. Always pass `staticRoot`: a path that doesn't exist for "no static build", or a temporary directory holding a fake `index.html` to test the SPA fallback (see `withStaticServer` in `tests/foreman.http.test.ts`). Only the Playwright server (`tests/browser/server.ts`) uses the real `dist/`, on purpose.
+
 ## Worker/REPL tests
 
 To know the worker has finished handling a foreman message (including any picker or reply), use `spyOnNextMessageHandled` from `tests/helpers/worker.ts`. Fake stdin needs no wait, since pushing to a flowing `PassThrough` delivers data synchronously.
