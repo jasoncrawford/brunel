@@ -7,12 +7,15 @@
  * - GET /api/log: log query
  * - GET /api/repos/:owner/:repo/tasks/:id[/events]: repo-scoped task + events query
  * - GET /api/workers/:id/messages: worker messages query
- * - 404 fallback when no static dist/ exists
+ * - 404 for unknown routes with no static build, and the SPA fallback with one
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import crypto from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import type { Webhooks } from "@octokit/webhooks";
 import { HttpServer } from "../src/foreman/servers/http-server.js";
 import { Task } from "../src/foreman/models/task.js";
@@ -67,9 +70,15 @@ async function request(
   });
 }
 
+/**
+ * A static root that never exists, so tests don't depend on whether this
+ * checkout has a built dist/ (issue #1428).
+ */
+const NO_STATIC_ROOT = join(tmpdir(), "brunel-http-test-no-static-root");
+
 /** Create a test HttpServer with a Webhooks instance and an onAny spy. */
 function makeTestServer(): { webhooks: InstanceType<typeof Webhooks>; handler: ReturnType<typeof vi.fn>; server: http.Server } {
-  const httpServer = new HttpServer({});
+  const httpServer = new HttpServer({ staticRoot: NO_STATIC_ROOT });
   const handler = vi.fn();
   httpServer.webhooks.onAny(({ id, name, payload }) => {
     handler(id, name as string, payload);
@@ -255,6 +264,15 @@ describe("GET /api/repos/:owner/:repo/tasks/:id", () => {
     resetDb();
     const res = await request(port, "GET", "/api/tasks/42");
     expect(res.status).toBe(404);
+  });
+
+  it("no longer serves the unscoped /api/tasks/:id route when a static build exists", async () => {
+    resetDb();
+    await withStaticServer(async (staticPort) => {
+      const res = await request(staticPort, "GET", "/api/tasks/42");
+      expect(res.status).toBe(404);
+      expect(res.body).not.toContain(SPA_MARKER);
+    });
   });
 });
 
@@ -455,8 +473,52 @@ describe("GET /api/repos/:owner/:repo", () => {
 });
 
 describe("404 fallback", () => {
-  it("returns 404 for unknown routes when no static dist/ exists", async () => {
+  it("returns 404 for unknown routes when no static build exists", async () => {
     const res = await request(port, "GET", "/nonexistent-route");
     expect(res.status).toBe(404);
   });
 });
+
+describe("static files (SPA)", () => {
+  it("serves index.html for unknown non-API routes", async () => {
+    await withStaticServer(async (staticPort) => {
+      const res = await request(staticPort, "GET", "/repos/owner/repo/tasks/1");
+      expect(res.status).toBe(200);
+      expect(res.contentType).toContain("text/html");
+      expect(res.body).toContain(SPA_MARKER);
+    });
+  });
+
+  it("serves files that exist in the static root", async () => {
+    await withStaticServer(async (staticPort) => {
+      const res = await request(staticPort, "GET", "/app.js");
+      expect(res.status).toBe(200);
+      expect(res.contentType).toContain("application/javascript");
+      expect(res.body).toBe("console.log('app');");
+    });
+  });
+
+  it("returns 404 for unknown API routes instead of the SPA", async () => {
+    await withStaticServer(async (staticPort) => {
+      const res = await request(staticPort, "GET", "/api/no-such-endpoint");
+      expect(res.status).toBe(404);
+      expect(res.body).not.toContain(SPA_MARKER);
+    });
+  });
+});
+
+const SPA_MARKER = "brunel-test-spa";
+
+/** Run `fn` against a server whose static root is a temporary SPA build. */
+async function withStaticServer(fn: (port: number) => Promise<void>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "brunel-http-test-dist-"));
+  writeFileSync(join(root, "index.html"), `<html><body>${SPA_MARKER}<!-- __BRUNEL_CONFIG__ --></body></html>`);
+  writeFileSync(join(root, "app.js"), "console.log('app');");
+  const s = new HttpServer({ staticRoot: root }).server;
+  try {
+    await fn(await startServer(s));
+  } finally {
+    await stopServer(s);
+    rmSync(root, { recursive: true, force: true });
+  }
+}

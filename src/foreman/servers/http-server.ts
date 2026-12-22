@@ -11,13 +11,17 @@ import { getConfig } from "../../config.js";
 
 export interface HttpServerOptions {
   webhookSecret?: string;
+  /** Directory of the built SPA. Defaults to the package's `dist/`. */
+  staticRoot?: string;
 }
+
+const DEFAULT_STATIC_ROOT = join(fileURLToPath(import.meta.url), "../../../../dist");
 
 export class HttpServer {
   readonly server: http.Server;
   readonly webhooks: InstanceType<typeof Webhooks>;
 
-  constructor({ webhookSecret }: HttpServerOptions = {}) {
+  constructor({ webhookSecret, staticRoot = DEFAULT_STATIC_ROOT }: HttpServerOptions = {}) {
     const verifySignature = !!webhookSecret;
     this.webhooks = new Webhooks({ secret: webhookSecret ?? "no-secret" });
     const webhooks = this.webhooks;
@@ -68,10 +72,12 @@ export class HttpServer {
 
   // ── REST API ───────────────────────────────────────────────────────────────
   new ApiController().register(app);
+  // Unknown API paths are a 404, never the SPA's index.html.
+  app.all("/api/*", (c) => c.text("Not Found", 404));
 
   // ── Static files (React SPA) ───────────────────────────────────────────────
   app.use("*", async (c) => {
-    const root = join(fileURLToPath(import.meta.url), "../../../../dist");
+    const root = staticRoot;
 
     if (!existsSync(root)) {
       return c.text("Not Found", 404);
