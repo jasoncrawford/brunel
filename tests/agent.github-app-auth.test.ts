@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
-import { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
+import { GithubAppAuth, GithubTokenUnavailableError } from "../src/agent/models/github-app-auth.js";
 import type { Workspace } from "../src/agent/models/workspace.js";
 import type * as Wire from "../shared/wire.js";
 
@@ -187,6 +187,28 @@ describe("refresh", () => {
     expect(gh.failure).toBeUndefined();
   });
 
+  it("treats an unavailable token source as expected: no failure, no event, retries later", async () => {
+    const source = vi.fn()
+      .mockRejectedValueOnce(new GithubTokenUnavailableError("Not connected to the foreman"))
+      .mockResolvedValueOnce(makeAuth("ghs_two"));
+    gh.setTokenSource(source);
+    const onFail = vi.fn();
+    const onChange = vi.fn();
+    gh.on("refresh-failed", onFail);
+    await gh.apply(makeAuth());
+    gh.on("change", onChange);
+
+    expect(await gh.refresh()).toBe(false);
+    expect(gh.failure).toBeUndefined();
+    expect(onFail).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(gh.auth?.token).toBe("ghs_one");
+
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(source).toHaveBeenCalledTimes(2);
+    expect(gh.auth?.token).toBe("ghs_two");
+  });
+
   it("fails without a token source", async () => {
     await gh.apply(makeAuth());
     expect(await gh.refresh()).toBe(false);
@@ -280,6 +302,19 @@ describe("handleToolOutput", () => {
 
     expect(context).toContain("The GitHub App was uninstalled");
     expect(context).not.toMatch(/re-run/i);
+  });
+
+  it("explains why GitHub writes are failing while the token source is unavailable", async () => {
+    gh.setTokenSource(vi.fn().mockRejectedValue(new GithubTokenUnavailableError("Not connected to the foreman")));
+    await gh.apply(makeAuth());
+
+    const first = await gh.handleToolOutput("HTTP 401: Bad credentials");
+    const second = await gh.handleToolOutput("HTTP 401: Bad credentials");
+
+    for (const context of [first, second]) {
+      expect(context).toContain("Not connected to the foreman");
+      expect(context).not.toMatch(/re-run|just refreshed/i);
+    }
   });
 
   it("ignores auth-failure text from commands that don't talk to GitHub", async () => {
