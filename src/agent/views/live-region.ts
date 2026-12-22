@@ -150,7 +150,7 @@ export class LiveRegion extends EventEmitter {
     const cols = this._getColumns();
     const rows = lines.flatMap(line => fitLine(line, cols));
     this.printAbove(() => {
-      if (rows.length > 0) process.stdout.write("\r" + rows.map(r => finishRow(r.text) + "\r\n").join(""));
+      if (rows.length > 0) process.stdout.write("\r" + rows.map(r => finishRow(r, cols) + "\r\n").join(""));
     });
   }
 
@@ -200,7 +200,7 @@ export class LiveRegion extends EventEmitter {
     cols: number,
   ): { text: string; cursor: { row: number; col: number } } {
     if (rows.length === 0) return { text: "", cursor: { row: 0, col: 0 } };
-    let text = "\r" + rows.map(r => finishRow(r.text)).join("\r\n");
+    let text = "\r" + rows.map(r => finishRow(r, cols)).join("\r\n");
     // Screen row where each written row starts, and the total height.
     const starts: number[] = [];
     let height = 0;
@@ -279,9 +279,16 @@ export class LiveRegion extends EventEmitter {
 
 // ── Line fitting ─────────────────────────────────────────────────────────────
 
-/** Ends a written row: clear the rest of it (in the line's own background) and reset styles. */
-function finishRow(text: string): string {
-  return `${text}\x1b[K\x1b[0m`;
+/**
+ * Ends a written row: clear the rest of it (in the line's own background) and
+ * reset styles. A terminal-wrapped row that ends exactly at the right edge
+ * leaves the cursor in the pending-wrap state, on the last column, where an
+ * erase would remove the last character (issue #1449). There is nothing to
+ * clear there anyway, so it is skipped.
+ */
+function finishRow(row: WrittenRow, cols: number): string {
+  const full = row.terminalWrapped && layout(row.text, 0, cols).positionOf(row.text.length).col >= cols;
+  return `${row.text}${full ? "" : "\x1b[K"}\x1b[0m`;
 }
 
 function fitLine(line: FrameLine, cols: number): FittedRow[] {

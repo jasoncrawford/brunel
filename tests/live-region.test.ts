@@ -173,6 +173,33 @@ describe("LiveRegion: wrapping", () => {
     expect(term.lines()).toEqual(["> 漢", "", "bar"]);
     expect(term.cursor()).toEqual({ row: 0, col: 4 });
   });
+
+  it("keeps the last character of a terminal-wrapped line that exactly fills a row (issue #1449)", () => {
+    start(10);
+    const text = "> 12345678";
+    region.setLayer("prompt", () => ({ lines: [{ text, wrap: "terminal" }], cursor: { line: 0, offset: text.length } }));
+    region.redraw();
+    expect(term.lines()).toEqual(["> 12345678"]);
+    expect(term.cursor()).toEqual({ row: 0, col: 9 });
+  });
+
+  it("keeps the last character of a terminal-wrapped line that fills a whole number of rows", () => {
+    start(10);
+    const text = "> 12345678abcdefghij";
+    region.setLayer("prompt", () => ({ lines: [{ text, wrap: "terminal" }], cursor: { line: 0, offset: text.length } }));
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    expect(term.lines()).toEqual(["> 12345678", "abcdefghij", "", "bar"]);
+    expect(term.cursor()).toEqual({ row: 1, col: 9 });
+  });
+
+  it("keeps the last character of a terminal-wrapped line printed above that exactly fills a row", () => {
+    start(10);
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    region.printLinesAbove([{ text: "> 12345678", wrap: "terminal" }]);
+    expect(term.lines()).toEqual(["> 12345678", "", "bar"]);
+  });
 });
 
 describe("LiveRegion: printing above", () => {

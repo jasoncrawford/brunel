@@ -68,6 +68,9 @@ describe("ask() - multiline rendering", () => {
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
       stdin.push("12345678"); // fills row 0 exactly (pending-wrap)
+      // The last character stays on screen while the row is exactly full (issue #1449).
+      expect(term.lines()).toEqual(["earlier", "> 12345678"]);
+      expect(term.cursor()).toEqual({ row: 1, col: 9 });
       stdin.push("9");        // goes to row 1
       expect(term.lines()).toEqual(["earlier", "> 12345678", "9"]);
       expect(term.cursor()).toEqual({ row: 2, col: 1 });
