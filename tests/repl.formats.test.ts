@@ -11,7 +11,7 @@ let testDisplay: Display;
 
 function captureOutput(fn: () => void): string {
   let output = "";
-  vi.spyOn(console, "log").mockImplementation((s: any) => { output += String(s) + "\n"; });
+  vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
   fn();
   vi.restoreAllMocks();
   return output;
@@ -19,7 +19,7 @@ function captureOutput(fn: () => void): string {
 
 function captureRaw(fn: () => void): string {
   let raw = "";
-  vi.spyOn(console, "log").mockImplementation((s: any) => { raw += String(s) + "\n"; });
+  vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { raw += String(s); return true; });
   fn();
   vi.restoreAllMocks();
   return raw;

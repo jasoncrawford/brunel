@@ -13,10 +13,8 @@ let testDisplay: Display;
 
 function captureOutput(fn: () => void): string {
   let output = "";
-  const logSpy = vi.spyOn(console, "log").mockImplementation((s: any) => { output += String(s) + "\n"; });
-  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const writeSpy = vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
   fn();
-  logSpy.mockRestore();
   writeSpy.mockRestore();
   return output;
 }
@@ -59,7 +57,7 @@ describe("printForemanMessage", () => {
       issue: { number: 7, title: "Multi word title", body: "", labels: [], repoUrl: "https://github.com/owner/repo", status: "assigned" },
     };
     const output = captureOutput(() => testDisplay.printForemanMessage(msg));
-    // Strip trailing newline from console.log and check no embedded newlines
+    // Strip the trailing newline and check no embedded newlines
     const trimmed = stripAnsi(output).trim();
     expect(trimmed).not.toContain("\n");
   });

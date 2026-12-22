@@ -119,15 +119,15 @@ export class Display {
     return (this.getColumns() ?? fallback) - (this.verbose ? VERBOSE_PREFIX_LEN : 0);
   }
 
-  private _printLine(line: string, timestamp: boolean): void {
+  /** The text that prints `line`, with its trailing newline. */
+  private _printLine(line: string, timestamp: boolean): string {
     if (this.config.verbose && timestamp) {
       const ts = `\x1b[90m${fmtTime()} \x1b[39m`;
       const parts = line.split("\n");
       const openColor = (line.match(/^(\x1b\[[0-9;]*m)+/) ?? [""])[0];
-      console.log(parts.map((p, i) => ts + (i > 0 ? openColor : "") + p).join("\n"));
-    } else {
-      console.log(line);
+      return parts.map((p, i) => ts + (i > 0 ? openColor : "") + p).join("\n") + "\n";
     }
+    return line + "\n";
   }
 
   /**
@@ -136,7 +136,7 @@ export class Display {
    */
   print(line: string | null, { timestamp = true }: { timestamp?: boolean } = {}): void {
     if (line === null) return;
-    this.region.printAbove(() => this._printLine(line, timestamp));
+    this.region.printAbove(this._printLine(line, timestamp));
   }
 
   /** Print a single content block from an assistant/user message. */
