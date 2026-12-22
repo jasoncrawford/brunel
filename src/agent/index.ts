@@ -74,7 +74,7 @@ export class BrunelAgent {
     this.agentStatus = new AgentStatus({ settings: this.settings });
     this.display = new Display(config, this.agentStatus, this.settings);
     this.input = new Input(this.display);
-    this.picker = new Picker(this.display, () => this.input.cancel());
+    this.picker = new Picker(this.display.region, () => this.input.cancel());
     this.githubAppAuth = new GithubAppAuth({
       // Per process, and outside the workspace dir so workspace pruning never touches it.
       ghConfigDir: path.join(os.homedir(), ".brunel", "gh", String(process.pid)),

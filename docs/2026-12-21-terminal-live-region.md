@@ -28,7 +28,7 @@ Each component becomes state plus a pure render function that returns a *frame*:
 
 A new view class, owned by `Display`:
 
-- Stacks the registered frames in a fixed order: prompt or picker, suggestions, blank separator, status bars.
+- Stacks the registered frames in a fixed order: picker, prompt, suggestions, blank separator, status bars. (The prompt is cancelled while a picker is open, so in practice it is one or the other.)
 - Remembers the height of what it last drew, erases it and redraws.
 - Writes each frame with a single `process.stdout.write`, and writes nothing if the frame is unchanged.
 - Manages cursor visibility: shown when a frame supplies a cursor position, hidden otherwise.
@@ -70,7 +70,7 @@ Tests assert on what ends up on screen, by feeding stdout into `tests/helpers/vi
 
 ## Open questions
 
-- ~~Exact `LiveRegion` API.~~ Settled in #1379: `setLayer(layer, render)` with fixed layers `"prompt"`, `"suggestions"` and `"status"`; a render function returns `{ lines, cursor? }`, where a line is a string (truncated) or `{ text, wrap: "truncate" | "hard" | "terminal" }` and the cursor is `{ line, offset }`. The transitional adapter uses `suspend()`/`resume()`.
+- ~~Exact `LiveRegion` API.~~ Settled in #1379: `setLayer(layer, render)` with fixed layers `"picker"` (added in #1381), `"prompt"`, `"suggestions"` and `"status"`; a render function returns `{ lines, cursor? }`, where a line is a string (truncated) or `{ text, wrap: "truncate" | "hard" | "terminal" }` and the cursor is `{ line, offset }` (in a hard-wrapped line, it goes on the row its offset falls in). `printLinesAbove(lines)` leaves a finished component's lines on screen above the region, fitted like frame lines. The transitional `suspend()`/`resume()` adapter was removed in #1381.
 - Whether the picker's inline text entry should also be terminal-wrapped. Start with hard-wrapping; revisit if copying from it matters.
 
 ## Issue breakdown

@@ -60,6 +60,14 @@ describe("LiveRegion: redrawing", () => {
     expect(lastShowHide()).toBe("shown");
   });
 
+  it("draws the picker layer above the prompt", () => {
+    region.setLayer("status", () => ({ lines: ["status"] }));
+    region.setLayer("prompt", () => ({ lines: ["> typed"] }));
+    region.setLayer("picker", () => ({ lines: ["▶ option"] }));
+    region.redraw();
+    expect(term.lines()).toEqual(["▶ option", "> typed", "", "status"]);
+  });
+
   it("redraws a taller frame and then a shorter one in place", () => {
     let lines = ["one"];
     region.setLayer("status", () => ({ lines }));
@@ -132,6 +140,21 @@ describe("LiveRegion: wrapping", () => {
     expect(term.lines()).toEqual(["y".repeat(39), "y".repeat(11)]);
   });
 
+  it("places the cursor on the row of a hard-wrapped line its offset falls in", () => {
+    const text = "Other: " + "x".repeat(50);
+    region.setLayer("picker", () => ({ lines: [{ text, wrap: "hard" }, "below"], cursor: { line: 0, offset: text.length } }));
+    region.redraw();
+    expect(term.lines()).toEqual(["Other: " + "x".repeat(32), "x".repeat(18), "below"]);
+    expect(term.cursor()).toEqual({ row: 1, col: 18 });
+  });
+
+  it("places the cursor at a hard-wrapped line's start when its offset is 0", () => {
+    const text = "y".repeat(50);
+    region.setLayer("picker", () => ({ lines: [{ text, wrap: "hard" }], cursor: { line: 0, offset: 0 } }));
+    region.redraw();
+    expect(term.cursor()).toEqual({ row: 0, col: 0 });
+  });
+
   it("leaves a terminal-wrapped line with wide characters to the terminal and places the cursor in it", () => {
     // 10 columns: "> " plus 6 wide characters (12 columns). The fifth wide
     // character would straddle the edge, so the terminal moves it down a row.
@@ -177,6 +200,22 @@ describe("LiveRegion: printing above", () => {
     expect(term.lines()).toEqual(["", ">"]);
     print("output");
     expect(term.lines()).toEqual(["output", ">"]);
+  });
+});
+
+describe("LiveRegion: printing lines above", () => {
+  it("prints the lines, fitted to the width, above the region and redraws it below", () => {
+    region.setLayer("status", () => ({ lines: ["bar"] }));
+    region.redraw();
+    region.printLinesAbove(["short", { text: "z".repeat(45), wrap: "hard" }]);
+    expect(term.lines()).toEqual(["short", "z".repeat(39), "z".repeat(6), "", "bar"]);
+    expect(term.cursor()).toEqual({ row: 3, col: 0 });
+  });
+
+  it("leaves the cursor below the lines when the region is empty", () => {
+    region.printLinesAbove(["kept"]);
+    process.stdout.write("NEXT");
+    expect(term.lines()).toEqual(["kept", "NEXT"]);
   });
 });
 
@@ -228,15 +267,6 @@ describe("LiveRegion: resize", () => {
     });
   }
 
-  it("ignores a resize while suspended", () => {
-    region.setLayer("status", () => ({ lines: ["bar"] }));
-    region.redraw();
-    region.suspend();
-    const before = writes.length;
-    resize(20, "reflow");
-    expect(writes.length).toBe(before);
-  });
-
   it("stops listening for resize once it has nothing on screen", () => {
     const before = process.stdout.listenerCount("resize");
     region.setLayer("status", () => ({ lines: ["bar"] }));
@@ -244,28 +274,6 @@ describe("LiveRegion: resize", () => {
     expect(process.stdout.listenerCount("resize")).toBe(before + 1);
     region.teardown();
     expect(process.stdout.listenerCount("resize")).toBe(before);
-  });
-});
-
-describe("LiveRegion: suspending for a view that draws itself", () => {
-  it("draws nothing while suspended, and draws afresh after resuming", () => {
-    let text = "bar";
-    region.setLayer("status", () => ({ lines: [text] }));
-    region.redraw();
-    region.suspend();
-    const before = writes.length;
-    text = "changed";
-    region.redraw();
-    region.erase();
-    expect(writes.length).toBe(before);
-    print("printed by the other view");
-    expect(writes.slice(before).join("")).toBe("printed by the other view\r\n");
-
-    // The other view leaves the cursor at the start of a clear row.
-    process.stdout.write("\r\x1b[J");
-    region.resume();
-    region.redraw();
-    expect(term.lines().slice(-2)).toEqual(["", "changed"]);
   });
 });
 

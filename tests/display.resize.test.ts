@@ -188,11 +188,11 @@ describe("resize: other cases", () => {
     expect(process.stdout.listenerCount("resize")).toBe(before);
   });
 
-  it("resizing while a picker is open leaves the menu intact and restores the bar at the new width", async () => {
+  it("resizing while a picker is open redraws the menu and the bar below it once, at the new width", async () => {
     start(80);
     display.startPersistentBar();
     display.print("earlier output");
-    const picker = new Picker(display);
+    const picker = new Picker(display.region);
     const p = picker.pickQuestion([{ label: "Yes", description: "Proceed" }]);
     process.stdin.emit("data", "\x1b[B"); // Other: (cursor on the text-entry row)
     resize(30, "reflow");
@@ -200,7 +200,8 @@ describe("resize: other cases", () => {
     expect(count(screen, "1. Yes")).toBe(1);
     expect(count(screen, "2. Other:")).toBe(1);
     expect(count(screen, "3. Let's discuss")).toBe(1);
-    expect(screen).not.toContain("Connected");
+    expect(count(screen, "Connected")).toBe(1);
+    expect(barLine().length).toBeLessThan(30);
 
     process.stdin.emit("data", "\x1b[A");
     process.stdin.emit("data", "\r");
