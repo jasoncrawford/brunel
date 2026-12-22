@@ -26,6 +26,14 @@ Instead, add **targeted diagnostics**:
 
 Wait for the next real occurrence to gather evidence, then return to fix with actual data.
 
+## Bugs That Only Show in CI
+
+A failure that won't reproduce locally may depend on the platform, not on luck. Tools differ between macOS and Linux (git, filesystems, timestamp resolution, coreutils), and the local build can hide the bug entirely.
+
+- Reproduce in an environment that matches CI: a Linux container (e.g. `docker run` with the same tool versions CI uses), not just more local runs.
+- For a flake, run the failing steps in a loop and **count** failures (e.g. 8 of 1500). Then run the fixed version as many times or more and show zero. A handful of passing runs proves nothing.
+- Once you know the triggering condition, write a test that sets it up deterministically, rather than one that depends on timing. Note in the test if it can only fail on some platforms.
+
 ## Not Acceptable
 
 - Changing code because it "looks suspicious" without observing the failure
