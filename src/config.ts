@@ -350,7 +350,11 @@ export async function loadConfig(
  * that need default values (e.g. taskLabel) without a real GitHub repo or .env.
  * Passes a placeholder githubToken so GithubClient.resolveToken() doesn't throw
  * in tests that exercise code paths involving GithubClient (fetch is mocked separately).
+ * The placeholder is set after loading rather than passed as file config, so it
+ * doesn't trigger the secrets-in-config-file warning. BRUNEL_GITHUB_TOKEN still wins.
  */
-export function loadDefaultConfig(): Promise<BrunelConfig> {
-  return loadConfig([], { githubToken: "tok" });
+export async function loadDefaultConfig(): Promise<BrunelConfig> {
+  const config = await loadConfig([], {});
+  if (!process.env.BRUNEL_GITHUB_TOKEN) config.githubToken = "tok";
+  return config;
 }

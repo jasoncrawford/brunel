@@ -13,6 +13,9 @@
  * Stubs TaskManager.ensureTaskLabel (called from Repo.activate()) so that activating
  * a repo in tests doesn't hit the GitHub API or consume tests' fetch mocks. Tests of
  * the real behavior call mockRestore() on it first.
+ *
+ * Hides direct stdout/stderr writes from passing tests (quietDirectOutput);
+ * set BRUNEL_TEST_LOGS=1 to see them.
  */
 
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
@@ -21,9 +24,11 @@ import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { createMemoryTaskDb } from "./helpers/memory-db.js";
 import { loadDefaultConfig } from "../src/config.js";
 import { assertNoBlockedRequests, clearGithubTokenEnv, installNetworkGuard } from "./helpers/network-guard.js";
+import { quietDirectOutput } from "./helpers/quiet-output.js";
 
 clearGithubTokenEnv();
 installNetworkGuard();
+quietDirectOutput();
 
 await loadDefaultConfig();
 initDb(createMemoryTaskDb());
