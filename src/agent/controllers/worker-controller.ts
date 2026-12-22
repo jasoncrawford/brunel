@@ -54,8 +54,15 @@ export type WorkerControllerOptions = {
   githubAppAuth?: GithubAppAuth;
 };
 
-/** Resolves the user's current GitHub token, or null if there is none. */
-export type GithubTokenSource = { resolve(): Promise<string | null> };
+/** The user's GitHub token (see GithubToken). */
+export type GithubTokenSource = {
+  /** The current token, or null if there is none. */
+  resolve(): Promise<string | null>;
+  /** The foreman rejected this token: prefer another source from now on. */
+  reject(token: string): void;
+  /** Use this token (pasted with /worker:token) from now on. */
+  set(token: string): void;
+};
 
 /** How often a worker paused on auth checks whether a new token is available. */
 const AUTH_PAUSE_POLL_MS = 5_000;
@@ -955,6 +962,37 @@ export class WorkerController extends EventEmitter {
         return undefined;
       },
     });
+    registry.register("token", {
+      description: "Paste a new GitHub token (hidden as you type), e.g. when the foreman rejects yours",
+      handler: async (args, signal) => {
+        if (args.trim()) {
+          // Don't echo args: they may be the token itself.
+          this.display.print(c.boldRed("Don't put the token on the command line: run /worker:token and paste it at the prompt."));
+          return undefined;
+        }
+        const source = this.options?.githubToken;
+        if (!source || !this.picker) {
+          this.display.print(c.boldRed("Can't read a token here."));
+          return undefined;
+        }
+        const token = await this.picker.readSecret("GitHub token (hidden): ", signal);
+        if (!token) {
+          this.display.print(c.amber("No token entered."));
+          return undefined;
+        }
+        source.set(token);
+        this.display.print(c.sageGreen(
+          "Using the new GitHub token for this session. It isn't saved: update GITHUB_TOKEN in your " +
+          "shell profile too, or the old token returns when you restart brunel.",
+        ));
+        if (this.isPaused) {
+          this.display.print(c.sageGreen("Reconnecting..."));
+          this.clearAuthPause();
+          this.forceReconnect();
+        }
+        return undefined;
+      },
+    });
     registry.register("reconnect", {
       description: "Immediately reconnect to the foreman, cancelling any backoff delay",
       handler: async () => {
@@ -1256,6 +1294,8 @@ export class WorkerController extends EventEmitter {
       this.ws?.close(); // the close handler schedules a reconnect with backoff
       return;
     }
+    // Lets a rejected GITHUB_TOKEN give way to gh's login.
+    if (code === "auth_rejected" && this._helloToken) this.options?.githubToken?.reject(this._helloToken);
     if (code === "auth_rejected" && ++this._authRejections === 1) {
       this.forceReconnect();
       return;
@@ -1280,11 +1320,14 @@ export class WorkerController extends EventEmitter {
     this.abandonPendingTokenRequest();
     oldWs?.close();
     this.agentStatus.update({ connectionStatus: "paused", reconnectAt: undefined });
-    const problem = code === "auth_rejected" ? "Your GitHub token was rejected." : "No GitHub token found.";
+    // auth_missing after a rejection: the rejected token was set aside and no other was found.
+    const problem = code === "auth_rejected" || this._authRejections > 0
+      ? "Your GitHub token was rejected."
+      : "No GitHub token found.";
     this.display.print(c.amber(
-      `${problem} Run \`gh auth login\` in another terminal: worker mode is paused and will reconnect ` +
-      "once it finds a new token (or run /worker:reconnect). Your task and conversation are kept. " +
-      "If the token comes from GITHUB_TOKEN, fix it and restart brunel instead.",
+      `${problem} Worker mode is paused; your task and conversation are kept. To resume, run /worker:token ` +
+      "to paste a new token, or run `gh auth login` in another terminal (brunel checks for a new token " +
+      "every few seconds; /worker:reconnect checks at once).",
     ));
     this.scheduleAuthPoll();
   }

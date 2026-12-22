@@ -6,6 +6,7 @@ import { Input } from "../src/agent/views/input.js";
 import { getConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 import { captureScreen } from "./helpers/screen.js";
+import { CancelledError, Foreground } from "../src/agent/views/interrupt.js";
 
 // ── Pickers for tests that don't care about the display ─────────────────────
 //
@@ -1089,5 +1090,106 @@ describe("Picker: bracketed paste (issue #1458)", () => {
     process.stdin.emit("data", DOWN);
     process.stdin.emit("data", "ok\r");
     await expect(second).resolves.toEqual({ type: "other", text: "ok" });
+  });
+});
+
+// ── readSecret: hidden input for a GitHub token (#1475) ─────────────────────
+
+describe("Picker.readSecret", () => {
+  const COLS = 60;
+  const SECRET = "ghp_SECRETtoken123";
+  let term: VirtualTerminal;
+  let display: Display;
+  let originalColumns: number | undefined;
+
+  beforeEach(() => {
+    originalColumns = process.stdout.columns;
+    Object.defineProperty(process.stdout, "columns", { value: COLS, configurable: true, writable: true });
+    term = captureScreen(COLS);
+    display = new Display(getConfig(), new AgentStatus({ agentId: "secret-test" }));
+    display.startPersistentBar();
+  });
+
+  afterEach(() => {
+    display.dispose();
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+    Object.defineProperty(process.stdout, "columns", { value: originalColumns, configurable: true, writable: true });
+  });
+
+  const BAR_MARKER = "secret-t";
+
+  it("never shows what is typed, only a dot per character, and returns it on Enter", async () => {
+    const promise = new Picker(display.region).readSecret("GitHub token: ");
+    expect(term.lines()[0]).toBe("GitHub token:");
+    for (const ch of SECRET) process.stdin.emit("data", ch);
+    expect(term.text()).not.toContain("SECRET");
+    expect(term.lines()[0]).toBe(`GitHub token: ${"•".repeat(SECRET.length)}`);
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe(SECRET);
+  });
+
+  it("takes the prompt off the screen when it finishes, leaving the bar", async () => {
+    const promise = new Picker(display.region).readSecret("GitHub token: ");
+    process.stdin.emit("data", SECRET);
+    process.stdin.emit("data", "\r");
+    await promise;
+    expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+  });
+
+  it("takes a bracketed paste as the token, without its surrounding whitespace, and doesn't show it", async () => {
+    const promise = new Picker(display.region).readSecret("GitHub token: ");
+    process.stdin.emit("data", `\x1b[200~ ${SECRET}\n\x1b[201~`);
+    expect(term.text()).not.toContain("SECRET");
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe(SECRET);
+  });
+
+  it("backspace deletes the last character", async () => {
+    const promise = new Picker(display.region).readSecret("Token: ");
+    process.stdin.emit("data", "abcx");
+    process.stdin.emit("data", "\x7f");
+    expect(term.lines()[0]).toBe("Token: •••");
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toBe("abc");
+  });
+
+  for (const [name, key] of [["^C", "\x03"], ["Escape", "\x1b"]]) {
+    it(`${name} cancels with CancelledError and takes the prompt off the screen`, async () => {
+      const promise = new Picker(display.region).readSecret("GitHub token: ");
+      process.stdin.emit("data", "abc");
+      process.stdin.emit("data", key);
+      await expect(promise).rejects.toBeInstanceOf(CancelledError);
+      expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+    });
+  }
+
+  it("claims the keys, so ^C doesn't also abort the foreground operation", async () => {
+    const foreground = new Foreground();
+    let signal: AbortSignal | undefined;
+    const run = foreground.run(async (s) => {
+      signal = s;
+      return new Picker(display.region).readSecret("GitHub token: ");
+    });
+    process.stdin.emit("data", "\x03");
+    await run;
+    expect(signal!.aborted).toBe(false);
+  });
+
+  it("stops reading keys once it finishes", async () => {
+    const before = process.stdin.listenerCount("data");
+    const promise = new Picker(display.region).readSecret("GitHub token: ");
+    expect(process.stdin.listenerCount("data")).toBe(before + 1);
+    process.stdin.emit("data", "\r");
+    await promise;
+    expect(process.stdin.listenerCount("data")).toBe(before);
+  });
+
+  it("an aborted signal takes the prompt down with PickerAbortedError", async () => {
+    const ac = new AbortController();
+    const promise = new Picker(display.region).readSecret("GitHub token: ", ac.signal);
+    ac.abort();
+    await expect(promise).rejects.toBeInstanceOf(PickerAbortedError);
+    expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
   });
 });

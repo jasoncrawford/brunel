@@ -117,7 +117,7 @@ export class BrunelAgent {
     const githubToken = await githubTokenSource.resolve();
     if (!githubToken) {
       this.display.print(c.amber(
-        "No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN before starting worker mode.",
+        "No GitHub token found. Run `gh auth login`, set GITHUB_TOKEN, or run /worker:token before starting worker mode.",
       ));
     }
 

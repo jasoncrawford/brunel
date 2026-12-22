@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { EventEmitter } from "events";
 import { WorkerController, WorkerControllerOptions } from "../src/agent/controllers/worker-controller.js";
 import { CancelledError } from "../src/agent/views/interrupt.js";
@@ -3585,7 +3585,7 @@ describe("worker_hello githubToken", () => {
       undefined,
       undefined,
       "owner/repo",
-      { wsFactory: tokenFactory, githubToken: { resolve: async () => "ghp_testtoken" } },
+      { wsFactory: tokenFactory, githubToken: { resolve: async () => "ghp_testtoken", reject: () => {}, set: () => {} } },
     );
     await s.start();
     tokenWs.emit("open");
@@ -3615,6 +3615,8 @@ describe("auth recovery", () => {
   let ctrl: WorkerController;
   let factory: MockWsFactory;
   let resolveToken: () => Promise<string | null>;
+  let source: { resolve: () => Promise<string | null>; reject: Mock<(t: string) => void>; set: Mock<(t: string) => void> };
+  let readSecret: Mock<(prompt: string, signal?: AbortSignal) => Promise<string>>;
 
   const latest = () => sockets[sockets.length - 1];
   function hellos(): Record<string, unknown>[] {
@@ -3639,8 +3641,11 @@ describe("auth recovery", () => {
     resolveToken = async () => tokens[tokens.length - 1];
     factory = makeMockWsFactory().mockImplementation(() => { const ws = new FakeWs(); sockets.push(ws); return ws; });
     // Picker answers 1: "Yes, quit anyway" when stopping with the task open.
-    ctrl = new WorkerController(new AgentStatus({ agentId: AGENT_ID }), display, makeMockPicker(async () => 1), undefined, "owner/repo",
-      { wsFactory: factory, githubToken: { resolve: resolveToken } });
+    source = { resolve: () => resolveToken(), reject: vi.fn(), set: vi.fn((t: string) => { tokens.push(t); }) };
+    readSecret = vi.fn(async () => "tok-pasted");
+    const picker = Object.assign(makeMockPicker(async () => 1), { readSecret });
+    ctrl = new WorkerController(new AgentStatus({ agentId: AGENT_ID }), display, picker, undefined, "owner/repo",
+      { wsFactory: factory, githubToken: source });
     await ctrl.start();
     await openLatest();
     sendMsg(latest(), { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
@@ -3765,6 +3770,94 @@ describe("auth recovery", () => {
     const status = (ctrl as unknown as { agentStatus: AgentStatus }).agentStatus;
     expect(status.connectionStatus).toBe("paused");
     expect(ctrl.isPaused).toBe(true);
+  });
+
+  const printed = () => display.print.mock.calls.map(([l]) => stripAnsi(String(l))).join("\n");
+
+  it("auth_rejected tells the token source the token was rejected, so it can fall back to gh", async () => {
+    authError("auth_rejected");
+    expect(source.reject).toHaveBeenCalledWith("tok-1");
+  });
+
+  it("the pause message names /worker:token, and no longer says to restart", () => {
+    tokens.push(null);
+    authError("auth_missing");
+    expect(printed()).toContain("/worker:token");
+    expect(printed()).not.toMatch(/restart/i);
+  });
+
+  it("says the token was rejected when, after a rejection, no other token is found", async () => {
+    authError("auth_rejected");
+    await openLatest();
+    tokens.push(null);
+    authError("auth_missing");
+    expect(ctrl.isPaused).toBe(true);
+    expect(printed()).toContain("Your GitHub token was rejected.");
+  });
+
+  it("shows /worker:token in the status bar while paused", () => {
+    tokens.push(null);
+    authError("auth_missing");
+    const status = (ctrl as unknown as { agentStatus: AgentStatus }).agentStatus;
+    expect(fmtStatus(status)).toContain("/worker:token");
+  });
+
+  describe("/worker:token", () => {
+    it("while paused: reads the token hidden, and resumes the task with it at once", async () => {
+      tokens.push(null);
+      authError("auth_missing");
+      expect(ctrl.isPaused).toBe(true);
+      const signal = new AbortController().signal;
+      await commandHandlers(ctrl)["token"]("", signal);
+      expect(readSecret).toHaveBeenCalledWith(expect.any(String), signal);
+      expect(source.set).toHaveBeenCalledWith("tok-pasted");
+      expect(ctrl.isPaused).toBe(false);
+      expect(factory).toHaveBeenCalledTimes(2);
+      const hello = await openLatest();
+      expect(hello).toMatchObject({ status: "assigned", taskId: "7", githubToken: "tok-pasted" });
+    });
+
+    it("never prints the token, and says to update the shell profile too", async () => {
+      await commandHandlers(ctrl)["token"]("");
+      expect(printed()).not.toContain("tok-pasted");
+      expect(printed()).toMatch(/shell profile/);
+    });
+
+    it("when not paused: just keeps the token for the next connect", async () => {
+      await commandHandlers(ctrl)["token"]("");
+      expect(source.set).toHaveBeenCalledWith("tok-pasted");
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(latest().readyState).not.toBe(3);
+    });
+
+    it("works when worker mode is not active", async () => {
+      await ctrl.stop();
+      await commandHandlers(ctrl)["token"]("");
+      expect(source.set).toHaveBeenCalledWith("tok-pasted");
+      expect(ctrl.isActive).toBe(false);
+    });
+
+    it("refuses a token given on the command line, without using it", async () => {
+      await commandHandlers(ctrl)["token"]("ghp_on_the_command_line");
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(source.set).not.toHaveBeenCalled();
+      expect(printed()).not.toContain("ghp_on_the_command_line");
+    });
+
+    it("does nothing if nothing is entered", async () => {
+      readSecret.mockResolvedValueOnce("");
+      tokens.push(null);
+      authError("auth_missing");
+      await commandHandlers(ctrl)["token"]("");
+      expect(source.set).not.toHaveBeenCalled();
+      expect(ctrl.isPaused).toBe(true);
+    });
+
+    it("lets a cancellation propagate as CancelledError, changing nothing", async () => {
+      readSecret.mockRejectedValueOnce(new CancelledError());
+      await expect(commandHandlers(ctrl)["token"]("")).rejects.toBeInstanceOf(CancelledError);
+      expect(source.set).not.toHaveBeenCalled();
+    });
   });
 
   it("stopping worker mode while paused stops watching for a token", async () => {
