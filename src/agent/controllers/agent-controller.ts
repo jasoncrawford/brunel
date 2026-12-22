@@ -11,6 +11,7 @@ import { Settings } from "../models/settings.js";
 import type { ModelInfo } from "../models/settings.js";
 import { QueryStats, STALL_THRESHOLD_SECS } from "../models/query-stats.js";
 import type { GithubAppAuth } from "../models/github-app-auth.js";
+import { isGithubAuthFailure, USER_AUTH_FAILURE_CONTEXT, USER_AUTH_FIX } from "../models/github-auth-failure.js";
 
 // ── Plugin path ───────────────────────────────────────────────────────────────
 
@@ -83,19 +84,26 @@ function bashCommand(toolInput: unknown): string | undefined {
 }
 
 /**
- * Bash hooks that spot GitHub auth failures (e.g. an expired bot token), refresh
- * the token, and tell the agent to retry — or why GitHub writes are failing.
- * Registered on every query; they no-op unless the worker is acting as the bot.
+ * Bash hooks that spot GitHub auth failures. While the worker acts as the bot,
+ * GithubAppAuth refreshes the token and tells the agent to retry (or why GitHub
+ * writes are failing). Otherwise the user's own credentials failed, which only
+ * the user can fix: show them how, and tell the agent to stop and ask them.
  */
-function githubAuthHooks(gh: GithubAppAuth): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+function githubAuthHooks(gh: GithubAppAuth | undefined, display: Display): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+  const contextFor = async (output: string, command: string | undefined): Promise<string | undefined> => {
+    if (gh?.active) return gh.handleToolOutput(output, command);
+    if (!isGithubAuthFailure(output, command)) return undefined;
+    display.print(c.amber(`\n⚠ GitHub rejected your GitHub credentials. To fix: ${USER_AUTH_FIX}.`));
+    return USER_AUTH_FAILURE_CONTEXT;
+  };
   const postToolUse: HookCallback = async (input) => {
     const { tool_response, tool_input } = input as PostToolUseHookInput;
-    const context = await gh.handleToolOutput(toolResponseText(tool_response), bashCommand(tool_input));
+    const context = await contextFor(toolResponseText(tool_response), bashCommand(tool_input));
     return context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } } : {};
   };
   const postToolUseFailure: HookCallback = async (input) => {
     const { error, tool_input } = input as PostToolUseFailureHookInput;
-    const context = await gh.handleToolOutput(error, bashCommand(tool_input));
+    const context = await contextFor(error, bashCommand(tool_input));
     return context ? { hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: context } } : {};
   };
   return {
@@ -189,7 +197,7 @@ export class AgentController {
         includePartialMessages: true,
         hooks: {
           PreToolUse: [{ matcher: "AskUserQuestion", hooks: [askUserQuestionHook], timeout: ASK_USER_QUESTION_TIMEOUT_SECS }],
-          ...(gh && githubAuthHooks(gh)),
+          ...githubAuthHooks(gh, display),
         },
         ...(env && { env }),
         abortController: ac,
