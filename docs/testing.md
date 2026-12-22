@@ -33,10 +33,11 @@ To know the worker has finished handling a foreman message (including any picker
 ## Display/TUI tests
 
 - Assert on stdout output (behavioral), not on internal state.
-- For output that moves the cursor (redraws, wrapping, status bars, prompts), feed stdout into `tests/helpers/virtual-terminal.ts` and assert on the resulting screen (`lines()`, `cursor()`, `foreground()`/`background()`), never on escape sequences or on `Display`'s internal hooks (`inputPrint`, `drawRaw`, `startPicker`, …). `captureScreen(cols)` in `tests/helpers/screen.ts` routes `process.stdout.write` and `console.log` into a fresh terminal. The terminal's `resize(cols, "reflow" | "truncate")` models both ways terminals handle a width change.
+- For output that moves the cursor (redraws, wrapping, status bars, prompts), feed stdout into `tests/helpers/virtual-terminal.ts` and assert on the resulting screen (`lines()`, `cursor()`, `foreground()`/`background()`), never on escape sequences or on internal state such as the `LiveRegion`'s layers or `Display`'s `startPicker`. `captureScreen(cols)` in `tests/helpers/screen.ts` routes `process.stdout.write` and `console.log` into a fresh terminal. The terminal's `resize(cols, "reflow" | "truncate")` models both ways terminals handle a width change.
 - To show a redraw went up too far, write a line of earlier output first: the screen never scrolls and clamps the cursor at row 0, so a redraw that overshoots the top of an empty screen is invisible.
 - Flicker (a bar erased and redrawn more often than it should be) never shows in the final screen: snapshot every frame with `recordFrames(term)` and assert on those.
-- Components that redraw in place (pickers, `ask()`, status bars) must redraw on `resize`; since terminals differ on reflow, they erase from the higher of the old-width and new-width cursor rows.
+- Whatever redraws in place must redraw on `resize`; since terminals differ on reflow, it erases from the higher of the old-width and new-width cursor rows. `LiveRegion` does this for the prompt, suggestions and status bars; pickers still do it themselves.
+- `VirtualTerminal.isWrapped(row)` tells whether a row continues the one above via auto-wrap, for checking that a line was left to the terminal to wrap (so it copies as one line) rather than broken.
 - **Clean up**: tests that construct a `Display` or `BrunelAgent` and mock `process.exit` must clean up afterward (e.g. in `afterEach`): call `agent.dispose()` for a `BrunelAgent` (removes its SIGINT/SIGTERM handlers and disposes the display) or `display.dispose()` for a bare `Display`. Otherwise the status bar keeps rendering to stdout and signal handlers accumulate (`MaxListenersExceededWarning`) during later tests.
 
 ## Browser tests

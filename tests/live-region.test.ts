@@ -168,6 +168,16 @@ describe("LiveRegion: printing above", () => {
     print("output");
     expect(term.lines()).toEqual(["output", "line 1", "line 2", "", "bar"]);
   });
+
+  it("emits 'print' after the output and before redrawing, so a layer can respond", () => {
+    let prefix = true;
+    region.setLayer("prompt", () => ({ lines: prefix ? ["", "> "] : ["> "], cursor: { line: prefix ? 1 : 0, offset: 2 } }));
+    region.on("print", () => { prefix = false; });
+    region.redraw();
+    expect(term.lines()).toEqual(["", ">"]);
+    print("output");
+    expect(term.lines()).toEqual(["output", ">"]);
+  });
 });
 
 describe("LiveRegion: resize", () => {
@@ -256,14 +266,6 @@ describe("LiveRegion: suspending for a view that draws itself", () => {
     region.resume();
     region.redraw();
     expect(term.lines().slice(-2)).toEqual(["", "changed"]);
-  });
-
-  it("renders the status rows for the other view to write", () => {
-    region.setLayer("status", () => ({ lines: ["bar one", "bar two"] }));
-    const { text, rows } = region.renderStatusRows();
-    expect(rows).toBe(3);
-    process.stdout.write("prompt" + text);
-    expect(term.lines()).toEqual(["prompt", "", "bar one", "bar two"]);
   });
 });
 

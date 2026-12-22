@@ -179,6 +179,11 @@ export class VirtualTerminal {
     return this.fgGrid[row]?.[col] ?? null;
   }
 
+  /** Whether row `row` continues the row above it via auto-wrap (the terminal wrapped it, not a line break). */
+  isWrapped(row: number): boolean {
+    return this.wrapped[row] ?? false;
+  }
+
   /** Current cursor position. */
   cursor(): { row: number; col: number } {
     return { row: this.row, col: this.col };

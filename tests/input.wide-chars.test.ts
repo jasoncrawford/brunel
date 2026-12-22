@@ -113,7 +113,8 @@ describe("ask() with wide characters", () => {
     const input = new Input(display);
     const p = input.ask("> ", () => commands);
     await type("/");
-    expect(term.lines()).toEqual(["> /", "  /日本  abcdefghij…", "  /abcd  日本語日本…"]);
+    // The region keeps every row short of the last column.
+    expect(term.lines()).toEqual(["> /", "  /日本  abcdefghi…", "  /abcd  日本語日…"]);
     await type("\x15\r");
     await p;
   });
