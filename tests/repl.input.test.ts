@@ -401,6 +401,29 @@ describe("ask() - bracketed paste", () => {
     });
   });
 
+  it("paste end marker split across chunks still ends the paste", async () => {
+    await withFakeStdin(async (stdin) => {
+      const p = testInput.ask("> ", () => []);
+      stdin.push("\x1b[200~abc\x1b[20");
+      stdin.push("1~");
+      stdin.push("\r");
+      const result = await p;
+      expect(result).toBe("abc");
+    });
+  });
+
+  it("^C during a paste whose end marker never arrives still works", async () => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => {}) as any);
+    await withFakeStdin(async (stdin) => {
+      const p = testInput.ask("> ", () => []);
+      stdin.push("\x1b[200~abc");
+      stdin.push("\x03");
+      const result = await p;
+      expect(result).toBe("__ctrl_c__");
+    });
+    exitSpy.mockRestore();
+  });
+
   it("\\r\\n inside paste normalized to \\n", async () => {
     await withFakeStdin(async (stdin) => {
       const p = testInput.ask("> ", () => []);
