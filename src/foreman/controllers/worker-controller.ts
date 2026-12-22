@@ -8,7 +8,7 @@ import { Repo } from "../models/repo.js";
 import { WebhookEvent } from "../models/webhook-event.js";
 import { TaskManager } from "../models/task-manager.js";
 import { Installation } from "../models/installation.js";
-import { GithubClient, type GithubIdentity } from "../clients/github.js";
+import { GithubApiError, GithubClient, type GithubIdentity } from "../clients/github.js";
 import { fmtError, log } from "../../utils.js";
 import { shortWorkerId } from "../../../shared/utils.js";
 import { getConfig } from "../../config.js";
@@ -266,13 +266,26 @@ export class WorkerController {
       let authorized: boolean;
       try {
         const installation = await repo.installation;
-        if (!installation) throw new Error("Installation record not found");
+        if (!installation) {
+          // Retrying can't fix a link to an installation we have no record of.
+          this.messenger.sendError(ws, "GitHub token auth failed: installation record not found", true, workerId, repo.id);
+          return;
+        }
         const client = new GithubClient(msg.repo, installation.githubId);
         githubUser = await client.fetchUser(msg.githubToken!);
         authorized = await client.verifyPushAccess(githubUser.login);
       } catch (err) {
         log(`[worker ${shortWorkerId(workerId)}] GitHub token auth error: ${fmtError(err)}`);
-        this.messenger.sendError(ws, `GitHub token auth failed: ${fmtError(err)}`, true, workerId, repo.id);
+        // A 401 from GET /user means the token itself is bad. A network error,
+        // 5xx or rate limit is worth retrying. Any other GitHub error (e.g. the
+        // App was uninstalled) won't fix itself, so it stays fatal.
+        if (err instanceof GithubApiError && err.status === 401) {
+          this.sendAuthError(ws, msg, "auth_rejected", "GitHub rejected your token. Run `gh auth login` (or update GITHUB_TOKEN and restart) to fix it.", workerId, repo.id);
+        } else if (!(err instanceof GithubApiError) || err.status >= 500 || err.status === 429) {
+          this.sendAuthError(ws, msg, "auth_unavailable", `Could not check your GitHub token: ${fmtError(err)}`, workerId, repo.id);
+        } else {
+          this.messenger.sendError(ws, `GitHub token auth failed: ${fmtError(err)}`, true, workerId, repo.id);
+        }
         return;
       }
       if (!authorized) {
@@ -282,6 +295,12 @@ export class WorkerController {
       }
     } else {
       if (this.config.workerSecret && msg.workerSecret !== this.config.workerSecret) {
+        if (!msg.githubToken && appId && appPrivateKey) {
+          // The worker is meant to sign in with GitHub, but has no token.
+          log(`[worker ${shortWorkerId(workerId)}] no GitHub token and no valid worker secret — rejecting`);
+          this.sendAuthError(ws, msg, "auth_missing", "No GitHub token found. Run `gh auth login` (or set GITHUB_TOKEN) to connect.", workerId, repo.id);
+          return;
+        }
         log(`[worker ${shortWorkerId(workerId)}] worker secret mismatch — rejecting`);
         this.messenger.sendError(ws, "Unauthorized: invalid worker secret", true, workerId, repo.id);
         return;
@@ -303,6 +322,16 @@ export class WorkerController {
     } else {
       await this.handleReadyHello(workerId, ws, repo, connectionInfo);
     }
+  }
+
+  /**
+   * Report a failed hello authentication. A worker advertising auth_recovery
+   * gets it as a non-fatal error with a code, and recovers (reconnects, or
+   * pauses until the user fixes their token); older workers get a fatal one.
+   */
+  private sendAuthError(ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "worker_hello" }>, code: Wire.AuthErrorCode, message: string, workerId: string, repoId: number): void {
+    const recoverable = msg.capabilities?.includes("auth_recovery") ?? false;
+    this.messenger.sendError(ws, message, !recoverable, workerId, repoId, null, recoverable ? code : undefined);
   }
 
   async handleTaskComplete(workerId: string, _ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "task_complete" }>): Promise<void> {

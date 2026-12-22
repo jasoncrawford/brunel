@@ -3576,7 +3576,7 @@ describe("worker_hello githubToken", () => {
       .filter((m): m is Record<string, unknown> => m?.type === "worker_hello");
   }
 
-  it("includes githubToken in worker_hello when provided in options", async () => {
+  it("includes githubToken in worker_hello when a token source is provided in options", async () => {
     const tokenWs = new FakeWs();
     const tokenFactory = vi.fn().mockReturnValue(tokenWs);
     const s = new WorkerController(
@@ -3585,7 +3585,7 @@ describe("worker_hello githubToken", () => {
       undefined,
       undefined,
       "owner/repo",
-      { wsFactory: tokenFactory, githubToken: "ghp_testtoken" },
+      { wsFactory: tokenFactory, githubToken: { resolve: async () => "ghp_testtoken" } },
     );
     await s.start();
     tokenWs.emit("open");
@@ -3596,7 +3596,7 @@ describe("worker_hello githubToken", () => {
     expect(hellos[0].githubToken).toBe("ghp_testtoken");
   });
 
-  it("omits githubToken from worker_hello when not provided in options", async () => {
+  it("omits githubToken from worker_hello when no token source is provided", async () => {
     // The default session from beforeEach has no githubToken in options
     fakeWs.emit("open");
     await new Promise<void>((r) => setImmediate(r));
@@ -3604,6 +3604,179 @@ describe("worker_hello githubToken", () => {
     const hellos = getHelloMessages(fakeWs);
     expect(hellos.length).toBeGreaterThan(0);
     expect(hellos[0].githubToken).toBeUndefined();
+  });
+});
+
+// ── Auth recovery ─────────────────────────────────────────────────────────────
+
+describe("auth recovery", () => {
+  let sockets: FakeWs[];
+  let tokens: (string | null)[];
+  let ctrl: WorkerController;
+  let factory: MockWsFactory;
+  let resolveToken: () => Promise<string | null>;
+
+  const latest = () => sockets[sockets.length - 1];
+  function hellos(): Record<string, unknown>[] {
+    return sockets.flatMap((ws) => ws.send.mock.calls.map(([d]) => JSON.parse(d as string)))
+      .filter((m) => m.type === "worker_hello");
+  }
+  /** Open the latest socket and wait for its hello (sent after the token resolves). */
+  async function openLatest(): Promise<Record<string, unknown>> {
+    const before = hellos().length;
+    latest().emit("open");
+    await vi.waitFor(() => expect(hellos().length).toBe(before + 1));
+    return hellos()[before];
+  }
+  function authError(code: Wire.AuthErrorCode) {
+    sendMsg(latest(), { type: "foreman_error", message: "auth failed", fatal: false, code });
+  }
+
+  beforeEach(async () => {
+    sockets = [];
+    tokens = ["tok-1"];
+    // Resolves to the last token in the list, so a test can "log in" by pushing one.
+    resolveToken = async () => tokens[tokens.length - 1];
+    factory = makeMockWsFactory().mockImplementation(() => { const ws = new FakeWs(); sockets.push(ws); return ws; });
+    // Picker answers 1: "Yes, quit anyway" when stopping with the task open.
+    ctrl = new WorkerController(new AgentStatus({ agentId: AGENT_ID }), display, makeMockPicker(async () => 1), undefined, "owner/repo",
+      { wsFactory: factory, githubToken: { resolve: resolveToken } });
+    await ctrl.start();
+    await openLatest();
+    sendMsg(latest(), { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+    sendMsg(latest(), { type: "task_assigned", taskId: "7", issue: makeIssue(7) });
+  });
+
+  afterEach(async () => { await ctrl.stop(); });
+
+  it("advertises auth_recovery in worker_hello", () => {
+    expect(hellos()[0].capabilities).toContain("auth_recovery");
+  });
+
+  it("resolves the token afresh for every hello", async () => {
+    tokens.push("tok-2");
+    latest().terminate();
+    await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    const hello = await openLatest();
+    expect(hello.githubToken).toBe("tok-2");
+  });
+
+  it("auth_unavailable is not fatal: it keeps the task and reconnects with the normal backoff", async () => {
+    vi.useFakeTimers();
+    const onFatal = vi.fn();
+    ctrl.on("fatal", onFatal);
+    authError("auth_unavailable");
+    expect(onFatal).not.toHaveBeenCalled();
+    expect(ctrl.isActive).toBe(true);
+    expect(ctrl.hasTask()).toBe(true);
+    expect(latest().readyState).toBe(3);
+    expect(factory).toHaveBeenCalledTimes(1); // waits for the backoff
+    vi.advanceTimersByTime(2000);
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+
+  it("auth_rejected once: reconnects at once with a freshly resolved token", async () => {
+    tokens.push("tok-2");
+    authError("auth_rejected");
+    expect(factory).toHaveBeenCalledTimes(2);
+    const hello = await openLatest();
+    expect(hello.githubToken).toBe("tok-2");
+    expect(hello.status).toBe("assigned");
+  });
+
+  it("auth_rejected twice: pauses, keeping the task and the running query, and tells the user to run gh auth login", async () => {
+    const ac = new AbortController();
+    ctrl.notifyQueryStart(ac);
+    const onFatal = vi.fn();
+    ctrl.on("fatal", onFatal);
+    authError("auth_rejected");
+    await openLatest();
+    vi.useFakeTimers();
+    authError("auth_rejected");
+
+    expect(ctrl.isPaused).toBe(true);
+    expect(ctrl.isActive).toBe(true);
+    expect(ctrl.hasTask()).toBe(true);
+    expect(ac.signal.aborted).toBe(false);
+    expect(onFatal).not.toHaveBeenCalled();
+    expect(latest().readyState).toBe(3);
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(String(l))).join("\n");
+    expect(printed).toContain("gh auth login");
+
+    // No reconnect while the token is unchanged.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(factory).toHaveBeenCalledTimes(2);
+    ctrl.notifyQueryEnd();
+  });
+
+  it("resumes the task with an assigned hello once a new token is available", async () => {
+    authError("auth_rejected");
+    await openLatest();
+    vi.useFakeTimers();
+    authError("auth_rejected");
+    expect(ctrl.isPaused).toBe(true);
+
+    tokens.push("tok-new");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(factory).toHaveBeenCalledTimes(3);
+    expect(ctrl.isPaused).toBe(false);
+    vi.useRealTimers();
+    const hello = await openLatest();
+    expect(hello).toMatchObject({ status: "assigned", taskId: "7", githubToken: "tok-new" });
+  });
+
+  it("auth_missing pauses at once, and resumes once a token appears", async () => {
+    vi.useFakeTimers();
+    tokens.push(null);
+    authError("auth_missing");
+    expect(ctrl.isPaused).toBe(true);
+    expect(factory).toHaveBeenCalledTimes(1);
+    const printed = display.print.mock.calls.map(([l]) => stripAnsi(String(l))).join("\n");
+    expect(printed).toContain("gh auth login");
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(factory).toHaveBeenCalledTimes(1);
+    tokens.push("tok-later");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the pause in the status bar", () => {
+    tokens.push(null);
+    authError("auth_missing");
+    const status = (ctrl as unknown as { agentStatus: AgentStatus }).agentStatus;
+    expect(fmtStatus(status)).toContain("gh auth login");
+  });
+
+  it("/worker:reconnect while paused tries again at once", async () => {
+    tokens.push(null);
+    authError("auth_missing");
+    await commandHandlers(ctrl)["reconnect"]("");
+    expect(ctrl.isPaused).toBe(false);
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+
+  it("/worker:start while paused (no task) stays paused rather than claiming to be connected", async () => {
+    sendMsg(latest(), { type: "hello_ack", workerId: AGENT_ID, status: "cancelled", repoStatus: "active" });
+    expect(ctrl.hasTask()).toBe(false);
+    tokens.push(null);
+    authError("auth_missing");
+    await commandHandlers(ctrl)["start"]("");
+    const status = (ctrl as unknown as { agentStatus: AgentStatus }).agentStatus;
+    expect(status.connectionStatus).toBe("paused");
+    expect(ctrl.isPaused).toBe(true);
+  });
+
+  it("stopping worker mode while paused stops watching for a token", async () => {
+    vi.useFakeTimers();
+    tokens.push(null);
+    authError("auth_missing");
+    await ctrl.stop();
+    expect(ctrl.isActive).toBe(false);
+    tokens.push("tok-later");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(ctrl.isPaused).toBe(false);
   });
 });
 

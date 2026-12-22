@@ -109,16 +109,16 @@ describe("worker_hello", () => {
   it("advertises the github_app_auth capability", async () => {
     await startRegistered();
     const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
-    expect(hello?.capabilities).toEqual(["github_app_auth"]);
+    expect(hello?.capabilities).toEqual(["github_app_auth", "auth_recovery"]);
   });
 
-  it("advertises no capabilities without GithubAppAuth", async () => {
+  it("doesn't advertise github_app_auth without GithubAppAuth", async () => {
     worker = new WorkerController(status, display, { pick: vi.fn() } as unknown as Picker, undefined, "owner/repo", {
       wsFactory: vi.fn().mockReturnValue(fakeWs),
     });
     await startRegistered();
     const hello = sent(fakeWs).find((m) => m.type === "worker_hello");
-    expect(hello?.capabilities).toBeUndefined();
+    expect(hello?.capabilities).toEqual(["auth_recovery"]);
   });
 });
 
@@ -200,6 +200,19 @@ describe("refreshing", () => {
     expect(gh.failure).toBeUndefined();
     expect(status.githubAuthWarning).toBe(false);
     expect(printed().some((l) => /credentials unavailable/i.test(l))).toBe(false);
+  });
+
+  it("quietly abandons a pending token request when the worker pauses for auth", async () => {
+    await startRegistered();
+    await assignTask(makeAuth());
+
+    const refreshed = gh.refresh();
+    await vi.waitFor(() => expect(sent(fakeWs).some((m) => m.type === "request_github_token")).toBe(true));
+    foreman(fakeWs, { type: "foreman_error", message: "No GitHub token found.", fatal: false, code: "auth_missing" });
+
+    expect(await refreshed).toBe(false);
+    expect(gh.failure).toBeUndefined();
+    expect(status.githubAuthWarning).toBe(false);
   });
 
   it("still tells the agent why GitHub writes fail while disconnected", async () => {

@@ -41,8 +41,8 @@ export class WorkerMessenger {
     for (const listener of this.undeliverableListeners) listener(worker, reason);
   }
 
-  sendError(ws: WebSocket, message: string, fatal: boolean, workerId: string | null, repoId: number | null, taskId: string | null = null): void {
-    const payload: Wire.ForemanMessage = { type: "foreman_error", message, fatal };
+  sendError(ws: WebSocket, message: string, fatal: boolean, workerId: string | null, repoId: number | null, taskId: string | null = null, code?: Wire.AuthErrorCode): void {
+    const payload: Wire.ForemanMessage = { type: "foreman_error", message, fatal, ...(code && { code }) };
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
     }

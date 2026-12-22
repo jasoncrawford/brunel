@@ -113,17 +113,19 @@ export class BrunelAgent {
 
     // Resolve GitHub token: config/env → gh CLI fallback.
     const { config } = this;
-    const githubToken = await new GithubToken(config).resolve();
+    const githubTokenSource = new GithubToken(config);
+    const githubToken = await githubTokenSource.resolve();
     if (!githubToken) {
       this.display.print(c.amber(
-        "No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN to enable workspace cloning.",
+        "No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN before starting worker mode.",
       ));
     }
 
     // Build workspace config. The workspace is a plain clone: git uses the
-    // user's own credentials (e.g. gh's credential helper), and the token
-    // resolved above is only for authenticating to the foreman.
-    const repoUrl = config.repoUrl ?? (repo && githubToken
+    // user's own credentials (e.g. gh's credential helper), so it doesn't
+    // depend on the token above, which is only for authenticating to the
+    // foreman (and is re-resolved at every connect).
+    const repoUrl = config.repoUrl ?? (repo
       ? `https://github.com/${repo}.git`
       : undefined);
     const workspaceCfg = repoUrl
@@ -181,7 +183,8 @@ export class BrunelAgent {
     // ── Worker controller ─────────────────────────────────────────────────────
 
     const workerController = new WorkerController(this.agentStatus, this.display, this.picker, workspaceController, repo, {
-      ...(githubToken !== null && { githubToken }),
+      // Resolved afresh for every hello, so a refreshed token is picked up.
+      githubToken: githubTokenSource,
       githubAppAuth: this.githubAppAuth,
     });
     workerController.on("prompts_ready", () => {

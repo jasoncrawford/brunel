@@ -143,8 +143,19 @@ export interface GithubAuth {
  * uses them with workers that understand them (protocol additions that don't
  * warrant a PROTOCOL_VERSION bump).
  *   - github_app_auth: accepts bot credentials (githubAuth, github_token).
+ *   - auth_recovery: recovers from auth failures at hello, so the foreman sends
+ *     them as non-fatal foreman_errors with an AuthErrorCode.
  */
-export type WorkerCapability = "github_app_auth";
+export type WorkerCapability = "github_app_auth" | "auth_recovery";
+
+/**
+ * Why the foreman couldn't authenticate a worker's hello, sent (non-fatal) to
+ * workers advertising auth_recovery. A real lack of push access stays fatal.
+ *   - auth_rejected: GitHub rejected the worker's token
+ *   - auth_missing: the worker sent no token, and the foreman needs one
+ *   - auth_unavailable: GitHub or the network failed while checking the token
+ */
+export type AuthErrorCode = "auth_rejected" | "auth_missing" | "auth_unavailable";
 
 // Worker → Foreman messages
 export type WorkerMessage =
@@ -167,4 +178,4 @@ export type ForemanMessage =
   | { type: "github_token"; githubAuth?: GithubAuth; error?: string }
   | { type: "repo_activated"; workerId: string }
   | { type: "claim_task_importable"; taskId: string; title: string }
-  | { type: "foreman_error"; message: string; fatal: boolean };
+  | { type: "foreman_error"; message: string; fatal: boolean; code?: AuthErrorCode };
