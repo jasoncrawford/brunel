@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { PassThrough } from "stream";
+import type { PassThrough } from "stream";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { Input } from "../src/agent/views/input.js";
 import { getConfig } from "../src/config.js";
 import type { CommandSuggestion } from "../src/agent/controllers/command-controller.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { installFakeStdin } from "./helpers/stdin.js";
 
 // The ask() prompt must lay out wide characters (CJK, emoji) as two columns
 // when its buffer wraps, as the terminal does (issue #1351).
@@ -13,7 +14,7 @@ import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 let term: VirtualTerminal;
 let display: Display;
 let originalColumns: number | undefined;
-let origStdin: NodeJS.ReadStream;
+let restoreStdin: () => void;
 let stdin: PassThrough;
 
 function setColumns(cols: number) {
@@ -32,10 +33,7 @@ const LEFT = "\x1b[D";
 
 beforeEach(() => {
   originalColumns = process.stdout.columns;
-  origStdin = process.stdin;
-  stdin = new PassThrough();
-  stdin.setEncoding("utf8");
-  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+  ({ stdin, restore: restoreStdin } = installFakeStdin());
   vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
     term.write(String(chunk));
     return true;
@@ -45,7 +43,7 @@ beforeEach(() => {
 
 afterEach(() => {
   display.dispose();
-  Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  restoreStdin();
   vi.restoreAllMocks();
   setColumns(originalColumns as number);
 });

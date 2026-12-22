@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { PassThrough } from "stream";
 import { Input } from "../src/agent/views/input.js";
 import { Picker } from "../src/agent/views/picker.js";
 import type { PickQuestionResult } from "../src/agent/views/picker.js";
@@ -8,24 +7,7 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { getConfig } from "../src/config.js";
 import { captureScreen } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-function makeStdin() {
-  const stream = new PassThrough();
-  stream.setEncoding("utf8");
-  (stream as any).setRawMode = vi.fn();
-  return stream;
-}
-
-// Replace process.stdin for each test
-let origStdin: NodeJS.ReadStream;
-
-function withFakeStdin(fn: (stdin: PassThrough) => Promise<void>): Promise<void> {
-  const stdin = makeStdin();
-  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-  return fn(stdin).finally(() => {
-    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
-  });
-}
+import { withFakeStdin } from "./helpers/stdin.js";
 
 let testDisplay: Display;
 let testInput: Input;
@@ -43,13 +25,11 @@ beforeEach(() => {
   testDisplay = new Display(getConfig(), new AgentStatus({ agentId: "test-agent" }));
   testInput = new Input(testDisplay);
   testPicker = new Picker(testDisplay.region);
-  origStdin = process.stdin;
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 });
 
 afterEach(() => {
   testDisplay.dispose();
-  Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
   vi.restoreAllMocks();
 });
 

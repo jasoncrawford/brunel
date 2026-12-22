@@ -1,11 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { PassThrough } from "stream";
+import type { PassThrough } from "stream";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { Input } from "../src/agent/views/input.js";
 import { Picker } from "../src/agent/views/picker.js";
 import { getConfig } from "../src/config.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { installFakeStdin } from "./helpers/stdin.js";
 
 // Terminal resize (issue #1343): every component that redraws in place — the
 // status bars, the ask() prompt and its suggestions, and pickers — must leave a
@@ -18,7 +19,7 @@ let term: VirtualTerminal;
 let display: Display;
 let agentStatus: AgentStatus;
 let originalColumns: number | undefined;
-let origStdin: NodeJS.ReadStream;
+let restoreStdin: () => void;
 let stdin: PassThrough;
 
 function setColumns(cols: number) {
@@ -41,10 +42,7 @@ const flush = () => new Promise(r => setImmediate(r));
 
 beforeEach(() => {
   originalColumns = process.stdout.columns;
-  origStdin = process.stdin;
-  stdin = new PassThrough();
-  stdin.setEncoding("utf8");
-  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+  ({ stdin, restore: restoreStdin } = installFakeStdin());
   vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
     term.write(String(chunk));
     return true;
@@ -60,7 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   display.dispose();
-  Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  restoreStdin();
   vi.restoreAllMocks();
   setColumns(originalColumns as number);
 });

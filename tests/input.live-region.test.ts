@@ -1,16 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { PassThrough } from "stream";
+import type { PassThrough } from "stream";
 import { Input } from "../src/agent/views/input.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { getConfig } from "../src/config.js";
 import { captureScreen } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { installFakeStdin } from "./helpers/stdin.js";
 
 // Input renders through the live region: its prompt, buffer and suggestions
 // are a frame the region draws, not writes of its own (issue #1380).
 
-let origStdin: NodeJS.ReadStream;
+let restoreStdin: () => void;
 let stdin: PassThrough;
 let display: Display;
 let agentStatus: AgentStatus;
@@ -24,11 +25,7 @@ function startScreen(cols: number): VirtualTerminal {
 }
 
 beforeEach(() => {
-  origStdin = process.stdin;
-  stdin = new PassThrough();
-  stdin.setEncoding("utf8");
-  (stdin as any).setRawMode = vi.fn();
-  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+  ({ stdin, restore: restoreStdin } = installFakeStdin());
   agentStatus = new AgentStatus({ agentId: "test-agent" });
   display = new Display(getConfig(), agentStatus);
   input = new Input(display);
@@ -37,7 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   input.cancel();
   display.dispose();
-  Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+  restoreStdin();
   vi.restoreAllMocks();
 });
 

@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { PassThrough } from "stream";
 import { Input } from "../src/agent/views/input.js";
 import { Display } from "../src/agent/views/display.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
@@ -8,17 +7,10 @@ import { CommandRegistry, CommandController, type ListDir, type CommandSuggestio
 import { registerTestCommands } from "./helpers/commands.js";
 import { captureScreen } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { withFakeStdin } from "./helpers/stdin.js";
 
 // ── Test harness for ask() integration tests ──────────────────────────────────
 
-function makeStdin() {
-  const stream = new PassThrough();
-  stream.setEncoding("utf8");
-  (stream as any).setRawMode = vi.fn();
-  return stream;
-}
-
-let origStdin: NodeJS.ReadStream;
 let registry: CommandController;
 let testAgentStatus: AgentStatus;
 let testInput: Input;
@@ -30,16 +22,7 @@ function startScreen(): VirtualTerminal {
   return captureScreen(80);
 }
 
-function withFakeStdin(fn: (stdin: PassThrough) => Promise<void>): Promise<void> {
-  const stdin = makeStdin();
-  Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
-  return fn(stdin).finally(() => {
-    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
-  });
-}
-
 beforeEach(() => {
-  origStdin = process.stdin;
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   registry = new CommandController(new CommandRegistry());
   testAgentStatus = new AgentStatus({ agentId: "test-agent" });
@@ -49,7 +32,6 @@ beforeEach(() => {
 
 afterEach(() => {
   testDisplay.dispose();
-  Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
   vi.restoreAllMocks();
 });
 
