@@ -288,7 +288,16 @@ export class Workspace extends EventEmitter {
     const indexPath = path.resolve(this.dir, await gitExec(["rev-parse", "--git-path", "index"], this.dir));
     const tmpIndex = path.join(os.tmpdir(), `brunel-index-${randomUUID()}`);
     try {
-      if (fs.existsSync(indexPath)) fs.copyFileSync(indexPath, tmpIndex);
+      if (fs.existsSync(indexPath)) {
+        fs.copyFileSync(indexPath, tmpIndex);
+        // Git re-hashes an entry whose mtime isn't older than the index file
+        // ("racily clean": the file may have changed in the same timestamp
+        // tick it was indexed). A fresh copy would skip that check and miss
+        // such an edit, so give it the original's mtime. Rounding down to the
+        // second (utimes can't take nanoseconds) only makes more entries racy.
+        const mtime = new Date(Math.floor(fs.statSync(indexPath).mtimeMs / 1000) * 1000);
+        fs.utimesSync(tmpIndex, mtime, mtime);
+      }
       const env = { ...process.env, GIT_INDEX_FILE: tmpIndex };
       await gitExec(["add", "-A"], this.dir, undefined, env);
       const worktree = await gitExec(["write-tree"], this.dir, undefined, env);

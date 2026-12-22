@@ -59,6 +59,30 @@ describe("Workspace.snapshot", () => {
     expect(await ws.snapshot()).not.toBe(added);
   });
 
+  it("notices an edit that leaves the file's stat info unchanged", async () => {
+    // Recreates, deterministically, an edit made in the same filesystem
+    // timestamp tick as the last index write: same size, same inode, same
+    // mtime as the index entry, and an index no newer than the file. Git
+    // treats such an entry as "racily clean" and re-hashes it; the snapshot
+    // must too, or two snapshots of the same workspace can differ depending
+    // on whether a clock tick passed between them. (ctime can't be set, so
+    // stop git from comparing it.)
+    //
+    // Some git builds (e.g. Apple's) rewrite the index on every write-tree,
+    // smudging the racy entry and hiding the bug; Linux git, as in CI, shows it.
+    git("config", "core.trustctime", "false");
+    const stamp = new Date(Math.floor(Date.now() / 1000 - 60) * 1000);
+    fs.utimesSync(path.join(ws.dir, "a.txt"), stamp, stamp);
+    git("add", "a.txt"); // record the old mtime; the index is newer, so the entry isn't smudged
+    const before = await ws.snapshot();
+    write("a.txt", "two\n"); // same size as "one\n"
+    fs.utimesSync(path.join(ws.dir, "a.txt"), stamp, stamp);
+    fs.utimesSync(path.join(ws.dir, ".git", "index"), stamp, stamp);
+    // git itself sees the edit (diff-files only reads the index)
+    expect(git("diff-files", "--name-only")).toBe("a.txt\n");
+    expect(await ws.snapshot()).not.toBe(before);
+  });
+
   it("changes when a commit is made", async () => {
     write("a.txt", "two\n");
     const before = await ws.snapshot();
