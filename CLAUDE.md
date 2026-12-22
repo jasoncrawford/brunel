@@ -75,7 +75,7 @@ Full reference: **`docs/protocol.md`**. The essentials:
 - **State changes while connected**: `task_complete` (always leaves the worker `reserved`), `worker_ready` (reserved → ready), `worker_reserved` (ready → reserved).
 - **Claims**: `claim_task` assigns a specific task to a reserved worker. Taking a task from another *connected* worker needs `--force`; taking over a crashed worker's task does not.
 - **Connectivity is derived from the socket, never stored**: `isConnected` reads the socket's `readyState`. All cleanup of a gone worker goes through one idempotent routine, `WorkerController.workerGone()`; don't add separate disconnect bookkeeping.
-- **Errors**: `foreman_error { fatal: true }` makes the worker stop reconnecting and return to the REPL. Auth failures at hello go to `auth_recovery` workers as non-fatal errors with a `code`, so a GitHub outage or a bad/missing token never ends the session (a rejected or missing token pauses the worker until the user runs `gh auth login`); only a real lack of push access is fatal.
+- **Errors**: `foreman_error { fatal: true }` makes the worker stop reconnecting and return to the REPL. Auth failures at hello go to `auth_recovery` workers as non-fatal errors with a `code`, so a GitHub outage or a bad/missing token never ends the session (a rejected or missing token pauses the worker until the user runs `gh auth login`); lack of push access, and GitHub errors that retrying can't fix, stay fatal.
 
 ## Dev workflow
 
