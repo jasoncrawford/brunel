@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
 import { c } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
-import { displayWidth, layout, padEnd, truncate } from "./text-layout.js";
+import {
+  displayWidth, layout, padEnd, truncate,
+  graphemeBoundaries, prevGraphemeBoundary, nextGraphemeBoundary,
+} from "./text-layout.js";
 import type { Display } from "./display.js";
 import type { Frame } from "./live-region.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
@@ -172,26 +175,6 @@ export class Input extends EventEmitter {
     return layout(disp, this._promptVisualLen, this._columns()).positionOf(disp.length);
   }
 
-  private static readonly graphemes = new Intl.Segmenter();
-
-  /** Buffer index of the grapheme boundary before `pos` (0 if none). */
-  private _prevBoundary(pos: number): number {
-    let prev = 0;
-    for (const { index } of Input.graphemes.segment(this._buffer)) {
-      if (index >= pos) break;
-      prev = index;
-    }
-    return prev;
-  }
-
-  /** Buffer index of the grapheme boundary after `pos` (buffer length if none). */
-  private _nextBoundary(pos: number): number {
-    for (const { index, segment } of Input.graphemes.segment(this._buffer)) {
-      if (index + segment.length > pos) return index + segment.length;
-    }
-    return this._buffer.length;
-  }
-
   private _columns(): number {
     return this.display.getColumns() || 80;
   }
@@ -263,7 +246,7 @@ export class Input extends EventEmitter {
 
   private _deleteBack() {
     if (this._cursor === 0) return;
-    const start = this._prevBoundary(this._cursor);
+    const start = prevGraphemeBoundary(this._buffer, this._cursor);
     this._buffer = this._buffer.slice(0, start) + this._buffer.slice(this._cursor);
     this._cursor = start;
     this._selectedSuggestion = -1;
@@ -272,7 +255,7 @@ export class Input extends EventEmitter {
 
   private _deleteForward() {
     if (this._cursor === this._buffer.length) return;
-    this._buffer = this._buffer.slice(0, this._cursor) + this._buffer.slice(this._nextBoundary(this._cursor));
+    this._buffer = this._buffer.slice(0, this._cursor) + this._buffer.slice(nextGraphemeBoundary(this._buffer, this._cursor));
     this._selectedSuggestion = -1;
     this._redraw();
   }
@@ -325,9 +308,7 @@ export class Input extends EventEmitter {
   private _bufPosAtRow(targetRow: number, targetCol: number): number {
     let bestPos = -1;
     let bestColDiff = Infinity;
-    const positions = [...Input.graphemes.segment(this._buffer)].map(s => s.index);
-    positions.push(this._buffer.length);
-    for (const pos of positions) {
+    for (const pos of graphemeBoundaries(this._buffer)) {
       const { row, col } = this._screenPosOf(pos);
       if (row === targetRow) {
         const diff = Math.abs(col - targetCol);
@@ -419,8 +400,8 @@ export class Input extends EventEmitter {
       else if (ch === "\x13")                       { this._stashBuffer(); }                  // ^S
       else if (ch === "\x1c")                       { this._moveWordLeft(); }                 // option+←
       else if (ch === "\x1d")                       { this._moveWordRight(); }                // option+→
-      else if (ch === "\x1e")                       { this._moveTo(this._prevBoundary(this._cursor)); } // ←
-      else if (ch === "\x1f")                       { this._moveTo(this._nextBoundary(this._cursor)); } // →
+      else if (ch === "\x1e")                       { this._moveTo(prevGraphemeBoundary(this._buffer, this._cursor)); } // ←
+      else if (ch === "\x1f")                       { this._moveTo(nextGraphemeBoundary(this._buffer, this._cursor)); } // →
       else if (ch === "\x09") {                                                                // Tab
         const matches = this._computeMatches();
         if (this._selectedSuggestion >= 0 && this._selectedSuggestion < matches.length) {
