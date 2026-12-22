@@ -997,3 +997,97 @@ describe("Picker: terminal resize (issue #1343)", () => {
     expect(process.stdout.listenerCount("resize")).toBe(baselineResizeListeners);
   });
 });
+
+// ── Bracketed paste (issue #1458) ────────────────────────────────────────────
+//
+// Bracketed-paste mode is on for the whole session, so a paste arrives wrapped
+// in \x1b[200~ ... \x1b[201~. In a text-entry row the pasted text is inserted
+// (newlines become spaces: the row is one line); elsewhere it is ignored.
+
+describe("Picker: bracketed paste (issue #1458)", () => {
+  const COLS = 60;
+  const DOWN = "\x1b[B";
+  const START = "\x1b[200~";
+  const END = "\x1b[201~";
+  let term: VirtualTerminal;
+
+  beforeEach(() => {
+    term = captureScreen(COLS);
+  });
+
+  afterEach(() => {
+    process.stdin.removeAllListeners("data");
+    vi.restoreAllMocks();
+  });
+
+  it("pickQuestion(): a paste into Other: is inserted without the markers", async () => {
+    const promise = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", `${START}use the staging db${END}`);
+    expect(term.lines()).toContain("▶ 2. Other: use the staging db");
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "use the staging db" });
+  });
+
+  it("pick(): a paste into the text-entry row is inserted after typed text", async () => {
+    const promise = newPicker().pick(["A", "Other:"], { lastIsTextEntry: true });
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", `x${START}yz${END}`);
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "xyz" });
+  });
+
+  it("pickQuestion(): pasted newlines become spaces and do not submit", async () => {
+    const promise = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", `${START}line one\r\nline two\nthree${END}`);
+    expect(term.lines()).toContain("▶ 2. Other: line one line two three");
+    process.stdin.emit("data", "!\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "line one line two three!" });
+  });
+
+  it("pickQuestion(): a paste split across chunks is joined", async () => {
+    const promise = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", `${START}use the\r`); // a pasted newline doesn't submit
+    process.stdin.emit("data", "staging");
+    process.stdin.emit("data", ` db${END}`);
+    expect(term.lines()).toContain("▶ 2. Other: use the staging db");
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "other", text: "use the staging db" });
+  });
+
+  it("pickQuestion(): a paste outside Other: is ignored, digits and newlines included", async () => {
+    const promise = newPicker().pickQuestion([
+      { label: "Yes", description: "Proceed" },
+      { label: "No", description: "Stop" },
+    ]);
+    process.stdin.emit("data", `${START}2 and 3\n${END}`);
+    expect(term.lines()).toContain("▶ 1. Yes. Proceed");
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual({ type: "answer", value: "Yes" });
+  });
+
+  it("pickMultiple(): a pasted space does not toggle the row", async () => {
+    const promise = newPicker().pickMultiple(["A", "B"]);
+    process.stdin.emit("data", `${START} ${END}`);
+    process.stdin.emit("data", "\r");
+    await expect(promise).resolves.toEqual([]);
+  });
+
+  it("a paste left unfinished by one picker does not leak into the next", async () => {
+    // Until the end marker arrives, everything (even ^C) is pasted text, so
+    // the first picker is ended by its abort signal.
+    const controller = new AbortController();
+    const first = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }], controller.signal);
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", `${START}half`);
+    controller.abort();
+    await expect(first).rejects.toThrow(PickerAbortedError);
+
+    const second = newPicker().pickQuestion([{ label: "Yes", description: "Proceed" }]);
+    process.stdin.emit("data", DOWN);
+    process.stdin.emit("data", "ok\r");
+    await expect(second).resolves.toEqual({ type: "other", text: "ok" });
+  });
+});

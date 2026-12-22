@@ -1,6 +1,7 @@
 import { s } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
 import { displayWidth, padEnd, prevGraphemeBoundary } from "./text-layout.js";
+import { PasteDecoder } from "./paste-decoder.js";
 import type { LiveRegion, Frame, FrameLine } from "./live-region.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -114,10 +115,11 @@ function menuFrame(lines: string[], cursorAt: number | null = null): Frame {
 
 // ── Keys ──────────────────────────────────────────────────────────────────────
 
-/** One keystroke, decoded from raw-mode stdin. */
+/** One keystroke, or one whole paste, decoded from raw-mode stdin. */
 type Key =
   | { type: "up" | "down" | "left" | "right" | "tab" | "shift-tab" | "enter" | "escape" | "ctrl-c" | "backspace" }
-  | { type: "char"; char: string };
+  | { type: "char"; char: string }
+  | { type: "paste"; text: string };
 
 /** Arrow keys arrive as CSI sequences, which look like cursor movement written out. */
 const CSI = "\x1b[";
@@ -140,10 +142,19 @@ const NAMED_KEYS: Record<string, Key> = {
 };
 
 /**
- * Splits one chunk of stdin into keys. A chunk that is a lone ESC is the
- * Escape key; other escape sequences and control bytes are dropped.
+ * Splits one chunk of stdin into keys. A paste (see `PasteDecoder`) is one
+ * key, so its characters are never taken as keystrokes.
  */
-function decodeKeys(raw: string): Key[] {
+function decodeKeys(decoder: PasteDecoder, raw: string): Key[] {
+  return decoder.feed(raw).flatMap((segment): Key[] =>
+    segment.type === "paste" ? [{ type: "paste", text: segment.text }] : decodeTyped(segment.text));
+}
+
+/**
+ * Splits typed input into keys. Typed input that is a lone ESC is the Escape
+ * key; other escape sequences and control bytes are dropped.
+ */
+function decodeTyped(raw: string): Key[] {
   if (raw === "\x1b") return [{ type: "escape" }];
   const keys: Key[] = [];
   for (const [token] of raw.matchAll(/\x1b\[[0-9;]*[A-Za-z]|\x1b[^]?|[^]/gu)) {
@@ -158,8 +169,8 @@ function decodeKeys(raw: string): Key[] {
 
 /**
  * The highlighted row of a menu, moved with up/down (wrapping round), plus an
- * optional inline text-entry row: while that row is highlighted, typing goes
- * into `text`, and leaving the row clears it.
+ * optional inline text-entry row: while that row is highlighted, typing and
+ * pasting go into `text`, and leaving the row clears it.
  */
 class Selection {
   text = "";
@@ -195,6 +206,11 @@ class Selection {
       case "backspace":
         if (!this.inTextEntry) return false;
         this.text = this.text.slice(0, prevGraphemeBoundary(this.text, this.text.length));
+        return true;
+      case "paste":
+        // The text-entry row is one line, so pasted newlines become spaces.
+        // Outside text entry a paste is ignored as a whole.
+        if (this.inTextEntry) this.text += key.text.replace(/\n/g, " ");
         return true;
       default:
         return false;
@@ -269,6 +285,7 @@ export class Picker {
 
     return new Promise<T>((resolve, reject) => {
       let done = false;
+      const decoder = new PasteDecoder();
       const menu = new MenuFrame(this.region, render);
 
       const end = (ending: Ending, settle: () => void) => {
@@ -289,7 +306,7 @@ export class Picker {
 
       function onData(raw: string) {
         if (done) return;
-        for (const key of decodeKeys(raw)) {
+        for (const key of decodeKeys(decoder, raw)) {
           onKey(key, pickEnd);
           if (done) return;
         }

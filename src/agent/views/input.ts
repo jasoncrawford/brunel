@@ -5,6 +5,7 @@ import {
   displayWidth, layout, padEnd, truncate,
   graphemeBoundaries, prevGraphemeBoundary, nextGraphemeBoundary,
 } from "./text-layout.js";
+import { PasteDecoder } from "./paste-decoder.js";
 import type { Display } from "./display.js";
 import type { Frame } from "./live-region.js";
 import { type CommandSuggestion, filterCommands } from "../controllers/command-controller.js";
@@ -37,8 +38,7 @@ export class Input extends EventEmitter {
   private _cursor = 0;
   private _done = false;
   private _selectedSuggestion = -1;
-  private _pasteBuffer = "";
-  private _inPaste = false;
+  private readonly _decoder = new PasteDecoder();
   /** The prompt's visible line (promptStr after any leading newlines). */
   private _promptLine = "";
   private _promptVisualLen = 0;
@@ -92,8 +92,7 @@ export class Input extends EventEmitter {
     return new Promise((resolve) => {
       // Initialize per-call state
       this._buffer = this._stash ?? "";
-      this._pasteBuffer = "";
-      this._inPaste = false;
+      this._decoder.reset();
       this._done = false;
       this._promptLine = promptStr.slice(promptStr.lastIndexOf("\n") + 1);
       this._promptVisualLen = displayWidth(this._promptLine);
@@ -414,10 +413,6 @@ export class Input extends EventEmitter {
     }
   }
 
-  private _normalizePaste(str: string) {
-    return str.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  }
-
   private _insertPaste(str: string) {
     this._buffer = this._buffer.slice(0, this._cursor) + str + this._buffer.slice(this._cursor);
     this._cursor += str.length;
@@ -425,35 +420,9 @@ export class Input extends EventEmitter {
   }
 
   private _onData(chunk: string) {
-    if (this._inPaste) {
-      const end = chunk.indexOf("\x1b[201~");
-      if (end !== -1) {
-        this._pasteBuffer += chunk.slice(0, end);
-        this._inPaste = false;
-        const normalized = this._normalizePaste(this._pasteBuffer);
-        this._pasteBuffer = "";
-        this._insertPaste(normalized);
-      } else {
-        this._pasteBuffer += chunk;
-      }
-      return;
+    for (const segment of this._decoder.feed(chunk)) {
+      if (segment.type === "paste") this._insertPaste(segment.text);
+      else this._processTyped(segment.text);
     }
-
-    const start = chunk.indexOf("\x1b[200~");
-    if (start !== -1) {
-      this._processTyped(chunk.slice(0, start));
-      const rest = chunk.slice(start + 6);
-      const end = rest.indexOf("\x1b[201~");
-      if (end !== -1) {
-        this._insertPaste(this._normalizePaste(rest.slice(0, end)));
-      } else {
-        this._pasteBuffer = rest;
-        this._inPaste = true;
-      }
-      return;
-    }
-
-    this._processTyped(chunk);
   }
-
 }
