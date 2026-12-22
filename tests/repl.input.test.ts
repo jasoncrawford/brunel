@@ -42,7 +42,7 @@ function startScreen(): VirtualTerminal {
 beforeEach(() => {
   testDisplay = new Display(getConfig(), new AgentStatus({ agentId: "test-agent" }));
   testInput = new Input(testDisplay);
-  testPicker = new Picker();
+  testPicker = new Picker(testDisplay.region);
   origStdin = process.stdin;
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 });

@@ -1,7 +1,7 @@
-import { s, W } from "./style.js";
+import { s } from "./style.js";
 import { readKeys, stopReadingKeys } from "./interrupt.js";
 import { displayWidth, padEnd } from "./text-layout.js";
-import { LiveRegion, type Frame, type FrameLine } from "./live-region.js";
+import type { LiveRegion, Frame, FrameLine } from "./live-region.js";
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -130,7 +130,7 @@ function menuFrame(lines: string[], cursorAt: number | null = null): Frame {
  */
 export class Picker {
   constructor(
-    private readonly region: LiveRegion = new LiveRegion(() => process.stdout.columns || W),
+    private readonly region: LiveRegion,
     private readonly onStart?: () => void,
   ) {}
 
