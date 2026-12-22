@@ -103,6 +103,27 @@ describe("Picker: status bars stay visible below the menu", () => {
     expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
   });
 
+  // ^C cancels: a cancelled menu holds no answer, so every picker takes it off
+  // the screen (pickMultiple() and pickQuestion() used to leave it, #1451).
+  const cancelCases: Case[] = [
+    ...cases.filter(c => c.name !== "pickQuestion()"),
+    { name: "pickQuestion() in Other: text entry", start: p => {
+      const promise = p.pickQuestion([{ label: "Yes", description: "Proceed" }]);
+      process.stdin.emit("data", "\x1b[B");
+      process.stdin.emit("data", "half an answer");
+      return promise;
+    }, first: "" },
+    cases.find(c => c.name === "pickQuestion()")!,
+  ];
+  for (const { name, start } of cancelCases) {
+    it(`${name}: ^C takes the menu off the screen and leaves the bar`, async () => {
+      const promise = start(new Picker(display.region));
+      process.stdin.emit("data", "\x03");
+      await promise.catch(() => {});
+      expect(term.lines()).toEqual(["", expect.stringContaining(BAR_MARKER)]);
+    });
+  }
+
   it("abort takes the menu off the screen and leaves the bar", async () => {
     const ac = new AbortController();
     const promise = new Picker(display.region).pickQuestion([{ label: "Yes", description: "Proceed" }], ac.signal);
@@ -701,6 +722,7 @@ describe("Picker: abort signal tears the picker down (issue #1342)", () => {
     { name: "pick() with config", start: (p, signal) => p.pick(["A", "B", "C"], { escapable: true }, signal) },
     { name: "pickMultiple()", start: (p, signal) => p.pickMultiple(["A", `B — ${long}`], undefined, signal) },
     { name: "pickQuestion()", start: (p, signal) => p.pickQuestion([{ label: "Yes", description: long }], signal) },
+    { name: "pickSettingsMenu()", start: (p, signal) => p.pickSettingsMenu([{ label: "model", display: long }], () => {}, signal) },
   ];
 
   for (const { name, start } of cases) {
