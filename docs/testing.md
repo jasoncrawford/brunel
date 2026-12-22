@@ -5,11 +5,33 @@ Patterns and pitfalls for writing tests in this repo. Read the relevant section 
 ## Setup and helpers
 
 - The DB is initialised globally with an in-memory shim (`tests/setup.ts`).
-- Helper utilities live in `tests/helpers/` — look there for seed functions, repo/task factories, and reset helpers. Shared spy-based waits live in `tests/helpers/spy.ts`.
+- Shared helpers live in `tests/helpers/` (listed under "Shared helpers" below). Before writing a helper in a test file, check there; if a helper is needed by more than one file, add it there rather than copying it.
 - Repos start as `"new"`; call `repo.activate()` before any test that expects task assignment.
 - `Repo.activate()` creates the task label on the GitHub repo. `tests/setup.ts` stubs this GitHub call globally so activating a repo doesn't hit the network or consume fetch mocks.
 - **No real network access.** `tests/setup.ts` replaces `fetch` with a guard (`tests/helpers/network-guard.ts`): a request to any host other than `localhost`/`127.0.0.1`/`::1` (the tests' own HTTP and WebSocket servers, and local Supabase) is rejected and fails the test that made it, even if the code under test catches the error. Stub every GitHub call a test triggers, either with `vi.stubGlobal("fetch", ...)` or by spying on `GithubClient` methods; `stubGithubIssues()` in `tests/helpers/github.ts` covers the issue and comment lookups made when a task is assigned or claimed. Then assert on the stubbed result, so a test can't quietly pass through an error path. `tests/setup.ts` also removes `GITHUB_TOKEN`, `GH_TOKEN`, `BRUNEL_GITHUB_TOKEN` and the enterprise token variables from the environment, so tests never pick up a developer's token.
 - The in-memory DB shim (`tests/helpers/memory-db.ts`) is generic — it works for any table and needs no changes when the schema evolves. When adding a new table with `NOT NULL DEFAULT` columns that models read, add an entry to `columnDefaultFns` in `memory-db.ts` so the shim mirrors those defaults.
+
+## Shared helpers
+
+One definition of each, in `tests/helpers/`. Import from the module directly.
+
+| Area | Module | Helpers |
+|---|---|---|
+| DB and models | `task.ts` | `resetDb`, `createTestRepo`, `createTestTaskManager`, `fakeRepo`, `seedRepoWithInstallation`, `seedWebhookEvent`, `seedWorker`, `seedTask`, `findTask` |
+| | `db.ts` | `createTestSupabase` (real local Supabase, for `db.*` tests) |
+| | `memory-db.ts` | the in-memory DB shim installed by `tests/setup.ts` |
+| GitHub | `github.ts` | `stubGithubIssues`, `STUB_ISSUE_COMMENT`, `STUB_WIRE_COMMENT` |
+| Waiting | `spy.ts` | `spyOnNextCall` (wait for a method's next call to settle) |
+| | `wait.ts` | `waitUntil` (poll a predicate, yielding to the event loop) |
+| Foreman servers | `server.ts` | `startServer` (listen on a free port, resolve with it), `stopServer` |
+| WebSocket clients | `ws.ts` | `connectWorker` (optionally sending a hello on open), `makeQueue`, `nextMsg`, `collectMessages`, `send`, `closeClient`, `roundTrip`, `spyOnNextAssignPass`, `spyOnNextDepsLoadedAssignPass` |
+| Worker | `worker.ts` | `spyOnNextMessageHandled`, `makeMockDisplay`, `makeMockWsFactory` |
+| Commands | `commands.ts` | `registerTestCommands` |
+| Keyboard input | `stdin.ts` | `withFakeStdin` (one test), `installFakeStdin` (`beforeEach`/`afterEach`) |
+| Printed output | `output.ts` | `captureOutput` (stdout and `console.log` as one string), `captureConsole` (line by line), `stripAnsi` |
+| Screen | `screen.ts`, `virtual-terminal.ts` | `captureScreen`, `recordFrames`, `VirtualTerminal` (see "Display/TUI tests") |
+
+Helpers that only make sense for one file (e.g. payload factories, `helloAndAwaitAssignment` in `foreman.websocket.test.ts`) stay in that file. The Playwright specs in `tests/browser/` don't use these: they talk to the test server over HTTP.
 
 ## Test output
 

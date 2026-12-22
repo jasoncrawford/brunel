@@ -155,7 +155,7 @@ See **`docs/type-system.md`** for the full design. In brief: one server model cl
 - **Wire types**: all live in `shared/wire.ts`, imported as `import * as Wire from "../../shared/wire.js"`.
 - **Tests** (reference: `docs/testing.md`):
   - Application output (`console.*` and direct stdout/stderr writes) from passing tests is hidden; a failing test's output is still shown. Set `BRUNEL_TEST_LOGS=1` to see it all (see "Test output" in `docs/testing.md`).
-  - The DB is initialised globally with an in-memory shim (`tests/setup.ts`); seed functions, factories, reset helpers and waits live in `tests/helpers/`. Repos start as `"new"`; call `repo.activate()` before any test that expects task assignment.
+  - The DB is initialised globally with an in-memory shim (`tests/setup.ts`); all shared test helpers (seed functions, factories, waits, WebSocket clients, fake stdin, output capture) live in `tests/helpers/`, listed in `docs/testing.md`. Import them rather than redefining a local copy. Repos start as `"new"`; call `repo.activate()` before any test that expects task assignment.
   - Unit tests never touch the real network: `tests/setup.ts` fails any test that fetches a non-local host. Stub the GitHub calls a test triggers (e.g. `stubGithubIssues()` in `tests/helpers/github.ts`).
   - Never sleep to wait for work; the `brunel/no-fixed-sleeps` ESLint rule fails lint if a test does. Await a real signal instead: `vi.waitFor(...)` or the spy-based waits in `tests/helpers/`.
   - A negative assertion passes at once inside `vi.waitFor`, before the write lands. First wait for a positive sign, then assert the negative once.
