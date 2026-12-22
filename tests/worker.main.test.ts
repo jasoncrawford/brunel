@@ -109,7 +109,8 @@ vi.mock("../src/agent/controllers/agent-controller.js", async (importOriginal) =
 });
 
 import { BrunelAgent } from "../src/agent/index.js";
-import { confirmIfUnsafe } from "../src/agent/models/workspace.js";
+import { Workspace, confirmIfUnsafe } from "../src/agent/models/workspace.js";
+import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Input } from "../src/agent/views/input.js";
 import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
@@ -217,6 +218,43 @@ describe("workerMain startup banner", () => {
     expect(printed).toContain("/worker:start to accept tasks");
     expect(printed).toContain("/help for other commands");
     expect(printed).not.toContain("Log:");
+  });
+});
+
+describe("workerMain workspace setup", () => {
+  let chdirSpy: ReturnType<typeof vi.spyOn>;
+  let savedToken: string | undefined;
+  let savedRepoUrl: string | undefined;
+
+  beforeEach(() => {
+    makeMockInput();
+    chdirSpy = vi.spyOn(process, "chdir").mockImplementation(() => {});
+    savedToken = getConfig().githubToken;
+    savedRepoUrl = getConfig().repoUrl;
+  });
+
+  afterEach(() => {
+    getConfig().githubToken = savedToken;
+    getConfig().repoUrl = savedRepoUrl;
+    chdirSpy.mockRestore();
+    vi.restoreAllMocks();
+  });
+
+  it("creates a workspace even when no GitHub token is found at startup", async () => {
+    // Workspaces clone with the user's own git credentials, so a token that
+    // only turns up later (after `gh auth login`) must not leave the worker
+    // without a workspace.
+    getConfig().githubToken = undefined;
+    getConfig().repoUrl = undefined;
+    vi.spyOn(AgentStatus, "getRemoteRepo").mockResolvedValue("owner/repo");
+    installMocks();
+    vi.mocked(Workspace).mockClear();
+
+    await newAgent().start(null);
+
+    expect(vi.mocked(Workspace)).toHaveBeenCalledWith(
+      expect.any(String), expect.any(String), "https://github.com/owner/repo.git", expect.any(String), expect.anything(),
+    );
   });
 });
 

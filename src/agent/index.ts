@@ -117,14 +117,15 @@ export class BrunelAgent {
     const githubToken = await githubTokenSource.resolve();
     if (!githubToken) {
       this.display.print(c.amber(
-        "No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN to enable workspace cloning.",
+        "No GitHub token found. Run `gh auth login` or set GITHUB_TOKEN before starting worker mode.",
       ));
     }
 
     // Build workspace config. The workspace is a plain clone: git uses the
-    // user's own credentials (e.g. gh's credential helper), and the token
-    // resolved above is only for authenticating to the foreman.
-    const repoUrl = config.repoUrl ?? (repo && githubToken
+    // user's own credentials (e.g. gh's credential helper), so it doesn't
+    // depend on the token above, which is only for authenticating to the
+    // foreman (and is re-resolved at every connect).
+    const repoUrl = config.repoUrl ?? (repo
       ? `https://github.com/${repo}.git`
       : undefined);
     const workspaceCfg = repoUrl
