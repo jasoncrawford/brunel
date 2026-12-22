@@ -40,6 +40,27 @@ const gitExec = (args: string[], cwd?: string, signal?: AbortSignal, env?: NodeJ
 const npmExec = (args: string[], cwd: string, signal?: AbortSignal): Promise<string> =>
   exec("npm", args, { cwd, signal });
 
+/**
+ * Env for git commands that talk to GitHub. With no credentials, git would
+ * otherwise prompt for a username on the terminal, which the TUI owns.
+ */
+const networkEnv = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_TERMINAL_PROMPT: "0" });
+
+/** The git config key holding the bot token's auth header. */
+const EXTRAHEADER = "http.https://github.com/.extraheader";
+
+/** git's messages when it has no (valid) credentials for the remote. */
+const AUTH_FAILURE = /Authentication failed|could not read (Username|Password)|terminal prompts disabled|Invalid username or password|Repository not found|returned error: 40[13]/i;
+
+/** If `err` is git failing for lack of credentials, add a hint on how to set them up. */
+function withAuthHint(err: unknown): unknown {
+  if (!(err instanceof Error) || !AUTH_FAILURE.test(err.message)) return err;
+  return new Error(
+    `${err.message}\nGit may lack GitHub credentials: run \`gh auth setup-git\` (or \`gh auth login\`) to let git use your gh login.`,
+    { cause: err },
+  );
+}
+
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -53,7 +74,11 @@ export class Workspace extends EventEmitter {
   readonly dir: string;
   readonly workspaceDir: string;
   isCreated = false;
-  /** Installation token for the GitHub App's bot, while a task runs as the bot; overrides the user's token. */
+  /**
+   * Installation token for the GitHub App's bot, while a task runs as the bot.
+   * It's the only credential the workspace's git config ever holds: otherwise
+   * git uses the user's own credentials (gh's credential helper, keychain, …).
+   */
   private botToken: string | undefined;
   /** The bot's commit identity, set alongside botToken. */
   private botIdentity: { name: string; email: string } | undefined;
@@ -68,7 +93,6 @@ export class Workspace extends EventEmitter {
     readonly repoUrl: string,
     readonly originalCwd: string,
     readonly confirm: (msg: string) => Promise<boolean>,
-    private readonly githubToken?: string,
   ) {
     super();
     this.workspaceDir = workspaceDir;
@@ -92,7 +116,11 @@ export class Workspace extends EventEmitter {
       this.emit("create-start", { dir: this.dir });
       this.emit("clone-start", { repoUrl: this.repoUrl, dir: this.dir });
       try {
-        await gitExec(["clone", this.repoUrl, this.dir], undefined, signal);
+        try {
+          await gitExec(["clone", this.repoUrl, this.dir], undefined, signal, networkEnv());
+        } catch (err) {
+          throw isCancellation(err, signal) ? err : withAuthHint(err);
+        }
         signal?.throwIfAborted();
         await this._configureAuth();
         signal?.throwIfAborted();
@@ -133,6 +161,9 @@ export class Workspace extends EventEmitter {
       return;
     }
     this.emit("reset-start", { dir: this.dir });
+    // Converge the auth config too: drop a credential header that no longer
+    // applies (e.g. the user's token, written by older versions).
+    await this._configureAuth({ unsetIfNone: true });
     for (let attempt = 1; ; attempt++) {
       try {
         await this._doReset(signal);
@@ -160,7 +191,8 @@ export class Workspace extends EventEmitter {
       signal?.throwIfAborted();
       await gitExec(args, this.dir, signal);
     };
-    await git(["fetch", "origin"]);
+    signal?.throwIfAborted();
+    await gitExec(["fetch", "origin"], this.dir, signal, networkEnv());
     await git(["checkout", "main"]);
     await git(["reset", "--hard", "origin/main"]);
     await git(["clean", "-fdx", "-e", "node_modules", "-e", ".env", "-e", ".brunel.lock"]);
@@ -181,7 +213,7 @@ export class Workspace extends EventEmitter {
     await this._configureAuth();
   }
 
-  /** Undo useBotIdentity: back to the user's token (if any) and their global commit identity. */
+  /** Undo useBotIdentity: back to the user's own git credentials and global commit identity. */
   async useUserIdentity(): Promise<void> {
     this.botToken = undefined;
     this.botIdentity = undefined;
@@ -190,20 +222,16 @@ export class Workspace extends EventEmitter {
   }
 
   /**
-   * Set http.extraHeader so git auth uses Basic auth instead of a token-in-URL,
-   * plus the bot's commit identity while acting as the bot. With `unsetIfNone`,
-   * also remove a header/identity that no longer applies.
+   * While acting as the bot, set http.extraHeader to its token (Basic auth, so
+   * it overrides the user's own credentials and stays out of the remote URL)
+   * and set its commit identity. With `unsetIfNone`, otherwise remove them.
    */
   private async _configureAuth({ unsetIfNone = false } = {}): Promise<void> {
-    const token = this.botToken ?? this.githubToken;
-    if (token) {
-      const encoded = Buffer.from(`x-access-token:${token}`).toString("base64");
-      await gitExec(
-        ["config", "--local", "http.https://github.com/.extraheader", `Authorization: Basic ${encoded}`],
-        this.dir,
-      );
+    if (this.botToken) {
+      const encoded = Buffer.from(`x-access-token:${this.botToken}`).toString("base64");
+      await gitExec(["config", "--local", EXTRAHEADER, `Authorization: Basic ${encoded}`], this.dir);
     } else if (unsetIfNone) {
-      await this._unsetConfig("http.https://github.com/.extraheader");
+      await this._unsetConfig(EXTRAHEADER);
     }
     if (this.botIdentity) {
       await gitExec(["config", "--local", "user.name", this.botIdentity.name], this.dir);
