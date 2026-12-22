@@ -1,5 +1,23 @@
-/** Tool output that indicates GitHub rejected our credentials (git, gh, curl). */
-const AUTH_FAILURE_RE = /Bad credentials|Authentication failed|Invalid username or (?:password|token)|could not read Username|HTTP 401\b|401 Unauthorized|returned error: 401\b/i;
+/** What git, gh and curl say when GitHub rejects credentials. */
+const AUTH_FAILURE_TEXT = String.raw`Bad credentials|Authentication failed|Invalid username or (?:password|token)|could not read Username|HTTP 401\b|401 Unauthorized|returned error: 401\b`;
+
+/**
+ * Tool output that indicates GitHub rejected our credentials. Only the lines
+ * the tools themselves print count: git's `remote:`/`fatal:`/`error:` lines,
+ * gh's `HTTP 401` and `gh:` errors, curl's errors and GitHub's JSON error
+ * body, and wget's 401. Each must start a line, so the same words in source,
+ * tests, docs or grep output (e.g. `cat`ed by a compound command) don't count.
+ */
+const AUTH_FAILURE_RE = new RegExp(
+  [
+    String.raw`^(?:remote|fatal|error|gh|curl):[ \t].*(?:${AUTH_FAILURE_TEXT})`,
+    String.raw`^HTTP 401\b`,
+    String.raw`^\s*\{?\s*"message":\s*"Bad credentials"`,
+    String.raw`^HTTP request sent, awaiting response\.\.\. 401\b`,
+    String.raw`^Username/Password Authentication Failed`,
+  ].join("|"),
+  "im",
+);
 
 /** Commands whose output is worth inspecting for GitHub auth failures. */
 const GITHUB_COMMAND_RE = /(?:^|[\s;&|(`])(?:git|gh|curl|wget)(?:\s|$)|github\.com/;
