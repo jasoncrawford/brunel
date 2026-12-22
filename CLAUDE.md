@@ -155,6 +155,7 @@ See **`docs/type-system.md`** for the full design. In brief: one server model cl
 - **Wire types**: all live in `shared/wire.ts`, imported as `import * as Wire from "../../shared/wire.js"`.
 - **Tests** (reference: `docs/testing.md`):
   - The DB is initialised globally with an in-memory shim (`tests/setup.ts`); seed functions, factories, reset helpers and waits live in `tests/helpers/`. Repos start as `"new"`; call `repo.activate()` before any test that expects task assignment.
+  - Unit tests never touch the real network: `tests/setup.ts` fails any test that fetches a non-local host. Stub the GitHub calls a test triggers (e.g. `stubGithubIssues()` in `tests/helpers/github.ts`).
   - Never sleep to wait for work; the `brunel/no-fixed-sleeps` ESLint rule fails lint if a test does. Await a real signal instead: `vi.waitFor(...)` or the spy-based waits in `tests/helpers/`.
   - A negative assertion passes at once inside `vi.waitFor`, before the write lands. First wait for a positive sign, then assert the negative once.
   - A `ready` `worker_hello` gets `hello_ack` *before* any `task_assigned`: buffer messages with a queue rather than assuming the first message is the assignment.

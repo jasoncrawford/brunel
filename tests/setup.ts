@@ -15,15 +15,28 @@
  * the real behavior call mockRestore() on it first.
  */
 
-import { beforeEach, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { initDb } from "../src/foreman/clients/db-client.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { createMemoryTaskDb } from "./helpers/memory-db.js";
 import { loadDefaultConfig } from "../src/config.js";
+import { assertNoBlockedRequests, clearGithubTokenEnv, installNetworkGuard } from "./helpers/network-guard.js";
+
+clearGithubTokenEnv();
+installNetworkGuard();
 
 await loadDefaultConfig();
 initDb(createMemoryTaskDb());
 
 beforeEach(() => {
   vi.spyOn(TaskManager.prototype, "ensureTaskLabel").mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  assertNoBlockedRequests();
+});
+
+// Catches requests fired after a file's last test (e.g. fire-and-forget work).
+afterAll(() => {
+  assertNoBlockedRequests();
 });

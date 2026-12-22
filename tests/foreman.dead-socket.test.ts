@@ -15,6 +15,7 @@ import { TaskManager } from "../src/foreman/models/task-manager.js";
 import { Task } from "../src/foreman/models/task.js";
 import { db } from "../src/foreman/clients/db-client.js";
 import { resetDb, seedTask, createTestTaskManager, findTask } from "./helpers/task.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 
 const OPEN = 1;
 const CLOSED = 3;
@@ -44,6 +45,7 @@ function sentTypes(ws: { send: ReturnType<typeof vi.fn> }): string[] {
 let taskManager: TaskManager;
 
 beforeEach(async () => {
+  stubGithubIssues();
   Worker._reset();
   resetDb();
   taskManager = await createTestTaskManager();
@@ -111,7 +113,8 @@ describe("auto-assignment with a dead-socket worker", () => {
     await controller.assignWork();
 
     expect((await findTask("10"))?.workerId).toBe("live");
-    expect(sentTypes(liveWs)).toContain("task_assigned");
+    const assigned = liveWs.send.mock.calls.map(([data]: [string]) => JSON.parse(data)).find((m: { type: string }) => m.type === "task_assigned");
+    expect(assigned?.issue.comments).toEqual([STUB_WIRE_COMMENT]);
     expect(deadSocket.send).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@ import { WorkerMessenger } from "../src/foreman/controllers/worker-messenger.js"
 import { Worker } from "../src/foreman/models/worker.js";
 import { GithubClient } from "../src/foreman/clients/github.js";
 import { fakeRepo, resetDb, seedTask, seedWorker, createTestTaskManager, seedRepoWithInstallation } from "./helpers/task.js";
+import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
 import * as utils from "../src/utils.js";
 import type * as Wire from "../shared/wire.js";
 import type { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -40,6 +41,7 @@ function makeDeps() {
 let taskManager: TaskManager;
 
 beforeEach(async () => {
+  stubGithubIssues();
   Worker._reset();
   resetDb();
   taskManager = await createTestTaskManager();
@@ -109,6 +111,7 @@ describe("task_assigned carries githubAuth", () => {
 
     const [assigned] = ofType("task_assigned");
     expect(assigned.githubAuth).toEqual(AUTH);
+    expect(assigned.issue.comments).toEqual([STUB_WIRE_COMMENT]);
     expect(ofType("github_token")).toHaveLength(0);
   });
 
