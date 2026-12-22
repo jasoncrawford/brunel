@@ -1565,8 +1565,17 @@ describe("GitHub token auth in worker_hello", () => {
       const msg = await helloError("auth-owner/rejected-repo", "w-kind-1", { capabilities: ["auth_recovery"] });
       expect(msg.fatal).toBe(false);
       expect(msg.code).toBe("auth_rejected");
-      expect(msg.message).toContain("gh auth login");
+      // The worker explains how to recover (without restarting), so the foreman doesn't.
+      expect(msg.message).toBe("GitHub rejected your token.");
       expect(Worker.fromRegistry("w-kind-1")).toBeUndefined();
+    });
+
+    it("tells a worker without auth_recovery how to fix a rejected token", async () => {
+      await setupAppRepo("auth-owner/rejected-old-repo", 812);
+      vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 401 } as any);
+      const msg = await helloError("auth-owner/rejected-old-repo", "w-kind-812");
+      expect(msg.fatal).toBe(true);
+      expect(msg.message).toContain("gh auth login");
     });
 
     it("reports a GitHub server error while checking the token as auth_unavailable", async () => {
@@ -1683,9 +1692,9 @@ describe("GitHub token auth in worker_hello", () => {
     });
 
     it.each([
-      ["with auth_recovery", ["auth_recovery"], false, "auth_missing", 807],
-      ["without auth_recovery", undefined, true, undefined, 808],
-    ])("tells a worker with no token to run gh auth login (%s)", async (_label, capabilities, fatal, code, installId) => {
+      ["with auth_recovery", ["auth_recovery"], false, "auth_missing", 807, false],
+      ["without auth_recovery", undefined, true, undefined, 808, true],
+    ])("reports a missing token (%s)", async (_label, capabilities, fatal, code, installId, saysHowToFix) => {
       const repoName = `auth-owner/missing-token-repo-${installId}`;
       await setupAppRepo(repoName, installId);
       const srv = http.createServer();
@@ -1699,7 +1708,9 @@ describe("GitHub token auth in worker_hello", () => {
         if (msg.type === "foreman_error") {
           expect(msg.fatal).toBe(fatal);
           expect(msg.code).toBe(code);
-          expect(msg.message).toContain("gh auth login");
+          expect(msg.message).toContain("No GitHub token found.");
+          // A worker with auth_recovery explains how to fix it itself.
+          expect(msg.message.includes("gh auth login")).toBe(saysHowToFix);
         }
       } finally {
         await closeClient(ws);

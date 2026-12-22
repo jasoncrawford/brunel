@@ -268,7 +268,7 @@ export class WorkerController {
         installation = await repo.installation;
       } catch (err) {
         log(`[worker ${shortWorkerId(workerId)}] installation lookup error: ${fmtError(err)}`);
-        this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not look up its GitHub App installation: ${fmtError(err)}`, workerId, repo.id);
+        this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not look up its GitHub App installation: ${fmtError(err)}`, undefined, workerId, repo.id);
         return;
       }
       if (!installation) {
@@ -283,9 +283,9 @@ export class WorkerController {
         log(`[worker ${shortWorkerId(workerId)}] GitHub token auth error (GET /user): ${fmtError(err)}`);
         // A 401 from GET /user means the user's token itself is bad.
         if (err instanceof GithubApiError && err.status === 401) {
-          this.sendAuthError(ws, msg, "auth_rejected", "GitHub rejected your token. Run `gh auth login` (or update GITHUB_TOKEN and restart) to fix it.", workerId, repo.id);
+          this.sendAuthError(ws, msg, "auth_rejected", "GitHub rejected your token.", "Run `gh auth login` (or update GITHUB_TOKEN and restart) to fix it.", workerId, repo.id);
         } else if (isRetryableGithubError(err)) {
-          this.sendAuthError(ws, msg, "auth_unavailable", `Could not check your GitHub token: ${fmtError(err)}`, workerId, repo.id);
+          this.sendAuthError(ws, msg, "auth_unavailable", `Could not check your GitHub token: ${fmtError(err)}`, undefined, workerId, repo.id);
         } else {
           this.messenger.sendError(ws, `GitHub token auth failed: ${fmtError(err)}`, true, workerId, repo.id);
         }
@@ -299,7 +299,7 @@ export class WorkerController {
         // never the user's token's fault: don't tell them to log in again.
         log(`[worker ${shortWorkerId(workerId)}] GitHub repo access check error: ${fmtError(err)}`);
         if (isRetryableGithubError(err)) {
-          this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not check your repo access: ${fmtError(err)}`, workerId, repo.id);
+          this.sendAuthError(ws, msg, "auth_unavailable", `The foreman could not check your repo access: ${fmtError(err)}`, undefined, workerId, repo.id);
         } else {
           this.messenger.sendError(ws, `The foreman could not check your repo access (a problem with the foreman's GitHub App setup, not your token): ${fmtError(err)}`, true, workerId, repo.id);
         }
@@ -315,7 +315,7 @@ export class WorkerController {
         if (!msg.githubToken && appId && appPrivateKey) {
           // The worker is meant to sign in with GitHub, but has no token.
           log(`[worker ${shortWorkerId(workerId)}] no GitHub token and no valid worker secret — rejecting`);
-          this.sendAuthError(ws, msg, "auth_missing", "No GitHub token found. Run `gh auth login` (or set GITHUB_TOKEN) to connect.", workerId, repo.id);
+          this.sendAuthError(ws, msg, "auth_missing", "No GitHub token found.", "Run `gh auth login` (or set GITHUB_TOKEN) to connect.", workerId, repo.id);
           return;
         }
         log(`[worker ${shortWorkerId(workerId)}] worker secret mismatch — rejecting`);
@@ -345,9 +345,12 @@ export class WorkerController {
    * Report a failed hello authentication. A worker advertising auth_recovery
    * gets it as a non-fatal error with a code, and recovers (reconnects, or
    * pauses until the user fixes their token); older workers get a fatal one.
+   * Only those older workers get `fix`: a recovering worker explains its own
+   * ways to fix the token, which don't involve restarting.
    */
-  private sendAuthError(ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "worker_hello" }>, code: Wire.AuthErrorCode, message: string, workerId: string, repoId: number): void {
+  private sendAuthError(ws: WebSocket, msg: Extract<Wire.WorkerMessage, { type: "worker_hello" }>, code: Wire.AuthErrorCode, problem: string, fix: string | undefined, workerId: string, repoId: number): void {
     const recoverable = msg.capabilities?.includes("auth_recovery") ?? false;
+    const message = recoverable || !fix ? problem : `${problem} ${fix}`;
     this.messenger.sendError(ws, message, !recoverable, workerId, repoId, null, recoverable ? code : undefined);
   }
 

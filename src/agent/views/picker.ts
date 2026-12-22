@@ -1,5 +1,5 @@
 import { s } from "./style.js";
-import { readKeys, stopReadingKeys } from "./interrupt.js";
+import { CancelledError, readKeys, stopReadingKeys } from "./interrupt.js";
 import { displayWidth, padEnd, prevGraphemeBoundary } from "./text-layout.js";
 import { PasteDecoder } from "./paste-decoder.js";
 import type { LiveRegion, Frame, FrameLine } from "./live-region.js";
@@ -438,6 +438,32 @@ export class Picker {
       } else if (key.type === "char" && key.char >= "1" && key.char <= "9") {
         const n = parseInt(key.char, 10) - 1;
         if (n < count) sel.moveTo(n);
+      }
+    }, signal);
+  }
+
+  /**
+   * Hidden single-line input for a secret, such as a GitHub token: what is
+   * typed or pasted is never drawn, only a dot per character. Enter resolves
+   * with the text (surrounding whitespace removed); ^C or Escape rejects with
+   * CancelledError. Either way the prompt is taken off the screen, so the
+   * secret never reaches the scrollback.
+   */
+  readSecret(prompt: string, signal?: AbortSignal): Promise<string> {
+    let secret = "";
+    const render = (): Frame => {
+      const line = prompt + "•".repeat([...secret].length);
+      return { lines: [line], cursor: { line: 0, offset: line.length } };
+    };
+
+    return this.run<string>(render, (key, end) => {
+      switch (key.type) {
+        case "char": secret += key.char; break;
+        case "paste": secret += key.text.replace(/\s/g, ""); break;
+        case "backspace": secret = secret.slice(0, prevGraphemeBoundary(secret, secret.length)); break;
+        case "enter": end.finish(secret.trim(), "erase"); break;
+        case "ctrl-c":
+        case "escape": end.fail(new CancelledError(), "erase"); break;
       }
     }, signal);
   }
