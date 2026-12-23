@@ -135,6 +135,8 @@ Most tests run without Supabase. DB tests (`db.*.test.ts`, `pipeline.test.ts`) r
 
 **Supabase CLI version** is pinned by the `supabase` devDependency. Workflows install it via the local composite action `.github/actions/setup-supabase-cli`, which reads the exact version from `package-lock.json` and passes it to `supabase/setup-cli`, so Dependabot upgrades the CLI the same way it upgrades other packages. Never use `version: latest` (`tests/workflows.supabase-cli.test.ts` enforces this). Run `npx supabase` locally to use the same version as CI.
 
+**Postgres version**: `[db] major_version` in `supabase/config.toml` must match the hosted Supabase project, so local and CI DB tests run on production's Postgres. Hosted major upgrades are manual (dashboard) and Dependabot can't see them, so whenever the hosted database is upgraded, update `major_version` and `HOSTED_MAJOR_VERSION` in `tests/supabase-config.test.ts` in the same PR. Changing it means existing local DBs must be recreated once with `npx supabase stop --no-backup` (wipes local data).
+
 ## Type system
 
 See **`docs/type-system.md`** for the full design. In brief: one server model class per concept, one `Wire.*` interface per concept in `shared/wire.ts` (imported as `import * as Wire from "../../shared/wire.js"`). Prefer a single wire type with optional fields over multiple types for the same concept.

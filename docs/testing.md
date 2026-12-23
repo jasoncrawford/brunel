@@ -106,6 +106,7 @@ The thresholds are a ratchet. When a PR raises coverage, raise them to just belo
 `db.*.test.ts` and `pipeline.test.ts` require `npx supabase start` and run in parallel against the same Supabase instance.
 
 - **Without Supabase.** `tests/globalSetup.ts` looks for a service-role key (`SUPABASE_SERVICE_ROLE_KEY`, or `supabase status`). Locally, if it finds none, it warns and the DB test files are reported as skipped, so `npm test` still exits zero. In CI (`CI` is set) a missing Supabase is a hard failure instead, so a broken `supabase start` step can't silently turn the DB tests off.
+- **"The local database was initialized by Postgres N".** `supabase start` refuses to run if your local DB volume was created by a different Postgres major version than `[db] major_version` in `supabase/config.toml` (which tracks the hosted project). Recreate it once with `npx supabase stop --no-backup` (wipes local data), then `npx supabase start`.
 - **Every test and hook in a DB test file goes inside `describeDb()`** (`tests/helpers/db.ts`), the `describe` that is skipped when Supabase is unavailable. `createTestSupabase()` and `initDb()` may stay at module level. `tests/db-availability.test.ts` enforces this for every file that imports `createTestSupabase`.
 
 - `pipeline.test.ts` owns `task_id` values `"42"`, `"55"`, `"70"`, `"91"`, `"92"`, `"100"` and `worker_id` values `"w1"`, `"w2"`, `"w-reclaim"`, `"w-blocked"`, `"w-pr"` — avoid those in `db.*.test.ts` to prevent row-count contamination.
