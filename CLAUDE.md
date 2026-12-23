@@ -161,5 +161,5 @@ See **`docs/type-system.md`** for the full design. In brief: one server model cl
   - A negative assertion passes at once inside `vi.waitFor`, before the write lands. First wait for a positive sign, then assert the negative once.
   - A `ready` `worker_hello` gets `hello_ack` *before* any `task_assigned`: buffer messages with a queue rather than assuming the first message is the assignment.
   - Display/TUI tests assert on what ends up on a virtual-terminal screen (`captureScreen()` in `tests/helpers/screen.ts`), not on escape sequences or internal state such as a `LiveRegion`'s layers. Resize is handled once, by `LiveRegion`: test a component's resize behaviour through the screen, not by giving it a `resize` listener. Dispose any `Display` or `BrunelAgent` a test constructs, and close any wss.
-  - Browser tests share one server: use unique issue numbers, and never link a GitHub App installation to the shared `owner/repo`.
+  - Browser tests share one server: use unique issue numbers, and never link a GitHub App installation to the shared `owner/repo`. Their shared helpers (server address, webhook and `/test/*` calls, next-page matching) live in `tests/browser/`, not `tests/helpers/`.
   - DB tests share one Supabase instance: use `"db-"`-prefixed identifiers and scope cleanups to rows the file owns.
