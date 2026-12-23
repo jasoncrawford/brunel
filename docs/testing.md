@@ -95,6 +95,12 @@ To know the worker has finished handling a foreman message (including any picker
 - Pagination tests match their next-page (`?before=`) request with `isNextPageOf(pathname)` and track it with `trackNextPage` (both in `tests/browser/next-page.ts`): fulfill it with `nextPage.fulfill()` and assert the appended row with `nextPage.expectRendered()`, so an intermittent stall (#1388, #1481) fails with the stage where the request stopped. Failed tests also keep a Playwright trace (`trace: "retain-on-failure"`), which CI uploads in the `test-results` artifact.
 - **Do not link a GitHub App installation to `owner/repo`** (the shared test repo). Once a repo has `installationId` set, `GithubClient` switches to App token auth for all API calls (including `fetchNativeBlockers`); without `appId`/`appPrivateKey` configured, this silently prevents `deps_loaded` from firing and breaks task-assignment tests. Use a dedicated fresh repo for any test that needs installation data (via the `/test/link-installation` endpoint).
 
+## Coverage thresholds
+
+`npm run coverage` enforces the thresholds in `COVERAGE_THRESHOLDS` (`vitest.config.ts`) only when `CI` is set. They are measured against the full CI run, DB tests included; locally the DB tests are skipped when Supabase isn't running, which lowers coverage, so a local run reports the numbers but never fails on them. To check the gate locally, start Supabase and run `CI=1 npm run coverage`. `src/database.types.ts` (generated) and `src/foreman/index.ts` (process entry point, covered only by the smoke test) are excluded from the totals.
+
+The thresholds are a ratchet. When a PR raises coverage, raise them to just below the new levels CI reports (the "All files" row of the coverage step's output, or the uploaded `coverage-report` artifact), rounding down so normal fluctuation doesn't fail the next PR. Never lower a threshold to get a PR through: add tests instead, or, if code was legitimately removed or excluded, say so in the PR.
+
 ## DB test isolation
 
 `db.*.test.ts` and `pipeline.test.ts` require `npx supabase start` and run in parallel against the same Supabase instance.
