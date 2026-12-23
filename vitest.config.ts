@@ -9,10 +9,10 @@ const showLogs = !!process.env.BRUNEL_TEST_LOGS;
 // reports, so a real drop fails CI. Raise these when coverage improves (see
 // "Coverage thresholds" in docs/testing.md); never lower them to get a PR in.
 export const COVERAGE_THRESHOLDS = {
-  statements: 93.5,
-  branches: 88,
-  functions: 94,
-  lines: 95,
+  statements: 94.5,
+  branches: 88.4,
+  functions: 94.7,
+  lines: 96,
 };
 
 // Thresholds are enforced only in CI. Locally the DB tests are skipped when
