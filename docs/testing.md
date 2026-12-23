@@ -18,7 +18,7 @@ One definition of each, in `tests/helpers/`. Import from the module directly.
 | Area | Module | Helpers |
 |---|---|---|
 | DB and models | `task.ts` | `resetDb`, `createTestRepo`, `createTestTaskManager`, `fakeRepo`, `seedRepoWithInstallation`, `seedWebhookEvent`, `seedWorker`, `seedTask`, `findTask` |
-| | `db.ts` | `createTestSupabase` (real local Supabase, for `db.*` tests) |
+| | `db.ts` | `createTestSupabase` (real local Supabase, for `db.*` tests), `describeDb` (skipped without Supabase) |
 | | `memory-db.ts` | the in-memory DB shim installed by `tests/setup.ts` |
 | GitHub | `github.ts` | `stubGithubIssues`, `STUB_ISSUE_COMMENT`, `STUB_WIRE_COMMENT` |
 | Waiting | `spy.ts` | `spyOnNextCall` (wait for a method's next call to settle) |
