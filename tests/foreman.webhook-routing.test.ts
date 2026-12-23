@@ -8,7 +8,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import http from "http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -17,8 +16,9 @@ import { resetDb, createTestTaskManager, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { connectWorker, nextMsg, collectMessages, roundTrip, spyOnNextDepsLoadedAssignPass, send } from "./helpers/ws.js";
+import { startServer } from "./helpers/server.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -224,12 +224,7 @@ beforeEach(async () => {
   foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
   ({ wss } = foremanWss);
 
-  return new Promise<void>((resolve) => {
-    httpServer.listen(0, () => {
-      port = (httpServer.address() as AddressInfo).port;
-      resolve();
-    });
-  });
+  port = await startServer(httpServer);
 });
 
 afterEach(() => {

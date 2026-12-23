@@ -14,7 +14,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import crypto from "crypto";
 import http from "http";
-import type { AddressInfo } from "net";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -30,22 +29,9 @@ vi.mock("../src/foreman/models/activity-log.js", () => ({
 }));
 
 import { queryActivityLog } from "../src/foreman/models/activity-log.js";
+import { startServer, stopServer } from "./helpers/server.js";
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
-
-function startServer(server: http.Server): Promise<number> {
-  return new Promise((resolve) => {
-    server.listen(0, () => {
-      resolve((server.address() as AddressInfo).port);
-    });
-  });
-}
-
-function stopServer(server: http.Server): Promise<void> {
-  return new Promise((resolve, reject) => {
-    server.close((err) => (err ? reject(err) : resolve()));
-  });
-}
 
 async function request(
   port: number,

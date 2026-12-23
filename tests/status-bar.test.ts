@@ -2,11 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
-
-// Strip ANSI codes for assertion
-function stripAnsi(s: string): string {
-  return s.replace(/\x1b\[[0-9;]*m/g, "");
-}
+import { stripAnsi } from "./helpers/output.js";
 
 describe("AgentStatus verbose flag", () => {
   afterEach(() => {

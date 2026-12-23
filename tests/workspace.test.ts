@@ -6,7 +6,7 @@ import { execFile as execFileCb } from "node:child_process";
 import { Workspace, confirmIfUnsafe } from "../src/agent/models/workspace.js";
 import { WorkspaceController } from "../src/agent/controllers/workspace-controller.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { CancelledError } from "../src/agent/views/interrupt.js";
 import { makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 

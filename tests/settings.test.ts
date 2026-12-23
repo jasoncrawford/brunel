@@ -3,7 +3,7 @@ import { Settings } from "../src/agent/models/settings.js";
 import { SettingsController } from "../src/agent/controllers/settings-controller.js";
 import type { PickConfig, PickResult } from "../src/agent/views/picker.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 
 const MODELS = [
   { value: "default", displayName: "Default (recommended)", description: "Best for everyday tasks" },

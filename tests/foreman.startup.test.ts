@@ -10,8 +10,9 @@ import { loadDefaultConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import WebSocket, { WebSocketServer } from "ws";
 import http from "http";
-import type { AddressInfo } from "net";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
+import { connectWorker, makeQueue } from "./helpers/ws.js";
+import { startServer } from "./helpers/server.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -28,45 +29,6 @@ async function registerReady(
   await Task.upsert(taskId, issueNumber, repoSlug, title, body, labels);
   tm.trackIssue(issueNumber);
   tm.markBlockersLoaded(issueNumber);
-}
-
-function connectWorker(port: number, msg: object): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => { ws.send(JSON.stringify(msg)); resolve(ws); });
-    ws.once("error", reject);
-  });
-}
-
-function nextMsg(ws: WebSocket): Promise<object> {
-  return new Promise((resolve) => {
-    ws.once("message", (data) => resolve(JSON.parse(data.toString())));
-  });
-}
-
-function makeQueue(ws: WebSocket): { next: () => Promise<object> } {
-  const pending: object[] = [];
-  const waiters: Array<(m: object) => void> = [];
-  ws.on("message", (data: Buffer | string) => {
-    const msg = JSON.parse(data.toString()) as object;
-    const waiter = waiters.shift();
-    if (waiter) waiter(msg);
-    else pending.push(msg);
-  });
-  return {
-    next(): Promise<object> {
-      if (pending.length > 0) return Promise.resolve(pending.shift()!);
-      return new Promise((r) => waiters.push(r));
-    },
-  };
-}
-
-function closeClient(ws: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
-    if (ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-    ws.once("close", resolve);
-    ws.close();
-  });
 }
 
 // ── Test harness ──────────────────────────────────────────────────────────────
@@ -112,12 +74,6 @@ afterEach(() => {
   });
 });
 
-function startServer(): Promise<number> {
-  return new Promise((resolve) => {
-    httpServer.listen(0, () => resolve((httpServer.address() as AddressInfo).port));
-  });
-}
-
 // ── tryAssignWork — assign persistence ────────────────────────────────────────
 
 describe("tryAssignWork — assign persistence", () => {
@@ -126,7 +82,7 @@ describe("tryAssignWork — assign persistence", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     const q = makeQueue(ws);
     await q.next(); // hello_ack
@@ -146,7 +102,7 @@ describe("tryAssignWork — assign persistence", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "ready");
 
@@ -157,7 +113,7 @@ describe("tryAssignWork — assign persistence", () => {
     await registerReady(taskManager, "42", 42, "owner/repo", "Test task", "body", []);
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     const q = makeQueue(ws);
     await q.next(); // hello_ack
@@ -179,7 +135,7 @@ describe("startup reconnect behaviour", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
     const q = makeQueue(ws);
     await q.next(); // hello_ack
@@ -197,7 +153,7 @@ describe("startup reconnect behaviour", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "new-worker", status: "ready" });
     await waitUntil(() => Worker.fromRegistry("new-worker")?.status === "ready");
 
@@ -214,7 +170,7 @@ describe("startup reconnect behaviour", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "assigned", taskId: "42" });
 
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "assigned");
@@ -306,7 +262,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
   it("assigned task from store is visible in the snapshot", async () => {
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     // Simulate startup: restore from DB rows
     const rows = [{
@@ -324,7 +280,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
   it("pending task from store can be assigned by nextPending", async () => {
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     const rows = [{
       taskId: "42", issueNumber: 42, repo: "owner/repo", title: "Test task",
@@ -341,7 +297,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
   it("PR number and branch are restored from store", async () => {
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     const rows = [{
       taskId: "42", issueNumber: 42, repo: "owner/repo", title: "Test task",
@@ -357,7 +313,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
   it("complete tasks from store are skipped", async () => {
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     const rows = [{
       taskId: "42", issueNumber: 42, repo: "owner/repo", title: "Test task",
@@ -378,7 +334,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     const localForemanWss = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } });
     wss = localForemanWss.wss;
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     // Step 1: restore from DB (empty body/labels, as in startup)
     await Task.upsert("42", 42, "owner/repo", "Test task", "", []);
@@ -413,7 +369,7 @@ describe("startup — restore tasks from tasks table (DB is source of truth)", (
     const localForemanWss2 = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } });
     wss = localForemanWss2.wss;
 
-    port = await startServer();
+    port = await startServer(httpServer);
 
     // Step 1: restore from DB — task is assigned to "original-worker"
     await Task.upsert("42", 42, "owner/repo", "Test task", "", []);
@@ -494,7 +450,7 @@ describe("startup reconnect — worker reconnects to complete task", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "assigned", taskId: "42" });
 
     await waitUntil(() => Worker.fromRegistry("w1") !== undefined);
@@ -513,7 +469,7 @@ describe("startup reconnect — worker reconnects to complete task", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "assigned", taskId: "42" });
 
     await waitUntil(() => Worker.fromRegistry("w1") !== undefined);
@@ -540,7 +496,7 @@ describe("task_complete marks task complete", () => {
 
     ({ wss } = new ForemanWss({ server: httpServer, config: { ...defaultCfg, taskLabel: "brunel:ready" } }));
 
-    port = await startServer();
+    port = await startServer(httpServer);
     const ws = await connect({ type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "assigned", taskId: "42" });
 
     await waitUntil(() => Worker.fromRegistry("w1")?.status === "assigned");

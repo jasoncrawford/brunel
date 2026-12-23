@@ -13,7 +13,7 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { GithubAppAuth } from "../src/agent/models/github-app-auth.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { spyOnNextMessageHandled, makeMockDisplay, type MockDisplay } from "./helpers/worker.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 

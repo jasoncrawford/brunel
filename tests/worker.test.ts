@@ -6,7 +6,7 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Display } from "../src/agent/views/display.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { spyOnNextMessageHandled, makeMockDisplay, type MockDisplay, makeMockWsFactory, type MockWsFactory } from "./helpers/worker.js";
 import { getConfig } from "../src/config.js";
 

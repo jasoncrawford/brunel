@@ -98,7 +98,7 @@ import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
 import { Workspace } from "../src/agent/models/workspace.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 
 // ── Test helpers ─────────────────────────────────────────────────────────────
 

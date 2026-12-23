@@ -11,7 +11,7 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { CommandRegistry } from "../src/agent/controllers/command-controller.js";
 import { Picker, type PickConfig } from "../src/agent/views/picker.js";
 import * as Wire from "../shared/wire.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { makeMockDisplay, type MockDisplay, makeMockWsFactory, type MockWsFactory } from "./helpers/worker.js";
 
 function makeMockPicker(fn: (opts: string[]) => Promise<number>): Picker {

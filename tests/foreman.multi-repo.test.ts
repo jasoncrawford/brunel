@@ -8,7 +8,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import http from "http";
 import WebSocket, { WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { Task } from "../src/foreman/models/task.js";
 import { Worker } from "../src/foreman/models/worker.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -16,41 +15,12 @@ import { ForemanWss } from "../src/foreman/servers/wss.js";
 import { Repo } from "../src/foreman/models/repo.js";
 import { resetDb, createTestTaskManager, seedTask, fakeRepo, findTask } from "./helpers/task.js";
 import { loadDefaultConfig } from "../src/config.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { stubGithubIssues, STUB_WIRE_COMMENT } from "./helpers/github.js";
+import { connectWorker, makeQueue, send } from "./helpers/ws.js";
+import { startServer } from "./helpers/server.js";
 
 const defaultCfg = await loadDefaultConfig();
-
-// ── Shared WebSocket helpers ──────────────────────────────────────────────────
-
-function makeQueue(ws: WebSocket): { next: () => Promise<object> } {
-  const pending: object[] = [];
-  const waiters: Array<(m: object) => void> = [];
-  ws.on("message", (data: Buffer | string) => {
-    const msg = JSON.parse(data.toString()) as object;
-    const waiter = waiters.shift();
-    if (waiter) waiter(msg);
-    else pending.push(msg);
-  });
-  return {
-    next(): Promise<object> {
-      if (pending.length > 0) return Promise.resolve(pending.shift()!);
-      return new Promise((r) => waiters.push(r));
-    },
-  };
-}
-
-function send(ws: WebSocket, msg: object): void {
-  ws.send(JSON.stringify(msg));
-}
-
-function closeClient(ws: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
-    if (ws.readyState === WebSocket.CLOSED) { resolve(); return; }
-    ws.once("close", resolve);
-    ws.close();
-  });
-}
 
 // ── Helper: register a task and mark blockers loaded so tryAssignWork picks it up ──
 
@@ -258,22 +228,8 @@ let wss: WebSocketServer;
 let port: number;
 const openClients: WebSocket[] = [];
 
-function connectWorker(msg: object): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://localhost:${port}/worker`);
-    ws.once("open", () => { ws.send(JSON.stringify(msg)); resolve(ws); });
-    ws.once("error", reject);
-  });
-}
-
 function connect(msg: object): Promise<WebSocket> {
-  return connectWorker(msg).then((ws) => { openClients.push(ws); return ws; });
-}
-
-function startServer(): Promise<number> {
-  return new Promise((resolve) => {
-    httpServer.listen(0, () => resolve((httpServer.address() as AddressInfo).port));
-  });
+  return connectWorker(port, msg).then((ws) => { openClients.push(ws); return ws; });
 }
 
 beforeEach(async () => {
@@ -320,7 +276,7 @@ describe("Webhook routing: issue-closed only affects the target repo", () => {
 
     const foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
     ({ wss } = foremanWss);
-    port = await startServer();
+    port = await startServer(httpServer);
 
     await foremanWss.webhookController.handleEvent("evt-close", "issues", {
       action: "closed",
@@ -353,7 +309,7 @@ describe("Full activation → assignment flow", () => {
     });
 
     ({ wss } = new ForemanWss({ server: httpServer, config: defaultCfg }));
-    port = await startServer();
+    port = await startServer(httpServer);
 
     // Worker connects for repo-a (new repo).
     const ws = await connect({ type: "worker_hello", repo: "owner/repo-a", workerId: "w1", status: "ready" });
@@ -392,7 +348,7 @@ describe("Multi-repo assignment isolation: two workers, two repos", () => {
     await registerReady(m2, "t61b", 61, "owner/repo-b");
 
     ({ wss } = new ForemanWss({ server: httpServer, config: defaultCfg }));
-    port = await startServer();
+    port = await startServer(httpServer);
 
     // Connect both workers; set up queues immediately to avoid losing early messages.
     const wsA = await connect({ type: "worker_hello", repo: "owner/repo-a", workerId: "wA", status: "ready" });
@@ -431,7 +387,7 @@ describe("Multi-repo assignment isolation: two workers, two repos", () => {
     await registerReady(m2, "t62b", 62, "owner/repo-b");
 
     ({ wss } = new ForemanWss({ server: httpServer, config: defaultCfg }));
-    port = await startServer();
+    port = await startServer(httpServer);
 
     const ws = await connect({ type: "worker_hello", repo: "owner/repo-a", workerId: "wA", status: "ready" });
     const q = makeQueue(ws);

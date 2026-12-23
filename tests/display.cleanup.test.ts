@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { PassThrough } from "stream";
-import { stripAnsi } from "./helpers.js";
+import type { PassThrough } from "stream";
+import { stripAnsi } from "./helpers/output.js";
 import { getConfig } from "../src/config.js";
 import { fmtTime } from "../shared/formatters.js";
 import { s } from "../src/agent/views/style.js";
@@ -9,6 +9,7 @@ import { AgentStatus } from "../src/agent/models/agent-status.js";
 import { Input } from "../src/agent/views/input.js";
 import { captureScreen } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
+import { installFakeStdin } from "./helpers/stdin.js";
 
 let testDisplay: Display;
 
@@ -50,16 +51,13 @@ describe("fmtTime() - no variable shadowing", () => {
 // produce the same timestamps as printing normally.
 
 describe("print() while ask() is running - verbose timestamp", () => {
-  let origStdin: NodeJS.ReadStream;
+  let restoreStdin: () => void;
   let stdin: PassThrough;
   let term: VirtualTerminal;
   let answer: Promise<string | null>;
 
   beforeEach(() => {
-    origStdin = process.stdin;
-    stdin = new PassThrough();
-    stdin.setEncoding("utf8");
-    Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+    ({ stdin, restore: restoreStdin } = installFakeStdin());
     testDisplay.getColumns = () => 80;
     term = captureScreen(80);
     answer = new Input(testDisplay).ask("> ");
@@ -68,7 +66,7 @@ describe("print() while ask() is running - verbose timestamp", () => {
   afterEach(async () => {
     stdin.push("\r");
     await answer;
-    Object.defineProperty(process, "stdin", { value: origStdin, configurable: true });
+    restoreStdin();
   });
 
   it("verbose=true: the printed line gets an HH:MM:SS timestamp, above the redrawn prompt", () => {

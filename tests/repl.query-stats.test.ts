@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { QueryStats } from "../src/agent/models/query-stats.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 
 afterEach(() => {
   vi.useRealTimers();

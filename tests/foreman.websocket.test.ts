@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import assert from "node:assert";
 import http from "http";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { generateKeyPairSync } from "node:crypto";
 import { Worker } from "../src/foreman/models/worker.js";
 import { ForemanWss } from "../src/foreman/servers/wss.js";
@@ -16,8 +15,9 @@ import { loadDefaultConfig, getConfig } from "../src/config.js";
 const defaultCfg = await loadDefaultConfig();
 import * as Wire from "../shared/wire.js";
 import { ForemanMessage } from "../src/foreman/models/foreman-message.js";
-import { waitUntil } from "./helpers.js";
+import { waitUntil } from "./helpers/wait.js";
 import { connectWorker, nextMsg, makeQueue, collectMessages, roundTrip, spyOnNextAssignPass, send, closeClient } from "./helpers/ws.js";
+import { startServer } from "./helpers/server.js";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -72,12 +72,7 @@ beforeEach(async () => {
   foremanWss = new ForemanWss({ server: httpServer, config: defaultCfg });
   ({ wss } = foremanWss);
 
-  return new Promise<void>((resolve) => {
-    httpServer.listen(0, () => {
-      port = (httpServer.address() as AddressInfo).port;
-      resolve();
-    });
-  });
+  port = await startServer(httpServer);
 });
 
 afterEach(() => {
@@ -606,7 +601,7 @@ describe("worker secret enforcement", () => {
     const server = http.createServer();
     const tm = await createTestTaskManager();
     const { wss: secretWss } = new ForemanWss({ server, config: { ...defaultCfg, workerSecret: secret } });
-    const p = await new Promise<number>((r) => server.listen(0, () => r((server.address() as AddressInfo).port)));
+    const p = await startServer(server);
     return { server, secretWss, port: p };
   }
 
@@ -678,12 +673,9 @@ describe("worker WebSocket connection", () => {
     const server = http.createServer();
     const tm = await createTestTaskManager();
     const { wss, workerController } = new ForemanWss({ server, config: defaultCfg });
-    const testPort = await new Promise<number>((resolve) => {
-      server.listen(0, () => resolve((server.address() as AddressInfo).port));
-    });
+    const testPort = await startServer(server);
 
-    const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    const ws = await connectWorker(testPort);
 
     const received = collectMessages(ws);
     const assignPass = spyOnNextAssignPass(workerController);
@@ -700,9 +692,7 @@ describe("worker WebSocket connection", () => {
     const server = http.createServer();
     const tm = await createTestTaskManager();
     const { wss } = new ForemanWss({ server, config: defaultCfg });
-    const testPort = await new Promise<number>((resolve) => {
-      server.listen(0, () => resolve((server.address() as AddressInfo).port));
-    });
+    const testPort = await startServer(server);
 
     const ws = new WebSocket(`ws://localhost:${testPort}`);
     await expect(
@@ -723,10 +713,9 @@ describe("worker disconnect DB logging", () => {
     const server = http.createServer();
     const localTm = await createTestTaskManager();
     const { wss: testWss } = new ForemanWss({ server, config: defaultCfg });
-    const testPort = await new Promise<number>((r) => server.listen(0, () => r((server.address() as AddressInfo).port)));
+    const testPort = await startServer(server);
 
-    const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    const ws = await connectWorker(testPort);
     ws.send(JSON.stringify({ type: "worker_hello", repo: "owner/repo", workerId: "w-disc-1", status: "ready" }));
     await waitUntil(() => !!Worker.fromRegistry("w-disc-1"));
 
@@ -759,10 +748,9 @@ describe("worker disconnect DB logging", () => {
 
     const server = http.createServer();
     const { wss: testWss } = new ForemanWss({ server, config: defaultCfg });
-    const testPort = await new Promise<number>((r) => server.listen(0, () => r((server.address() as AddressInfo).port)));
+    const testPort = await startServer(server);
 
-    const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    const ws = await connectWorker(testPort);
     ws.send(JSON.stringify({ type: "worker_hello", repo: "owner/repo", workerId: "w-disc-2", status: "ready" }));
     // Wait for task_assigned reply (after hello_ack)
     await new Promise<void>((resolve) => {
@@ -1172,14 +1160,9 @@ describe("keepalive ping", () => {
     const tm = await createTestTaskManager();
     const srv = http.createServer();
     const { wss: testWss } = new ForemanWss({ server: srv, config: { ...defaultCfg, pingIntervalMs: 50 } });
-    await new Promise<void>((resolve) => srv.listen(0, resolve));
-    const testPort = (srv.address() as AddressInfo).port;
+    const testPort = await startServer(srv);
 
-    const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => {
-      ws.once("open", resolve);
-      ws.once("error", reject);
-    });
+    const ws = await connectWorker(testPort);
     send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w1", status: "ready" });
 
     await new Promise<void>((resolve) => ws.once("ping", () => resolve()));
@@ -1245,10 +1228,9 @@ describe("graceful shutdown", () => {
     const localTm = await createTestTaskManager();
     const localForemanWss = new ForemanWss({ server: srv, config: defaultCfg });
     const { wss: testWss } = localForemanWss;
-    const testPort = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const testPort = await startServer(srv);
 
-    const ws = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+    const ws = await connectWorker(testPort);
     ws.send(JSON.stringify({ type: "worker_hello", repo: "owner/repo", workerId: "w-shutdown", status: "ready" }));
     await waitUntil(() => !!Worker.fromRegistry("w-shutdown"));
 
@@ -1274,7 +1256,7 @@ describe("graceful shutdown", () => {
       server: srv,
       config: { ...defaultCfg, pingIntervalMs: 50 },
     });
-    const testPort = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const testPort = await startServer(srv);
 
     // The ws library always auto-pongs when it receives a PING frame, so we can't
     // use a ws.WebSocket client here — it would keep the connection alive. Instead,
@@ -1311,10 +1293,9 @@ describe("graceful shutdown", () => {
       server: srv,
       config: { ...defaultCfg, pingIntervalMs: 150 },
     });
-    const testPort = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const testPort = await startServer(srv);
 
-    const liveWs = new WebSocket(`ws://localhost:${testPort}/worker`);
-    await new Promise<void>((resolve, reject) => { liveWs.once("open", resolve); liveWs.once("error", reject); });
+    const liveWs = await connectWorker(testPort);
 
     // Wait for three pings. The server checks for a pong before every ping after
     // the first, and terminates instead of pinging if none arrived, so the third
@@ -1432,7 +1413,7 @@ describe("GitHub token auth in worker_hello", () => {
     // App not configured — githubToken should be ignored, workerSecret path taken
     const srv = http.createServer();
     const { wss: secretWss } = new ForemanWss({ server: srv, config: { ...defaultCfg, workerSecret: "s3cr3t" } });
-    const p = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const p = await startServer(srv);
     const ws = await connectWorker(p);
     try {
       send(ws, { type: "worker_hello", repo: "owner/repo", workerId: "w-auth-4", status: "ready", githubToken: "ghp_personal", workerSecret: "s3cr3t" });
@@ -1451,7 +1432,7 @@ describe("GitHub token auth in worker_hello", () => {
 
     const srv = http.createServer();
     const { wss: appWss } = new ForemanWss({ server: srv, config: { ...defaultCfg } });
-    const p = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const p = await startServer(srv);
     const ws = await connectWorker(p);
     try {
       // "owner/repo" is the default test repo with no installation_id
@@ -1511,7 +1492,7 @@ describe("GitHub token auth in worker_hello", () => {
 
     const srv = http.createServer();
     const { wss: secretWss } = new ForemanWss({ server: srv, config: { ...defaultCfg, workerSecret: "s3cr3t" } });
-    const p = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+    const p = await startServer(srv);
     const ws = await connectWorker(p);
     try {
       // No githubToken field — should fall back to workerSecret
@@ -1699,7 +1680,7 @@ describe("GitHub token auth in worker_hello", () => {
       await setupAppRepo(repoName, installId);
       const srv = http.createServer();
       const { wss: secretWss } = new ForemanWss({ server: srv, config: { ...defaultCfg, workerSecret: "s3cr3t" } });
-      const p = await new Promise<number>((r) => srv.listen(0, () => r((srv.address() as AddressInfo).port)));
+      const p = await startServer(srv);
       const ws = await connectWorker(p);
       try {
         send(ws, { type: "worker_hello", repo: repoName, workerId: `w-kind-${installId}`, status: "ready", ...(capabilities && { capabilities }) });

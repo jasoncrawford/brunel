@@ -4,11 +4,7 @@ import { Display } from "../src/agent/views/display.js";
 import { getConfig } from "../src/config.js";
 import { captureScreen, recordFrames } from "./helpers/screen.js";
 import type { VirtualTerminal } from "./helpers/virtual-terminal.js";
-
-// Strip ANSI codes for assertion
-function stripAnsi(s: string): string {
-  return s.replace(/\x1b\[[0-9;]*m/g, "");
-}
+import { stripAnsi } from "./helpers/output.js";
 
 /** Helper: create an AgentStatus with given state and return its rendered status text. */
 function getStatusText(opts: {

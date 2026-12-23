@@ -1,29 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { stripAnsi } from "./helpers.js";
 import { Display } from "../src/agent/views/display.js";
 import { resolve } from "../src/agent/views/renderer.js";
 import type { FmtTable } from "../src/agent/views/renderer.js";
 import { fmtStats, fmtTimestamp } from "../shared/formatters.js";
 import { getConfig } from "../src/config.js";
 import { AgentStatus } from "../src/agent/models/agent-status.js";
+import { stripAnsi, captureOutput } from "./helpers/output.js";
 
 let testDisplay: Display;
-
-function captureOutput(fn: () => void): string {
-  let output = "";
-  vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { output += String(s); return true; });
-  fn();
-  vi.restoreAllMocks();
-  return output;
-}
-
-function captureRaw(fn: () => void): string {
-  let raw = "";
-  vi.spyOn(process.stdout, "write").mockImplementation((s: any) => { raw += String(s); return true; });
-  fn();
-  vi.restoreAllMocks();
-  return raw;
-}
 
 beforeEach(() => {
   testDisplay = new Display(getConfig(), new AgentStatus({ agentId: "test-agent" }));
@@ -90,7 +74,7 @@ describe("resolve()", () => {
 describe("ASSISTANT_BLOCK_FMT", () => {
   it("thinking block: thinkOutLoud=true shows content wrapped in gray", () => {
     getConfig().thinkOutLoud = true;
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "thinking", thinking: "hello" }, "assistant");
     });
     getConfig().thinkOutLoud = false;
@@ -99,7 +83,7 @@ describe("ASSISTANT_BLOCK_FMT", () => {
   });
 
   it("thinking block: thinkOutLoud=false shows 'Thinking...' placeholder in gray", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "thinking", thinking: "hello" }, "assistant");
     });
     expect(stripAnsi(raw)).toContain("Thinking...");
@@ -108,7 +92,7 @@ describe("ASSISTANT_BLOCK_FMT", () => {
   });
 
   it("text block wraps renderMarkdown in yellow", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "text", text: "world" }, "assistant");
     });
     expect(stripAnsi(raw)).toContain("world");
@@ -132,7 +116,7 @@ describe("ASSISTANT_BLOCK_FMT", () => {
 
 describe("USER_BLOCK_FMT", () => {
   it("text block, _isSynthetic=false → raw text", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "text", text: "user said this" }, "user");
     });
     expect(stripAnsi(raw)).toContain("user said this");
@@ -258,7 +242,7 @@ describe("TOOL_CALL_FMT", () => {
   });
 
   it("with input.description: description appended in gray", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_use", id: "1", name: "Bash", input: { command: "ls", description: "list files" } }, "assistant");
     });
     expect(raw).toContain("\x1b[38;5;246m"); // gray
@@ -266,7 +250,7 @@ describe("TOOL_CALL_FMT", () => {
   });
 
   it("without description: no gray suffix", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_use", id: "1", name: "Bash", input: { command: "ls" } }, "assistant");
     });
     expect(raw).not.toContain("\x1b[38;5;246m"); // no gray
@@ -276,7 +260,7 @@ describe("TOOL_CALL_FMT", () => {
 describe("TOOL_RESULT_FMT", () => {
   it("_default: → <truncated text> in darkGray", () => {
     testDisplay.toolUseNames.set("id1", "UnknownTool");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "result text" }, "user");
     });
     expect(raw).toContain("\x1b[90m"); // darkGray
@@ -285,7 +269,7 @@ describe("TOOL_RESULT_FMT", () => {
 
   it("Read: → N line(s) in darkGray", () => {
     testDisplay.toolUseNames.set("id1", "Read");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "line1\nline2\nline3" }, "user");
     });
     expect(raw).toContain("\x1b[90m"); // darkGray
@@ -352,7 +336,7 @@ describe("TOOL_RESULT_FMT", () => {
 
   it("Bash: result in darkGray", () => {
     testDisplay.toolUseNames.set("id1", "Bash");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "" }, "user");
     });
     expect(raw).toContain("\x1b[90m");
@@ -526,7 +510,7 @@ describe("fmtToolSearchOutput — via TOOL_RESULT_FMT", () => {
 
   it("result in darkGray", () => {
     testDisplay.toolUseNames.set("id1", "ToolSearch");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({
         type: "tool_result", tool_use_id: "id1", is_error: false,
         content: [{ type: "tool_reference", tool_name: "TodoWrite" }],
@@ -604,7 +588,7 @@ describe("fmtTodoWriteOutput — via TOOL_RESULT_FMT", () => {
 
   it("result in darkGray", () => {
     testDisplay.toolUseNames.set("id1", "TodoWrite");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: false, content: "Todos modified." }, "user",
         { tool_use_result: { newTodos: [{ content: "a", status: "done" }] } });
     });
@@ -677,7 +661,7 @@ describe("TOOL_RESULT_FMT — ToolSearch and TodoWrite", () => {
 describe("TOOL_ERROR_FMT", () => {
   it("_default: ! <error text> in salmon", () => {
     testDisplay.toolUseNames.set("id1", "UnknownTool");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: true, content: "something went wrong" }, "user");
     });
     expect(raw).toContain("\x1b[38;5;203m"); // salmon
@@ -686,7 +670,7 @@ describe("TOOL_ERROR_FMT", () => {
 
   it("AskUserQuestion: denial rendered in dark gray, not salmon", () => {
     testDisplay.toolUseNames.set("id1", "AskUserQuestion");
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printBlock({ type: "tool_result", tool_use_id: "id1", is_error: true, content: "The user would like to discuss" }, "user");
     });
     expect(raw).toContain("\x1b[90m"); // darkGray
@@ -715,7 +699,7 @@ describe("SYSTEM_FMT", () => {
   });
 
   it("task_started → lavender ▶ agent started: <description>", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({ type: "system", subtype: "task_started", description: "Running tests" });
     });
     expect(raw).toContain("\x1b[38;5;183m"); // lavender
@@ -723,7 +707,7 @@ describe("SYSTEM_FMT", () => {
   });
 
   it("task_progress → lavender • <description>", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({ type: "system", subtype: "task_progress", description: "Step 2" });
     });
     expect(raw).toContain("\x1b[38;5;183m"); // lavender
@@ -731,7 +715,7 @@ describe("SYSTEM_FMT", () => {
   });
 
   it("task_notification → lavender ◀︎ <status>: <summary>", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({ type: "system", subtype: "task_notification", status: "done", summary: "All good" });
     });
     expect(raw).toContain("\x1b[38;5;183m"); // lavender
@@ -850,7 +834,7 @@ describe("SYSTEM_FMT", () => {
   });
 
   it("api_retry → amber warning color", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500 });
     });
     expect(raw).toContain("\x1b[38;5;214m"); // amber
@@ -919,7 +903,7 @@ describe("MESSAGE_FMT", () => {
   afterEach(() => getConfig().verbose = false);
 
   it("_empty → [<type> — empty] in darkGray", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({ type: "assistant", message: { content: [] } });
     });
     expect(raw).toContain("\x1b[90m"); // darkGray
@@ -927,7 +911,7 @@ describe("MESSAGE_FMT", () => {
   });
 
   it("result → \\n<fmtStats(...)> in darkGray", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({
         type: "result",
         duration_ms: 5000,
@@ -944,7 +928,7 @@ describe("MESSAGE_FMT", () => {
   });
 
   it("result message includes cost when available", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({
         type: "result",
         duration_ms: 5000,
@@ -958,7 +942,7 @@ describe("MESSAGE_FMT", () => {
   });
 
   it("result message omits cost when not available", () => {
-    const raw = captureRaw(() => {
+    const raw = captureOutput(() => {
       testDisplay.printMessage({
         type: "result",
         duration_ms: 5000,

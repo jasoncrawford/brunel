@@ -116,7 +116,7 @@ import { Picker } from "../src/agent/views/picker.js";
 import { AgentController } from "../src/agent/controllers/agent-controller.js";
 import { getConfig } from "../src/config.js";
 import { WorkerController } from "../src/agent/controllers/worker-controller.js";
-import { stripAnsi } from "./helpers.js";
+import { stripAnsi } from "./helpers/output.js";
 import { VirtualTerminal } from "./helpers/virtual-terminal.js";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

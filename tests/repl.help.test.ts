@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { formatHelp, type CommandEntry } from "../src/agent/controllers/command-controller.js";
-import { registerTestCommands } from "./helpers.js";
+import { registerTestCommands } from "./helpers/commands.js";
 
 function makeEntry(name: string, description: string, extra: Partial<CommandEntry> = {}): CommandEntry {
   return { name, description, handler: async () => {}, ...extra };

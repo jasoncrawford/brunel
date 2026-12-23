@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import http from "http";
 import net from "net";
 import { WebSocket, WebSocketServer } from "ws";
-import type { AddressInfo } from "net";
 import { AdminWss } from "../src/foreman/servers/admin-ws.js";
 import type { AdminMessage, LogEntry } from "../shared/wire.js";
 import { TaskManager } from "../src/foreman/models/task-manager.js";
@@ -10,15 +9,13 @@ import { Worker } from "../src/foreman/models/worker.js";
 import { Repo } from "../src/foreman/models/repo.js";
 import { Task } from "../src/foreman/models/task.js";
 import { resetDb, createTestTaskManager } from "./helpers/task.js";
+import { startServer } from "./helpers/server.js";
+import { waitUntil } from "./helpers/wait.js";
 
-function startServer(): Promise<{ server: http.Server; port: number; adminWss: AdminWss }> {
-  return new Promise((resolve) => {
-    const server = http.createServer();
-    const adminWss = new AdminWss(server);
-    server.listen(0, () => {
-      resolve({ server, port: (server.address() as AddressInfo).port, adminWss });
-    });
-  });
+async function startAdminServer(): Promise<{ server: http.Server; port: number; adminWss: AdminWss }> {
+  const server = http.createServer();
+  const adminWss = new AdminWss(server);
+  return { server, port: await startServer(server), adminWss };
 }
 
 /**
@@ -55,11 +52,6 @@ function closeAll(...ws: WebSocket[]): Promise<void> {
   }))).then(() => {});
 }
 
-/** Polls until predicate returns true, yielding to the event loop. */
-async function waitUntil(pred: () => boolean): Promise<void> {
-  while (!pred()) await new Promise((r) => setImmediate(r));
-}
-
 const sampleEntry: LogEntry = {
   kind: "webhook", id: 1, timestamp: "2026-01-01T00:00:00Z",
   taskId: null, workerId: null, summary: "issues/labeled #1",
@@ -79,7 +71,7 @@ describe("AdminWss", () => {
   });
 
   it("sends snapshot and initial_log to a newly connected client", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     const first = await recv();
@@ -97,7 +89,7 @@ describe("AdminWss", () => {
     const fakeWs = { send: () => {}, readyState: 1, on: () => {}, once: () => {} } as unknown as WebSocket;
     Worker.register("w1", fakeWs as unknown as import("ws").WebSocket, repo);
 
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     const msg = await recv();
@@ -112,7 +104,7 @@ describe("AdminWss", () => {
   });
 
   it("broadcasts log_event to connected clients", async () => {
-    const { server, port, adminWss } = await startServer();
+    const { server, port, adminWss } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -131,7 +123,7 @@ describe("AdminWss", () => {
   });
 
   it("broadcasts log_event to multiple connected clients", async () => {
-    const { server, port, adminWss } = await startServer();
+    const { server, port, adminWss } = await startAdminServer();
     servers.push(server);
     const [c1, c2] = await Promise.all([openAdmin(port), openAdmin(port)]);
     // drain initial messages for both
@@ -152,7 +144,7 @@ describe("AdminWss", () => {
   });
 
   it("sends initial_log with empty entries when no events have been broadcast", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -162,7 +154,7 @@ describe("AdminWss", () => {
   });
 
   it("sends initial_log with recently broadcast events to a newly connected client", async () => {
-    const { server, port, adminWss } = await startServer();
+    const { server, port, adminWss } = await startAdminServer();
     servers.push(server);
     adminWss.broadcastLogEvent(sampleEntry);
     const { ws, recv } = await openAdmin(port);
@@ -173,7 +165,7 @@ describe("AdminWss", () => {
   });
 
   it("initial_log buffer is capped at 30 entries (newest first)", async () => {
-    const { server, port, adminWss } = await startServer();
+    const { server, port, adminWss } = await startAdminServer();
     servers.push(server);
     for (let i = 1; i <= 35; i++) {
       adminWss.broadcastLogEvent({ kind: "webhook", id: i, timestamp: `2026-01-01T00:00:${String(i).padStart(2, "0")}Z`, taskId: null, workerId: null, summary: `event ${i}` });
@@ -189,7 +181,7 @@ describe("AdminWss", () => {
   });
 
   it("snapshot always sent before initial_log on connection", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     const first = await recv();
@@ -200,7 +192,7 @@ describe("AdminWss", () => {
   });
 
   it("broadcasts snapshot when TaskManager events fire", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -220,7 +212,7 @@ describe("AdminWss", () => {
   });
 
   it("broadcasts snapshot when Worker events fire", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -240,7 +232,7 @@ describe("AdminWss", () => {
   });
 
   it("broadcasts snapshot when Repo events fire", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -260,7 +252,7 @@ describe("AdminWss", () => {
   });
 
   it("debounces burst changes into a single snapshot broadcast", async () => {
-    const { server, port, adminWss } = await startServer();
+    const { server, port, adminWss } = await startAdminServer();
     servers.push(server);
     const { ws, recv } = await openAdmin(port);
     await recv(); // snapshot
@@ -296,7 +288,7 @@ describe("AdminWss", () => {
   });
 
   it("ignores requests to /worker path (does not hijack worker upgrade)", async () => {
-    const { server, port } = await startServer();
+    const { server, port } = await startAdminServer();
     const handleUpgrade = vi.spyOn(WebSocketServer.prototype, "handleUpgrade");
     const upgradeSockets: net.Socket[] = [];
     // Registered after AdminWss's (synchronous) upgrade listener, so by the time
