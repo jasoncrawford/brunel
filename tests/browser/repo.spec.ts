@@ -6,41 +6,7 @@
  * and that task/worker detail pages show the repo.
  */
 import { test, expect } from "@playwright/test";
-
-const BASE = "http://localhost:14567";
-
-async function postWebhook(name: string, payload: object): Promise<void> {
-  const res = await fetch(`${BASE}/webhook`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-github-event": name,
-      "x-github-delivery": `test-${Date.now()}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`Webhook POST failed: ${res.status}`);
-}
-
-async function linkInstallation(fullName: string, accountLogin: string): Promise<void> {
-  const res = await fetch(`${BASE}/test/link-installation`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fullName, accountLogin, accountType: "Organization" }),
-  });
-  if (!res.ok) throw new Error(`link-installation failed: ${res.status}`);
-}
-
-async function connectWorker(): Promise<string> {
-  const res = await fetch(`${BASE}/test/connect-worker`, { method: "POST" });
-  if (!res.ok) throw new Error(`connect-worker failed: ${res.status}`);
-  const { workerId } = (await res.json()) as { workerId: string };
-  return workerId;
-}
-
-async function disconnectWorker(workerId: string): Promise<void> {
-  await fetch(`${BASE}/test/workers/${workerId}`, { method: "DELETE" });
-}
+import { connectWorker, disconnectWorker, linkInstallation, postWebhook } from "./test-server.js";
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

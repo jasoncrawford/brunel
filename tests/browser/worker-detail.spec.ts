@@ -6,7 +6,8 @@
  * messages are exchanged) appear in the message history table.
  */
 import { test, expect } from "@playwright/test";
-import { trackNextPage } from "./next-page.js";
+import { isNextPageOf, trackNextPage } from "./next-page.js";
+import { connectWorker, disconnectWorker } from "./test-server.js";
 
 function makeWorkerMessages(startId: number, count: number) {
   return Array.from({ length: count }, (_, i) => ({
@@ -19,22 +20,7 @@ function makeWorkerMessages(startId: number, count: number) {
   }));
 }
 
-const BASE = "http://localhost:14567";
-
-async function connectWorker(): Promise<string> {
-  const res = await fetch(`${BASE}/test/connect-worker`, { method: "POST" });
-  if (!res.ok) throw new Error(`connect-worker failed: ${res.status}`);
-  const { workerId } = (await res.json()) as { workerId: string };
-  return workerId;
-}
-
-async function disconnectWorker(workerId: string): Promise<void> {
-  await fetch(`${BASE}/test/workers/${workerId}`, { method: "DELETE" });
-}
-
-function isNextPageUrl(url: URL): boolean {
-  return url.pathname === "/api/workers/pg-worker/messages" && url.searchParams.has("before");
-}
+const isNextPageUrl = isNextPageOf("/api/workers/pg-worker/messages");
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

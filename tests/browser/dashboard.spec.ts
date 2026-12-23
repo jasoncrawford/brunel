@@ -10,35 +10,7 @@
  * interference (the server is shared across the whole suite).
  */
 import { test, expect } from "@playwright/test";
-
-const BASE = "http://localhost:14567";
-
-/** POST a GitHub-style webhook payload to the foreman's /webhook endpoint. */
-async function postWebhook(name: string, payload: object): Promise<void> {
-  const res = await fetch(`${BASE}/webhook`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-github-event": name,
-      "x-github-delivery": `test-${Date.now()}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`Webhook POST failed: ${res.status}`);
-}
-
-/** Connect a mock idle worker via the test endpoint; returns its workerId. */
-async function connectWorker(): Promise<string> {
-  const res = await fetch(`${BASE}/test/connect-worker`, { method: "POST" });
-  if (!res.ok) throw new Error(`connect-worker failed: ${res.status}`);
-  const { workerId } = (await res.json()) as { workerId: string };
-  return workerId;
-}
-
-/** Disconnect a mock worker via the test endpoint. */
-async function disconnectWorker(workerId: string): Promise<void> {
-  await fetch(`${BASE}/test/workers/${workerId}`, { method: "DELETE" });
-}
+import { connectWorker, disconnectWorker, postWebhook } from "./test-server.js";
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

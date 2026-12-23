@@ -5,7 +5,7 @@
  * pagination can be tested without a real database.
  */
 import { test, expect } from "@playwright/test";
-import { trackNextPage } from "./next-page.js";
+import { isNextPageOf, trackNextPage } from "./next-page.js";
 
 function makeEntries(startId: number, count: number) {
   return Array.from({ length: count }, (_, i) => ({
@@ -19,9 +19,7 @@ function makeEntries(startId: number, count: number) {
   }));
 }
 
-function isNextPageUrl(url: URL): boolean {
-  return url.pathname === "/api/log" && url.searchParams.has("before");
-}
+const isNextPageUrl = isNextPageOf("/api/log");
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
