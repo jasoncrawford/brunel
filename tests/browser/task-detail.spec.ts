@@ -6,7 +6,8 @@
  * appear in the event history table.
  */
 import { test, expect } from "@playwright/test";
-import { trackNextPage } from "./next-page.js";
+import { isNextPageOf, trackNextPage } from "./next-page.js";
+import { postWebhook } from "./test-server.js";
 
 function makeTaskEvents(startId: number, count: number) {
   return Array.from({ length: count }, (_, i) => ({
@@ -20,24 +21,7 @@ function makeTaskEvents(startId: number, count: number) {
   }));
 }
 
-const BASE = "http://localhost:14567";
-
-async function postWebhook(name: string, payload: object): Promise<void> {
-  const res = await fetch(`${BASE}/webhook`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-github-event": name,
-      "x-github-delivery": `test-${Date.now()}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(`Webhook POST failed: ${res.status}`);
-}
-
-function isNextPageUrl(url: URL): boolean {
-  return url.pathname === "/api/repos/owner/repo/tasks/pg-task/events" && url.searchParams.has("before");
-}
+const isNextPageUrl = isNextPageOf("/api/repos/owner/repo/tasks/pg-task/events");
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 

@@ -20,6 +20,15 @@ export interface NextPageTracker {
   expectRendered(row: Locator): Promise<void>;
 }
 
+/**
+ * Matches the next-page request for the list served at `pathname`: the same
+ * path with a `before` cursor. Pass it to `trackNextPage` and use it in the
+ * spec's route handler to tell the next-page request from the first page.
+ */
+export function isNextPageOf(pathname: string): (url: URL) => boolean {
+  return (url) => url.pathname === pathname && url.searchParams.has("before");
+}
+
 /** Start tracking before `page.goto()`, so the request can't be missed. */
 export function trackNextPage(page: Page, isNextPageUrl: (url: URL) => boolean): NextPageTracker {
   const stages = { sent: false, handled: false, fulfilled: false };

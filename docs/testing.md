@@ -31,7 +31,14 @@ One definition of each, in `tests/helpers/`. Import from the module directly.
 | Printed output | `output.ts` | `captureOutput` (stdout and `console.log` as one string), `captureConsole` (line by line), `stripAnsi` |
 | Screen | `screen.ts`, `virtual-terminal.ts` | `captureScreen`, `recordFrames`, `VirtualTerminal` (see "Display/TUI tests") |
 
-Helpers that only make sense for one file (e.g. payload factories, `helloAndAwaitAssignment` in `foreman.websocket.test.ts`) stay in that file. The Playwright specs in `tests/browser/` don't use these: they talk to the test server over HTTP.
+Helpers that only make sense for one file (e.g. payload factories, `helloAndAwaitAssignment` in `foreman.websocket.test.ts`) stay in that file. The Playwright specs in `tests/browser/` don't use these: they talk to the test server over HTTP, and share their own helpers in `tests/browser/` instead:
+
+| Area | Module | Helpers |
+|---|---|---|
+| Test server | `test-server.ts` | `BASE_URL`, `TEST_SERVER_PORT` (also used by `playwright.config.ts`), `postWebhook`, `linkInstallation`, `connectWorker`, `disconnectWorker` |
+| Pagination | `next-page.ts` | `isNextPageOf` (matches a list's `?before=` request), `trackNextPage` |
+
+`tests/browser-helpers.test.ts` fails if a spec defines its own copy of one of these or hard-codes the server's address.
 
 ## Test output
 
@@ -84,7 +91,8 @@ To know the worker has finished handling a foreman message (including any picker
 
 - The server is shared across all tests — use unique issue numbers rather than resetting server state.
 - Test helper endpoints (`/test/*`) must await async side effects before responding.
-- Pagination tests track their next-page (`?before=`) request with `trackNextPage` (`tests/browser/next-page.ts`): fulfill it with `nextPage.fulfill()` and assert the appended row with `nextPage.expectRendered()`, so an intermittent stall (#1388, #1481) fails with the stage where the request stopped. Failed tests also keep a Playwright trace (`trace: "retain-on-failure"`), which CI uploads in the `test-results` artifact.
+- Specs reach the server through `tests/browser/test-server.ts` (webhooks and `/test/*` calls) and relative `page.goto()` paths; add a new `/test/*` call there rather than in a spec.
+- Pagination tests match their next-page (`?before=`) request with `isNextPageOf(pathname)` and track it with `trackNextPage` (both in `tests/browser/next-page.ts`): fulfill it with `nextPage.fulfill()` and assert the appended row with `nextPage.expectRendered()`, so an intermittent stall (#1388, #1481) fails with the stage where the request stopped. Failed tests also keep a Playwright trace (`trace: "retain-on-failure"`), which CI uploads in the `test-results` artifact.
 - **Do not link a GitHub App installation to `owner/repo`** (the shared test repo). Once a repo has `installationId` set, `GithubClient` switches to App token auth for all API calls (including `fetchNativeBlockers`); without `appId`/`appPrivateKey` configured, this silently prevents `deps_loaded` from firing and breaks task-assignment tests. Use a dedicated fresh repo for any test that needs installation data (via the `/test/link-installation` endpoint).
 
 ## DB test isolation
