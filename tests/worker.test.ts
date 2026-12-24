@@ -3732,6 +3732,22 @@ describe("auth recovery", () => {
     expect(factory).toHaveBeenCalledTimes(2);
   });
 
+  it("auth_unavailable on every retry is shown only once until a connection succeeds", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0); // reconnect at once
+    const shownErrors = () => display.printForemanMessage.mock.calls.filter(([m]) => m.type === "foreman_error").length;
+    for (let i = 0; i < 3; i++) {
+      authError("auth_unavailable");
+      await vi.waitFor(() => expect(factory).toHaveBeenCalledTimes(i + 2));
+      await openLatest();
+    }
+    expect(shownErrors()).toBe(1);
+    // A successful connection ends the outage: the next failure is shown again.
+    sendMsg(latest(), { type: "hello_ack", workerId: AGENT_ID, status: "assigned", repoStatus: "active" });
+    authError("auth_unavailable");
+    expect(shownErrors()).toBe(2);
+    vi.restoreAllMocks();
+  });
+
   it("auth_rejected once: reconnects at once with a freshly resolved token", async () => {
     tokens.push("tok-2");
     authError("auth_rejected");
