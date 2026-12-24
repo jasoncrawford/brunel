@@ -196,6 +196,8 @@ export class WorkerController extends EventEmitter {
   private connectionState: "hello_sent" | "registered" = "registered";
   private bufferedMessages: BufferableMessage[] = [];
   private reconnectAttempts = 0;
+  /** Whether a WebSocket error has been printed since the last successful connection. */
+  private _wsErrorShown = false;
   // Whether a hello_ack has been received since worker mode started. The first
   // "ready" ack announces the waiting state; later ones (reconnects) stay silent.
   private _hasConnected = false;
@@ -1044,6 +1046,7 @@ export class WorkerController extends EventEmitter {
     this.reconnectAttempts = 0;
     this._authRejections = 0;
     this._hasConnected = false;
+    this._wsErrorShown = false;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -1245,7 +1248,12 @@ export class WorkerController extends EventEmitter {
 
     ws.on("error", (err: Error) => {
       if (ws !== this.ws) return; // stale error from a previous connection
-      this.display.print(c.amber(`WebSocket error: ${err.message}`));
+      // The status bar already shows the connection state, so print the error only
+      // once per outage: retries while offline would otherwise fill the screen.
+      if (!this._wsErrorShown) {
+        this._wsErrorShown = true;
+        this.display.print(c.amber(`WebSocket error: ${err.message}`));
+      }
       // Ensure close fires even for errors that don't automatically close the socket
       // (e.g. some TLS negotiation failures on older Node.js / ws versions).
       ws.terminate();
@@ -1415,6 +1423,7 @@ export class WorkerController extends EventEmitter {
 
     if (msg.type === "hello_ack") {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
+      this._wsErrorShown = false;
       this._authRejections = 0;
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;

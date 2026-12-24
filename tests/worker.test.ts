@@ -641,6 +641,58 @@ describe("reconnect", () => {
     vi.useRealTimers();
   });
 
+  describe("WebSocket error messages", () => {
+    const errorLines = () => display.print.mock.calls
+      .map(([s]) => stripAnsi(String(s)))
+      .filter((s: string) => s.startsWith("WebSocket error"));
+
+    it("prints a repeated connection error only once while the outage lasts", () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      let ws = fakeWs;
+      for (let i = 0; i < 5; i++) {
+        const next = new FakeWs();
+        wsFactory.mockReturnValueOnce(next);
+        ws.emit("error", new Error("getaddrinfo ENOTFOUND brunel.dev"));
+        vi.advanceTimersByTime(1);
+        ws = next;
+      }
+      expect(wsFactory).toHaveBeenCalledTimes(6);
+      expect(errorLines()).toEqual(["WebSocket error: getaddrinfo ENOTFOUND brunel.dev"]);
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it("prints the error again in a later outage, after a successful connection", () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const ws2 = new FakeWs();
+      const ws3 = new FakeWs();
+      wsFactory.mockReturnValueOnce(ws2).mockReturnValueOnce(ws3);
+      fakeWs.emit("error", new Error("getaddrinfo ENOTFOUND brunel.dev"));
+      vi.advanceTimersByTime(1);
+      sendMsg(ws2, { type: "hello_ack", workerId: AGENT_ID, status: "ready", repoStatus: "active" });
+      ws2.emit("error", new Error("read ECONNRESET"));
+      vi.advanceTimersByTime(1);
+      expect(errorLines()).toEqual([
+        "WebSocket error: getaddrinfo ENOTFOUND brunel.dev",
+        "WebSocket error: read ECONNRESET",
+      ]);
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it("prints the error again after worker mode is restarted", async () => {
+      fakeWs.emit("error", new Error("getaddrinfo ENOTFOUND brunel.dev"));
+      await session.stop();
+      const ws2 = new FakeWs();
+      wsFactory.mockReturnValueOnce(ws2);
+      await session.start();
+      ws2.emit("error", new Error("getaddrinfo ENOTFOUND brunel.dev"));
+      expect(errorLines()).toHaveLength(2);
+    });
+  });
+
   it("reconnect attempt counter resets to 0 after successful hello_ack", async () => {
     vi.useFakeTimers();
     // random=0.5 so delay = 0.5 * min(cap, base*2^attempt)
