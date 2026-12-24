@@ -24,7 +24,7 @@ A worker that advertises the `auth_recovery` capability gets auth failures at he
 
 | `code` | Cause | Worker |
 |---|---|---|
-| `auth_unavailable` | GitHub or the network failed while checking the token: a network error, a 5xx or a rate limit (a 429, or a 403 with `x-ratelimit-remaining: 0` or `retry-after`) from `GET /user`, minting the foreman's installation token, or the permission check | Closes the socket and reconnects with the normal backoff. |
+| `auth_unavailable` | GitHub or the network failed while checking the token: a network error, a 5xx or a rate limit (a 429, or a 403 with `x-ratelimit-remaining: 0` or `retry-after`) from `GET /user`, minting the foreman's installation token, or the permission check | Closes the socket and reconnects with the normal backoff. Like a WebSocket error, it is printed only for the first failure since the last `hello_ack`, so retries during an outage don't fill the screen (the status bar shows the connection state). |
 | `auth_rejected` | `GET /user` returned 401 | Marks the token rejected (`GithubToken.reject()`), so a rejected config/env token gives way to `gh auth token`. The first time since the last `hello_ack`, reconnects at once with a freshly resolved token; after that, pauses. |
 | `auth_missing` | No token, the App is configured, and the worker secret doesn't match | Pauses. |
 

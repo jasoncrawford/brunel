@@ -196,6 +196,13 @@ export class WorkerController extends EventEmitter {
   private connectionState: "hello_sent" | "registered" = "registered";
   private bufferedMessages: BufferableMessage[] = [];
   private reconnectAttempts = 0;
+  /**
+   * Whether a connection failure (a WebSocket error, or the foreman being unable
+   * to check our token) has been shown since the last successful connection.
+   * Each retry fails the same way while offline, and the status bar already shows
+   * the connection state, so only the first failure of an outage is printed.
+   */
+  private _connectionErrorShown = false;
   // Whether a hello_ack has been received since worker mode started. The first
   // "ready" ack announces the waiting state; later ones (reconnects) stay silent.
   private _hasConnected = false;
@@ -1044,6 +1051,7 @@ export class WorkerController extends EventEmitter {
     this.reconnectAttempts = 0;
     this._authRejections = 0;
     this._hasConnected = false;
+    this._connectionErrorShown = false;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -1245,11 +1253,18 @@ export class WorkerController extends EventEmitter {
 
     ws.on("error", (err: Error) => {
       if (ws !== this.ws) return; // stale error from a previous connection
-      this.display.print(c.amber(`WebSocket error: ${err.message}`));
+      if (this.firstConnectionError()) this.display.print(c.amber(`WebSocket error: ${err.message}`));
       // Ensure close fires even for errors that don't automatically close the socket
       // (e.g. some TLS negotiation failures on older Node.js / ws versions).
       ws.terminate();
     });
+  }
+
+  /** Records a connection failure; true if it's the first since the last successful connection. */
+  private firstConnectionError(): boolean {
+    if (this._connectionErrorShown) return false;
+    this._connectionErrorShown = true;
+    return true;
   }
 
   private sendHello(ws: WebSocket, githubToken: string | undefined): void {
@@ -1377,7 +1392,9 @@ export class WorkerController extends EventEmitter {
   }
 
   private async handleMessage(msg: Wire.ForemanMessage): Promise<void> {
-    this.display.printForemanMessage(msg);
+    // auth_unavailable is followed by a reconnect that may fail the same way.
+    const isRetriedFailure = msg.type === "foreman_error" && msg.code === "auth_unavailable";
+    if (!isRetriedFailure || this.firstConnectionError()) this.display.printForemanMessage(msg);
 
     if (msg.type === "claim_task_importable") {
       this.display.print(c.amber(`Issue #${msg.taskId} ("${msg.title}") is not marked ready. Work on it anyway?`));
@@ -1415,6 +1432,7 @@ export class WorkerController extends EventEmitter {
 
     if (msg.type === "hello_ack") {
       this.reconnectAttempts = 0; // connection succeeded; reset backoff
+      this._connectionErrorShown = false;
       this._authRejections = 0;
       const isFirstConnection = !this._hasConnected;
       this._hasConnected = true;
